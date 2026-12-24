@@ -202,7 +202,7 @@ describe('AC5: SSE stream emits events', () => {
   it('GET /api/stream returns text/event-stream content-type', async () => {
     const controller = new AbortController()
     const resPromise = fetch(`${baseUrl}/api/stream`, {
-      headers: { 'Accept': 'text/event-stream' },
+      headers: { 'Accept': 'text/event-stream', 'Authorization': `Bearer ${humanSecret}` },
       signal: controller.signal,
     })
 
@@ -224,7 +224,7 @@ describe('AC5: SSE stream emits events', () => {
     // Connect an SSE client
     const controller = new AbortController()
     await fetch(`${baseUrl}/api/stream`, {
-      headers: { 'Accept': 'text/event-stream' },
+      headers: { 'Accept': 'text/event-stream', 'Authorization': `Bearer ${humanSecret}` },
       signal: controller.signal,
     })
     // Give time for connection registration

@@ -4,6 +4,7 @@ import type { Db } from '../db/connection.js'
 import { mountMcpRoute } from '../mcp/server.js'
 import { mountApiRoutes } from '../api/routes.js'
 import { mountStatic } from './static.js'
+import { guardRequests, type RequestHandler } from './guard.js'
 import { logger } from '../logger.js'
 
 function handleHealthz(_req: IncomingMessage, res: ServerResponse): void {
@@ -29,7 +30,7 @@ function baseRouter(req: IncomingMessage, res: ServerResponse): void {
 }
 
 export function createHttpServer(db?: Db) {
-  let router: (req: IncomingMessage, res: ServerResponse) => void = baseRouter
+  let router: RequestHandler = baseRouter
   if (db) {
     // Mount order (outermost = highest priority):
     //   1. /api/* routes (JSON API + SSE)
@@ -41,7 +42,8 @@ export function createHttpServer(db?: Db) {
     const staticDir = resolve(process.cwd(), 'design-system')
     router = mountStatic(withMcp, staticDir)
   }
-  return createServer(router)
+  // Outermost: reject malformed URLs (400) and contain handler failures (500).
+  return createServer(guardRequests(router))
 }
 
 export function startServer(port: number, db?: Db): Promise<Server> {

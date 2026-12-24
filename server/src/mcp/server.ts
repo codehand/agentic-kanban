@@ -21,6 +21,7 @@ import { registerReadTools, registerWriteTools } from './tools/index.js'
 import type { McpContext } from './context.js'
 import { logger } from '../logger.js'
 import { logToolCall, resolveUsageLogDir, type UsageEvent } from './usagelog.js'
+import type { RequestHandler } from '../http/guard.js'
 
 /** Minimal shape of a CallTool request we read identifying fields from. */
 interface CallToolRequest {
@@ -193,9 +194,9 @@ function sendUnknownSession(res: ServerResponse): void {
  *                non-/mcp routes.
  */
 export function mountMcpRoute(
-  handle: (req: IncomingMessage, res: ServerResponse) => void,
+  handle: RequestHandler,
   db: Db,
-): (req: IncomingMessage, res: ServerResponse) => void {
+): RequestHandler {
   // In-memory map of session-id → session for stateful sessions.
   const sessions = new Map<string, Session>()
 
@@ -219,8 +220,7 @@ export function mountMcpRoute(
     const pathOnly = url.split('?')[0]
 
     if (pathOnly !== '/mcp' && pathOnly !== '/mcp/') {
-      handle(req, res)
-      return
+      return handle(req, res)
     }
 
     // --- Bearer auth -------------------------------------------------------

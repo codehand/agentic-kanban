@@ -18,9 +18,9 @@
  *   POST /api/tasks/:key/shares?project=  — create a read-only share link (human)
  *   DELETE /api/tokens/:id                — revoke a token (human only)
  *
- * All endpoints require bearer auth (401 if missing/invalid), except the
- * public read-only share link GET /api/share/:token (TASK-076) and the SSE
- * stream (bearer optional).
+ * All endpoints require bearer auth (401 if missing/invalid) — including the
+ * SSE stream GET /api/stream — except the public read-only share link
+ * GET /api/share/:token (TASK-076).
  */
 import { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes, createHash } from 'node:crypto'
@@ -44,7 +44,8 @@ import type { TaskState } from '../domain/statemachine.js'
 import { listDependencyIds, setDependencies } from '../db/repositories/dependency.js'
 import { insertShare, getShareByHash } from '../db/repositories/share.js'
 import { validateDependsOn, unmetDependencies, formatUnmet, DependencyError } from '../domain/dependencies.js'
-import { handleSseStream, broadcastCreated, broadcastTransition, broadcastRemoved } from './stream.js'
+import { handleSseStream, closeClientsForToken, broadcastCreated, broadcastTransition, broadcastRemoved } from './stream.js'
+import { failRequest, type RequestHandler } from '../http/guard.js'
 import { VALID_PRIORITIES, VALID_COMPLEXITIES, isHttpUrl } from '../validation/task-attributes.js'
 
 // ---------------------------------------------------------------------------
@@ -372,6 +373,8 @@ function handleRevokeToken(db: Db, id: string, auth: ResolvedToken, res: ServerR
     sendJson(res, 409, { error: 'Cannot revoke the last active human token' }); return
   }
   revokeTokenById(db, id)
+  // A revoked token must stop receiving live events on streams it already has open.
+  closeClientsForToken(id)
   const revoked = getTokenById(db, id)!
   // SECURITY: only metadata is returned/logged — never the secret or its hash.
   sendJson(res, 200, {
@@ -879,39 +882,16 @@ function handleGetShare(db: Db, token: string, res: ServerResponse): void {
  * Returns a new handler that falls through to the original for non-/api paths.
  */
 export function mountApiRoutes(
-  handle: (req: IncomingMessage, res: ServerResponse) => void,
+  handle: RequestHandler,
   db: Db,
-): (req: IncomingMessage, res: ServerResponse) => void {
+): RequestHandler {
   return async (req: IncomingMessage, res: ServerResponse) => {
+    // The request guard (http/guard.ts) has already rejected malformed URLs,
+    // so decoding here cannot fail.
     const { path, query } = parseUrl(req.url ?? '/')
 
     if (!path.startsWith('/api/') && path !== '/api') {
-      handle(req, res)
-      return
-    }
-
-    // SSE stream — auth optional (EventSource cannot set headers, so anonymous
-    // connections keep working). When a bearer IS presented it must be valid,
-    // and a project-scoped token gets a per-connection filter so out-of-scope
-    // events are never delivered (TASK-042).
-    if (path === '/api/stream' && (req.method ?? 'GET').toUpperCase() === 'GET') {
-      const streamSecret = parseBearerHeader(req)
-      let scopeSlug: string | null = null
-      if (streamSecret) {
-        const streamAuth = resolveBearer(db, streamSecret)
-        if (!streamAuth) {
-          sendJson(res, 401, { error: 'Invalid or revoked token' })
-          return
-        }
-        if (streamAuth.project_scope !== null) {
-          const scopeProj = getProjectById(db, streamAuth.project_scope)
-          // Events carry the project slug; an unresolvable scope matches
-          // nothing ('' is never a valid slug).
-          scopeSlug = scopeProj ? scopeProj.slug : ''
-        }
-      }
-      handleSseStream(req, res, scopeSlug)
-      return
+      return handle(req, res)
     }
 
     // Public read-only share link (TASK-076) — the ONLY bearer-less JSON route.
@@ -922,8 +902,8 @@ export function mountApiRoutes(
         // No decodeURIComponent: valid tokens are plain base64url, and anything
         // percent-encoded simply fails the token format check (-> 404).
         handleGetShare(db, shareMatch[1]!, res)
-      } catch {
-        sendJson(res, 500, { error: 'Internal server error' })
+      } catch (err) {
+        failRequest(req, res, err)
       }
       return
     }
@@ -945,6 +925,21 @@ export function mountApiRoutes(
     try {
       // GET endpoints
       if (method === 'GET') {
+        // SSE stream — authenticated like every other route (the web UI reads
+        // it with fetch + Authorization header). A project-scoped token gets a
+        // per-connection filter so out-of-scope events are never delivered
+        // (TASK-042).
+        if (path === '/api/stream') {
+          let scopeSlug: string | null = null
+          if (auth.project_scope !== null) {
+            const scopeProj = getProjectById(db, auth.project_scope)
+            // Events carry the project slug; an unresolvable scope matches
+            // nothing ('' is never a valid slug).
+            scopeSlug = scopeProj ? scopeProj.slug : ''
+          }
+          handleSseStream(req, res, scopeSlug, auth.token_id)
+          return
+        }
         if (path === '/api/projects') {
           handleGetProjects(db, query, auth, res); return
         }
@@ -1028,7 +1023,8 @@ export function mountApiRoutes(
         sendJson(res, 403, { error: err.message })
         return
       }
-      sendJson(res, 500, { error: 'Internal server error' })
+      // Logged with method, path and stack — never headers, query or body.
+      failRequest(req, res, err)
     }
   }
 }

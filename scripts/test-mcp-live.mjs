@@ -39,7 +39,7 @@ async function main() {
   // 1. Open SSE
   const ctrl = new AbortController();
   const sseRes = await fetch(BASE + '/api/stream', {
-    headers: { Accept: 'text/event-stream' },
+    headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + TOKEN },
     signal: ctrl.signal,
   });
   if (!sseRes.ok || !sseRes.body) fail('SSE connect failed: ' + sseRes.status);

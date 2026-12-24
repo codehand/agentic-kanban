@@ -23,7 +23,8 @@ node index.mjs
 ## What it does
 
 1. Connects to the MCP server via stdio transport (spawns the server).
-2. Opens an SSE connection to `/api/stream`.
+2. Opens an SSE connection to `/api/stream` (sends the bearer token in the
+   `Authorization` header — the stream requires it).
 3. Calls `task.create` to create a new task.
 4. Calls `task.transition` to move the task from TODO → IN_PROGRESS.
 5. Prints the SSE events received, demonstrating live updates.

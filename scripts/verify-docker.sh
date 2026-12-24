@@ -147,7 +147,7 @@ else
 fi
 
 # SSE content-type
-SSE_HDR="$(curl -s -D - -o /dev/null -m 2 "$BASE/api/stream" 2>/dev/null || true)"
+SSE_HDR="$(curl -s -D - -o /dev/null -m 2 -H "Authorization: Bearer $TOK" "$BASE/api/stream" 2>/dev/null || true)"
 echo "$SSE_HDR" | grep -qi 'content-type: *text/event-stream' \
   && ok "SSE /api/stream Content-Type text/event-stream" \
   || fail "SSE /api/stream did not return text/event-stream"

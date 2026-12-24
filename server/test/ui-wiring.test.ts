@@ -24,8 +24,8 @@ describe('AC4: UI wiring — pages invoke API methods', () => {
     expect(src).toContain('listTokens')
     // Must use fetch
     expect(src).toMatch(/fetch\(/)
-    // Must use EventSource for SSE
-    expect(src).toContain('EventSource')
+    // Must read the SSE stream with fetch (EventSource cannot send the bearer header)
+    expect(src).toContain("fetch('/api/stream'")
   })
 
   it('index.html calls listProjects and listTasks to render the board', () => {

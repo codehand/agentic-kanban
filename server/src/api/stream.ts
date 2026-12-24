@@ -2,7 +2,9 @@
  * stream.ts — SSE (Server-Sent Events) endpoint at /api/stream.
  *
  * Pushes task events to connected clients. The event bus is a simple
- * in-process EventEmitter; clients connect via EventSource.
+ * in-process EventEmitter. The route requires a bearer token (the router
+ * authenticates before calling handleSseStream), so clients read the stream
+ * with fetch() + an Authorization header rather than EventSource.
  *
  * Event types:
  *   event: created    — a new task was inserted
@@ -52,12 +54,18 @@ export const sseBus = new EventEmitter()
 sseBus.setMaxListeners(100)
 
 /**
- * Currently connected SSE clients, mapped to their project scope:
- *   null  — unscoped connection, receives every event (unchanged behavior).
+ * Currently connected SSE clients. `scope` is the connection's project scope:
+ *   null  — unscoped token, receives every event.
  *   slug  — connection authenticated with a project-scoped token (TASK-042);
  *           it only receives events whose `project` matches that slug.
+ * `tokenId` is the token that opened the connection, so its streams can be
+ * ended when the token is revoked.
  */
-const clients = new Map<ServerResponse, string | null>()
+interface StreamClient {
+  scope: string | null
+  tokenId: string | null
+}
+const clients = new Map<ServerResponse, StreamClient>()
 
 /**
  * Shared broadcast: write one SSE frame (`event: <name>` + JSON data) to every
@@ -67,7 +75,7 @@ const clients = new Map<ServerResponse, string | null>()
  */
 function broadcast(name: 'created' | 'transition' | 'removed', evt: CreatedEvent | TransitionEvent | RemovedEvent): void {
   const data = `event: ${name}\ndata: ${JSON.stringify(evt)}\n\n`
-  for (const [res, scope] of clients) {
+  for (const [res, { scope }] of clients) {
     // Project-scoped connections never see out-of-scope events (TASK-042).
     if (scope !== null && evt.project !== scope) continue
     try {
@@ -104,23 +112,25 @@ export function broadcastRemoved(project: string, task_id: string, key: string):
  *
  * @param scopeProject  Project slug the connection is scoped to (token's
  *                      project_scope resolved by the router), or null for an
- *                      unscoped/anonymous connection that sees all events.
+ *                      unscoped token that sees all events.
+ * @param tokenId       Id of the token that authenticated the connection.
  */
 export function handleSseStream(
   _req: IncomingMessage,
   res: ServerResponse,
   scopeProject: string | null = null,
+  tokenId: string | null = null,
 ): void {
+  // Same-origin only: no Access-Control-Allow-Origin header is sent.
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
-    'Access-Control-Allow-Origin': '*',
   })
   // Initial connection message
   res.write('event: connected\ndata: {}\n\n')
 
-  clients.set(res, scopeProject)
+  clients.set(res, { scope: scopeProject, tokenId })
 
   // Heartbeat every 30s to prevent proxy timeouts
   const heartbeat = setInterval(() => {
@@ -146,6 +156,23 @@ export function getClientCount(): number {
 /** Clear all clients (for testing). */
 export function _clearClients(): void {
   clients.clear()
+}
+
+/**
+ * End every stream opened by the given token. Called when a token is revoked,
+ * so a revoked credential stops receiving events on connections it opened
+ * while it was still valid.
+ */
+export function closeClientsForToken(tokenId: string): void {
+  for (const [res, client] of clients) {
+    if (client.tokenId !== tokenId) continue
+    try {
+      res.end()
+    } catch {
+      // socket may already be gone — ignore
+    }
+    clients.delete(res)
+  }
 }
 
 /**

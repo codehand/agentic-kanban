@@ -8,7 +8,8 @@ Preconditions:
 - A valid human bearer token (minted via `POST /api/tokens`)
 
 Steps:
-1. Open `EventSource('http://localhost:4545/api/stream')`.
+1. Open the stream: `fetch('http://localhost:4545/api/stream', { headers: { Authorization: 'Bearer <token>' } })`
+   (the stream requires the bearer token; `EventSource` cannot send it).
 2. Wait for `event: connected`.
 3. `POST /api/tasks` with `{ project: 'opf-hub', key: 'LIVE-1', title: 'live test' }`.
 4. Assert an `event: created` frame arrives within 3s whose `data.key === 'LIVE-1'`.
@@ -16,7 +17,7 @@ Steps:
    or call MCP `task.transition` to move a task.
 6. Assert an `event: transition` frame arrives whose payload contains `from_state`
    and `to_state`.
-7. Close `EventSource`.
+7. Abort the stream request.
 
 Expected exit: 0 on success, non-zero on failure.
 
@@ -54,8 +55,8 @@ Screenshots: `docs/ui/TASK-017/*autoload*.png`, `docs/ui/TASK-017/*toast*.png`.
 
 ## Scenario 4 — Edge cases
 
-- **SSE disconnect + reconnect**: kill server briefly, restart; UI's
-  `EventSource` auto-reconnects; heartbeat dot returns to full opacity.
+- **SSE disconnect + reconnect**: kill server briefly, restart; the UI's
+  stream reader reconnects; heartbeat dot returns to full opacity.
 - **Task created in different project**: UI shows toast with key but
   `loadBoard()` refetches all projects, so the task appears (board is
   cross-project).
