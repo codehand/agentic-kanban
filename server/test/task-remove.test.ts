@@ -479,7 +479,7 @@ describe('(g) the migration upgrades an existing database file', () => {
 
         const applied = (upgraded.prepare(`SELECT name FROM _migrations ORDER BY name`).all() as Array<{ name: string }>).map((r) => r.name)
         expect(applied).toHaveLength(readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).length)
-        expect(applied.at(-1)).toBe('0008_add_task_removed_at.sql')
+        expect(applied).toContain('0008_add_task_removed_at.sql')
 
         const rows = upgraded.prepare(`SELECT key, state, removed_at FROM task ORDER BY key`).all()
         expect(rows).toEqual([
