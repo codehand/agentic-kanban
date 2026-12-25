@@ -18,6 +18,7 @@
  */
 import { IncomingMessage, ServerResponse } from 'node:http'
 import { EventEmitter } from 'node:events'
+import { logger } from '../logger.js'
 
 export interface TransitionEvent {
   task_id: string
@@ -61,6 +62,15 @@ export const HEARTBEAT_MS = 30_000
  * (a client that is not reading may never take the end).
  */
 export const END_GRACE_MS = 5_000
+
+/**
+ * Most unsent data, about 1 MB, the server keeps queued for one stream client.
+ * Events are a few hundred bytes each and the count only starts once the
+ * connection's own buffers are full, so a client that is reading — even
+ * slowly — stays far below it. A client past the limit is disconnected; it
+ * reconnects and reloads instead of being sent the backlog.
+ */
+export const MAX_UNSENT_BYTES = 1024 * 1024
 
 /**
  * Currently connected SSE clients. `scope` is the connection's project scope:
@@ -107,6 +117,32 @@ function endClient(res: ServerResponse): void {
 }
 
 /**
+ * Write one frame (an event or a heartbeat) to a client's stream.
+ *
+ * Before writing, the client's unsent data is checked against
+ * MAX_UNSENT_BYTES: a client past the limit is dropped and its connection
+ * closed instead of being queued for any further. The check runs before the
+ * write, not after it, so one large frame that is still on its way out does
+ * not count against a client that is taking data.
+ */
+function send(res: ServerResponse, frame: string): void {
+  if (res.writableLength > MAX_UNSENT_BYTES) {
+    logger.warn(
+      { token_id: clients.get(res)?.tokenId ?? null, unsent: res.writableLength },
+      'stream client disconnected: unsent data over the limit',
+    )
+    dropClient(res)
+    res.destroy()
+    return
+  }
+  try {
+    res.write(frame)
+  } catch {
+    dropClient(res)
+  }
+}
+
+/**
  * Shared broadcast: write one SSE frame (`event: <name>` + JSON data) to every
  * connected client whose scope admits the event, dropping clients whose socket
  * write throws, then emit the same payload on sseBus so test listeners (and
@@ -117,11 +153,7 @@ function broadcast(name: 'created' | 'transition' | 'removed', evt: CreatedEvent
   for (const [res, { scope }] of clients) {
     // Project-scoped connections never see out-of-scope events (TASK-042).
     if (scope !== null && evt.project !== scope) continue
-    try {
-      res.write(data)
-    } catch {
-      dropClient(res)
-    }
+    send(res, data)
   }
   sseBus.emit(name, evt)
 }
@@ -166,17 +198,12 @@ export function handleSseStream(
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
   })
-  // Initial connection message
+  // Initial connection message (the first write on a new response: nothing
+  // can be unsent yet, so it needs no limit check)
   res.write('event: connected\ndata: {}\n\n')
 
   // Heartbeat every 30s to prevent proxy timeouts
-  const heartbeat = setInterval(() => {
-    try {
-      res.write(':heartbeat\n\n')
-    } catch {
-      dropClient(res)
-    }
-  }, HEARTBEAT_MS)
+  const heartbeat = setInterval(() => send(res, ':heartbeat\n\n'), HEARTBEAT_MS)
   clients.set(res, { scope: scopeProject, tokenId, heartbeat })
 
   // The client is dropped when its response fails or its connection closes.

@@ -234,6 +234,7 @@
     var stream = { readyState: 0, close: close };
     var controller = null;
     var retryMs = 3000; // reconnect delay; the server may override it with a "retry:" field
+    var connectedBefore = false;
 
     function setHeartbeat(opacity) {
       var dot = document.querySelector('.heartbeat');
@@ -257,7 +258,14 @@
           if (ms >= 0) retryMs = ms;
         }
       });
-      if (name === 'connected') { setHeartbeat('1'); return; }
+      if (name === 'connected') {
+        setHeartbeat('1');
+        // Events sent while the stream was down are not replayed. After a
+        // reconnect, tell the pages to reload what they show.
+        if (connectedBefore) window.dispatchEvent(new CustomEvent('kanban:reconnected'));
+        connectedBefore = true;
+        return;
+      }
       // Re-dispatch each task event as a 'kanban:<name>' CustomEvent so UI
       // components can react with soft-refetch + toast (no full page reload).
       if (!data.length || ['created', 'transition', 'removed'].indexOf(name) === -1) return;
