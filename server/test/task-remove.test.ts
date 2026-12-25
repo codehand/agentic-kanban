@@ -45,6 +45,7 @@ let baseUrl: string
 let human: { tokenId: string; secret: string }
 let impl: { tokenId: string; secret: string }
 let runner: { tokenId: string; secret: string }
+let selfCheck: { tokenId: string; secret: string }
 
 beforeAll(async () => {
   db = openMemoryDb()
@@ -53,6 +54,7 @@ beforeAll(async () => {
   human = mintToken(db, 'human', 'remove-human')
   impl = mintToken(db, 'implementer', 'remove-impl')
   runner = mintToken(db, 'runner', 'remove-runner')
+  selfCheck = mintToken(db, 'self-check', 'remove-self-check')
   server = createHttpServer(db)
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -258,6 +260,12 @@ describe('(b) a removed task is hidden from every list and lookup', () => {
 
     await withMcp(runner.secret, async (call) => {
       const res = await call('evidence.submit', { project: PROJECT, key: k('A'), build_exit: 0, test_exit: 0, ac_exit: 0, manifest_json: '{}' })
+      expect(res.isError).toBe(true)
+      expect(res.text).toMatch(/Task not found/)
+    })
+
+    await withMcp(selfCheck.secret, async (call) => {
+      const res = await call('task.selfcheck', { project: PROJECT, key: k('A') })
       expect(res.isError).toBe(true)
       expect(res.text).toMatch(/Task not found/)
     })
