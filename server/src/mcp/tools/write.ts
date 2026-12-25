@@ -22,6 +22,7 @@ import {
   insertTask,
   getTaskByKey,
   updateTaskAttributes,
+  isRemovedTaskKey,
 } from '../../db/repositories/task.js'
 import { setDependencies } from '../../db/repositories/dependency.js'
 import { validateDependsOn, unmetDependencies, formatUnmet } from '../../domain/dependencies.js'
@@ -131,6 +132,10 @@ export function registerWriteTools(mcp: McpServer, ctx: McpContext): void {
     const proj = resolveProject(ctx, project)
     const existing = getTaskByKey(ctx.db, proj.id, key)
     if (existing) throw new Error(`Task ${key} already exists in project ${project}`)
+    // A removed task keeps its key: keys are never reused.
+    if (isRemovedTaskKey(ctx.db, proj.id, key)) {
+      throw new Error(`Task key ${key} was used by a removed task in project ${project} and cannot be reused`)
+    }
     const id = `task_${key}_${Date.now().toString(36)}`
     const task = insertTask(ctx.db, {
       id,

@@ -257,7 +257,7 @@ describe('(d) expired / unknown / removed: identical 404', () => {
     for (const r of results) expect(r.status).toBe(404)
     expect(results[1]).toEqual(results[0])
     expect(results[2]).toEqual(results[0])
-    // The cascade actually dropped the removed task's link row.
+    // Removal actually dropped the removed task's link row.
     expect(db.prepare('SELECT COUNT(*) AS n FROM task_share WHERE token_hash = ?').get(sha256(removed))).toEqual({ n: 0 })
   })
 
