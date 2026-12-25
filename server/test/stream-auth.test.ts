@@ -21,7 +21,7 @@ import { runMigrations } from '../src/db/migrate.js'
 import { createHttpServer } from '../src/http/server.js'
 import { mintToken } from '../src/auth/mint.js'
 import { insertProject } from '../src/db/repositories/project.js'
-import { _clearClients, getClientCount, broadcastCreated, HEARTBEAT_MS, END_GRACE_MS } from '../src/api/stream.js'
+import { _clearClients, getClientCount, broadcastCreated, HEARTBEAT_MS, END_GRACE_MS, MAX_UNSENT_BYTES } from '../src/api/stream.js'
 
 let server: Server
 let baseUrl: string
@@ -212,12 +212,17 @@ describe('a stream client that has stopped reading', () => {
       expect(serverSide).toBeDefined()
       expect(heartbeats.size).toBe(1)
 
-      // Queue far more than the connection can take, so the stream cannot be flushed.
-      const title = 'x'.repeat(64 * 1024)
-      for (let i = 0; i < 400; i++) {
+      // Queue events until some are waiting on the server, so the stream cannot
+      // be flushed — but stay under the unsent-data limit, so the client is
+      // still connected when its token is revoked.
+      const title = 'x'.repeat(16 * 1024)
+      for (let i = 0; i < 8000 && serverSide.writableLength < 256 * 1024; i++) {
         broadcastCreated({ task_id: `t${i}`, project_id: 'proj_stream', project: 'stream-proj', key: `BIG-${i}`, title, at: '2026-01-01T00:00:00Z' })
+        await new Promise((r) => setImmediate(r))
       }
-      expect(serverSide.writableLength).toBeGreaterThan(0)
+      expect(serverSide.writableLength).toBeGreaterThanOrEqual(256 * 1024)
+      expect(serverSide.writableLength).toBeLessThan(MAX_UNSENT_BYTES)
+      expect(getClientCount()).toBe(1)
 
       const revoked = await fetch(`${baseUrl}/api/tokens/${agent.tokenId}`, {
         method: 'DELETE',

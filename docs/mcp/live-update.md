@@ -56,6 +56,19 @@ themselves (see `connectSSE()` in `design-system/api.js`, or
    reconnects after 3 s (or the delay the server sends in a `retry:` field);
    the heartbeat dot fades while disconnected. A `401` is not retried — the
    next API call clears the token and redirects to sign-in.
+4. Events sent while a client was disconnected are not replayed. When the
+   stream comes back, `api.js` dispatches `CustomEvent('kanban:reconnected')`
+   and the board and the "Awaiting You" badge reload their data.
+
+## Slow clients
+
+The server keeps at most about 1 MB of unsent data queued for one stream
+client (`MAX_UNSENT_BYTES` in `server/src/api/stream.ts`). The check runs
+before every write to a stream, heartbeats included. Events are a few hundred
+bytes each, and the count only starts once the connection's own buffers are
+full, so a client that is reading — even slowly — stays far below the limit. A
+client past it is disconnected (logged at `warn` with its token id); it
+reconnects and reloads as described above instead of being sent the backlog.
 
 ## Flow — MCP task.create
 

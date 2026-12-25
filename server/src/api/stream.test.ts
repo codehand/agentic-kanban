@@ -22,6 +22,7 @@ import {
   closeAllClients,
   HEARTBEAT_MS,
   END_GRACE_MS,
+  MAX_UNSENT_BYTES,
   type CreatedEvent,
   type TransitionEvent,
   type RemovedEvent,
@@ -393,5 +394,103 @@ describe('stream client lifecycle', () => {
 
     expect(getClientCount()).toBe(0)
     expect(writesDuring(res, HEARTBEAT_MS * 3)).toBe(0)
+  })
+})
+
+describe('stream client unsent-data limit', () => {
+  type FakeStreamRes = ServerResponse & { write: Mock; destroy: Mock; writableLength: number }
+
+  /** A response double whose amount of unsent data the test controls. */
+  function makeStreamRes(unsent = 0): FakeStreamRes {
+    return Object.assign(new EventEmitter(), {
+      writeHead: vi.fn(),
+      write: vi.fn(() => true),
+      end: vi.fn(),
+      destroy: vi.fn(),
+      writableFinished: false,
+      writableLength: unsent,
+    }) as unknown as FakeStreamRes
+  }
+
+  const EVENT: TransitionEvent = {
+    task_id: 'task_u',
+    project: 'test-project',
+    key: 'U-1',
+    from_state: 'TODO',
+    to_state: 'IN_PROGRESS',
+    actor_role: 'implementer',
+    at: '2026-06-10T00:00:00Z',
+  }
+
+  const frames = (res: FakeStreamRes, prefix: string): number =>
+    res.write.mock.calls.filter((c) => String(c[0]).startsWith(prefix)).length
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    _clearClients()
+    vi.useRealTimers()
+  })
+
+  it('a client at the limit is still written to', () => {
+    const res = makeStreamRes()
+    handleSseStream(makeFakeReq(), res)
+    res.writableLength = MAX_UNSENT_BYTES
+
+    broadcastTransition(EVENT)
+    vi.advanceTimersByTime(HEARTBEAT_MS)
+
+    expect(frames(res, 'event: transition')).toBe(1)
+    expect(frames(res, ':heartbeat')).toBe(1)
+    expect(res.destroy).not.toHaveBeenCalled()
+    expect(getClientCount()).toBe(1)
+  })
+
+  it('a client past the limit is disconnected on the next event instead of being queued for further', () => {
+    const behind = makeStreamRes()
+    const healthy = makeStreamRes()
+    handleSseStream(makeFakeReq(), behind)
+    handleSseStream(makeFakeReq(), healthy)
+    behind.writableLength = MAX_UNSENT_BYTES + 1
+
+    broadcastTransition(EVENT)
+
+    expect(frames(behind, 'event: transition')).toBe(0)
+    expect(behind.destroy).toHaveBeenCalledTimes(1)
+    expect(frames(healthy, 'event: transition')).toBe(1)
+    expect(healthy.destroy).not.toHaveBeenCalled()
+    expect(getClientCount()).toBe(1)
+
+    // Its heartbeat stopped with it; the healthy client's keeps going.
+    vi.advanceTimersByTime(HEARTBEAT_MS * 2)
+    expect(frames(behind, ':heartbeat')).toBe(0)
+    expect(frames(healthy, ':heartbeat')).toBe(2)
+  })
+
+  it('a client past the limit is disconnected at the next heartbeat when no event comes', () => {
+    const res = makeStreamRes()
+    handleSseStream(makeFakeReq(), res)
+    res.writableLength = MAX_UNSENT_BYTES + 1
+
+    vi.advanceTimersByTime(HEARTBEAT_MS)
+
+    expect(frames(res, ':heartbeat')).toBe(0)
+    expect(res.destroy).toHaveBeenCalledTimes(1)
+    expect(getClientCount()).toBe(0)
+  })
+
+  it('a client that catches up before the next write stays connected', () => {
+    const res = makeStreamRes()
+    handleSseStream(makeFakeReq(), res)
+    res.writableLength = MAX_UNSENT_BYTES * 3 // a large event still on its way out
+    res.writableLength = 0 // …and sent before anything else is written
+
+    broadcastTransition(EVENT)
+
+    expect(frames(res, 'event: transition')).toBe(1)
+    expect(res.destroy).not.toHaveBeenCalled()
+    expect(getClientCount()).toBe(1)
   })
 })

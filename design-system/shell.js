@@ -173,7 +173,8 @@
     /* "Awaiting You" badge — the ONE update path. Shows the real JUDGE_PASSED
      * count for the current project (URL prefix, falling back to the first
      * project when the page has no prefix) and refreshes on every SSE task
-     * event so it stays live without a reload. */
+     * event — and when the stream reconnects, since events may have been
+     * missed — so it stays live without a reload. */
     function refreshAwaitingBadge() {
       const el = document.getElementById('rail-awaiting');
       if (!el || !api || !api.listProjects || !api.listTasks) return;
@@ -187,7 +188,7 @@
       }).catch(() => {});
     }
     refreshAwaitingBadge();
-    ['kanban:created', 'kanban:transition', 'kanban:removed'].forEach((name) => {
+    ['kanban:created', 'kanban:transition', 'kanban:removed', 'kanban:reconnected'].forEach((name) => {
       window.addEventListener(name, refreshAwaitingBadge);
     });
   }

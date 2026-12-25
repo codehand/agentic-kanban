@@ -653,6 +653,10 @@
       });
     });
 
+    // The stream came back after a drop: events in between were missed, so
+    // reload the board (no toast — nothing specific happened).
+    window.addEventListener('kanban:reconnected', function () { loadBoard(); });
+
     // --- Column visibility menu: each checkbox shows/hides one column ---
     // The checkbox states in the markup ARE the defaults (Done off), so the
     // board opens the same way on every load.
