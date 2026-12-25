@@ -7,8 +7,9 @@
  *   - broadcastRemoved emits 'removed' on sseBus and writes 'event: removed' frames.
  *   - All events carry the expected payload shape (including `key` on transitions).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { EventEmitter } from 'node:events'
 import {
   sseBus,
   broadcastCreated,
@@ -17,6 +18,10 @@ import {
   handleSseStream,
   getClientCount,
   _clearClients,
+  closeClientsForToken,
+  closeAllClients,
+  HEARTBEAT_MS,
+  END_GRACE_MS,
   type CreatedEvent,
   type TransitionEvent,
   type RemovedEvent,
@@ -247,5 +252,146 @@ describe('shared broadcast helper (TASK-026)', () => {
     const frame = good.writes().find((w) => w.startsWith('event: transition'))
     expect(frame).toBeDefined()
     expect(frame).toContain('"key":"B-1"')
+  })
+})
+
+describe('stream client lifecycle', () => {
+  type FakeStreamRes = ServerResponse & { write: Mock; end: Mock; destroy: Mock }
+
+  /** A response double with real EventEmitter semantics. */
+  function makeStreamRes(writableFinished = false): FakeStreamRes {
+    return Object.assign(new EventEmitter(), {
+      writeHead: vi.fn(),
+      write: vi.fn(() => true),
+      end: vi.fn(),
+      destroy: vi.fn(),
+      writableFinished,
+    }) as unknown as FakeStreamRes
+  }
+
+  const TRANSITION: TransitionEvent = {
+    task_id: 'task_l',
+    project: 'test-project',
+    key: 'L-1',
+    from_state: 'TODO',
+    to_state: 'IN_PROGRESS',
+    actor_role: 'implementer',
+    at: '2026-06-10T00:00:00Z',
+  }
+
+  /** Writes made to `res` while `ms` of (fake) time passes. */
+  function writesDuring(res: FakeStreamRes, ms: number): number {
+    const before = res.write.mock.calls.length
+    vi.advanceTimersByTime(ms)
+    return res.write.mock.calls.length - before
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    _clearClients()
+    vi.useRealTimers()
+  })
+
+  it('a connected client gets a heartbeat every period', () => {
+    const res = makeStreamRes()
+    handleSseStream(makeFakeReq(), res)
+    expect(writesDuring(res, HEARTBEAT_MS * 3)).toBe(3)
+  })
+
+  it("an 'error' on a stream response is handled: the client is dropped and its heartbeat stops", () => {
+    const res = makeStreamRes()
+    handleSseStream(makeFakeReq(), res)
+    expect(getClientCount()).toBe(1)
+
+    expect(() => res.emit('error', new Error('stream failed'))).not.toThrow()
+
+    expect(getClientCount()).toBe(0)
+    expect(writesDuring(res, HEARTBEAT_MS * 3)).toBe(0)
+  })
+
+  it('closeClientsForToken stops the heartbeat and ends the stream, for that token only', () => {
+    const revoked = makeStreamRes()
+    const other = makeStreamRes()
+    handleSseStream(makeFakeReq(), revoked, null, 'tk_revoked')
+    handleSseStream(makeFakeReq(), other, null, 'tk_other')
+
+    closeClientsForToken('tk_revoked')
+
+    expect(revoked.end).toHaveBeenCalledTimes(1)
+    expect(other.end).not.toHaveBeenCalled()
+    expect(getClientCount()).toBe(1)
+    expect(writesDuring(revoked, HEARTBEAT_MS * 3)).toBe(0)
+    expect(writesDuring(other, HEARTBEAT_MS * 3)).toBe(3)
+
+    broadcastTransition(TRANSITION)
+    expect(revoked.write.mock.calls.some((c) => String(c[0]).startsWith('event: transition'))).toBe(false)
+    expect(other.write.mock.calls.some((c) => String(c[0]).startsWith('event: transition'))).toBe(true)
+  })
+
+  it('closeAllClients (shutdown) stops every heartbeat and ends every stream', () => {
+    const a = makeStreamRes()
+    const b = makeStreamRes()
+    handleSseStream(makeFakeReq(), a, null, 'tk_a')
+    handleSseStream(makeFakeReq(), b, 'some-project', 'tk_b')
+
+    closeAllClients()
+
+    expect(a.end).toHaveBeenCalledTimes(1)
+    expect(b.end).toHaveBeenCalledTimes(1)
+    expect(getClientCount()).toBe(0)
+    expect(writesDuring(a, HEARTBEAT_MS * 3)).toBe(0)
+    expect(writesDuring(b, HEARTBEAT_MS * 3)).toBe(0)
+  })
+
+  it('an ended stream that cannot be flushed is closed after the grace period; a flushed one is left alone', () => {
+    const stalled = makeStreamRes(false)
+    const flushed = makeStreamRes(true)
+    handleSseStream(makeFakeReq(), stalled, null, 'tk_x')
+    handleSseStream(makeFakeReq(), flushed, null, 'tk_x')
+
+    closeClientsForToken('tk_x')
+    vi.advanceTimersByTime(END_GRACE_MS - 1)
+    expect(stalled.destroy).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(1)
+    expect(stalled.destroy).toHaveBeenCalledTimes(1)
+    expect(flushed.destroy).not.toHaveBeenCalled()
+  })
+
+  it('a client whose write fails during a broadcast is dropped and its heartbeat stops', () => {
+    const res = makeStreamRes()
+    handleSseStream(makeFakeReq(), res)
+    res.write.mockImplementation(() => {
+      throw new Error('broken pipe')
+    })
+
+    broadcastTransition(TRANSITION)
+
+    expect(getClientCount()).toBe(0)
+    expect(writesDuring(res, HEARTBEAT_MS * 3)).toBe(0)
+  })
+
+  it('a client whose connection closes has its heartbeat stopped', () => {
+    const req = new EventEmitter() as unknown as IncomingMessage
+    const res = makeStreamRes()
+    handleSseStream(req, res)
+
+    req.emit('close')
+
+    expect(getClientCount()).toBe(0)
+    expect(writesDuring(res, HEARTBEAT_MS * 3)).toBe(0)
+  })
+
+  it('_clearClients (test helper) stops heartbeats too', () => {
+    const res = makeStreamRes()
+    handleSseStream(makeFakeReq(), res)
+
+    _clearClients()
+
+    expect(getClientCount()).toBe(0)
+    expect(writesDuring(res, HEARTBEAT_MS * 3)).toBe(0)
   })
 })

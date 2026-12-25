@@ -32,7 +32,7 @@ async function main() {
   // 1. Open SSE listener
   console.log('→ Opening SSE connection to', BASE + '/api/stream');
   const sseRes = await fetch(BASE + '/api/stream', {
-    headers: { Accept: 'text/event-stream' },
+    headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + TOKEN },
   });
   const reader = sseRes.body.getReader();
   const decoder = new TextDecoder();

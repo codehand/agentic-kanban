@@ -29,15 +29,33 @@ exactly one event — no double-emit is possible for the same mutation.
 | `created`   | `POST /api/tasks` or MCP `task.create`   | `task_id`, `project_id`, `key`, `title`, `at`         |
 | `transition`| approve / reset / MCP `task.transition` / MCP `task.approve` / MCP `task.selfcheck` | `task_id`, `from_state`, `to_state`, `actor_role`, `at` |
 
+## Authentication
+
+`GET /api/stream` requires a valid bearer token, like every other `/api`
+route: no token or an invalid/revoked one gets `401` and no stream. A
+project-scoped token only receives events of its own project. Revoking a
+token ends the streams it has open. The response carries no
+`Access-Control-Allow-Origin` header (same-origin only).
+
+Browsers' `EventSource` cannot send request headers. Putting the long-lived
+token in the URL instead would leak it into server/proxy logs, browser
+history and `Referer` headers, so clients read the stream with `fetch()` and
+an `Authorization: Bearer <token>` header and parse the SSE frames
+themselves (see `connectSSE()` in `design-system/api.js`, or
+`scripts/test-mcp-live.mjs` for a Node client).
+
 ## UI handling (`design-system/api.js` + `index.html`)
 
-1. `api.js` opens `EventSource('/api/stream')` and dispatches
-   `CustomEvent('kanban:created', ...)` and `CustomEvent('kanban:transition', ...)`.
-2. `index.html` listens for both custom events and:
+1. `api.js` reads `/api/stream` with `fetch()` + the bearer header and
+   dispatches `CustomEvent('kanban:created', ...)`,
+   `CustomEvent('kanban:transition', ...)` and `CustomEvent('kanban:removed', ...)`.
+2. `index.html` listens for the custom events and:
    - calls `loadBoard()` (soft-refetch — no `location.reload()`)
    - calls `showToast(type, msg)` to display a transient notification
-3. Reconnect behaviour is unchanged: `EventSource` auto-reconnects on
-   error; the heartbeat dot fades while disconnected.
+3. Reconnect: when the stream drops or the server is unreachable, `api.js`
+   reconnects after 3 s (or the delay the server sends in a `retry:` field);
+   the heartbeat dot fades while disconnected. A `401` is not retried — the
+   next API call clears the token and redirects to sign-in.
 
 ## Flow — MCP task.create
 

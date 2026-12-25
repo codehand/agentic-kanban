@@ -2,7 +2,8 @@
  * api.js — Live data wiring for design-system/ UI.
  *
  * Replaces mock data with fetch calls to /api/* endpoints.
- * Connects to /api/stream via EventSource for real-time updates.
+ * Reads /api/stream (Server-Sent Events) for real-time updates, using fetch
+ * so the bearer token travels in the Authorization header.
  * Token is stored in localStorage (set via S5 sign-in screen).
  */
 (function () {
@@ -222,37 +223,95 @@
   };
 
   // --- SSE connection ---
+  // /api/stream requires the bearer token. EventSource cannot send request
+  // headers, and putting the long-lived token in the URL would leak it into
+  // server logs, browser history and Referer headers — so the stream is read
+  // with fetch() and the SSE framing is parsed here. The returned object
+  // mirrors the part of EventSource the pages rely on: readyState
+  // (0 connecting, 1 open, 2 closed) and close().
   function connectSSE() {
-    if (typeof EventSource === 'undefined') return;
-    var es = new EventSource('/api/stream');
+    if (typeof fetch === 'undefined' || typeof TextDecoder === 'undefined') return;
+    var stream = { readyState: 0, close: close };
+    var controller = null;
+    var retryMs = 3000; // reconnect delay; the server may override it with a "retry:" field
 
-    es.addEventListener('connected', function () {
+    function setHeartbeat(opacity) {
       var dot = document.querySelector('.heartbeat');
-      if (dot) dot.style.opacity = '1';
-    });
+      if (dot) dot.style.opacity = opacity;
+    }
 
-    // One listener body for all task events: re-dispatch each SSE event as a
-    // 'kanban:<name>' CustomEvent so UI components can react with
-    // soft-refetch + toast (no full page reload).
-    ['created', 'transition', 'removed'].forEach(function (name) {
-      es.addEventListener(name, function (evt) {
-        try {
-          var data = JSON.parse(evt.data);
-          console.log('[sse] ' + name, data);
-          window.dispatchEvent(new CustomEvent('kanban:' + name, { detail: data }));
-        } catch (e) {
-          console.error('[sse] parse error', e);
+    function close() {
+      stream.readyState = 2;
+      if (controller) controller.abort();
+    }
+
+    // One SSE event block ("event:", "data:", "retry:" lines; ":" = comment).
+    function handleBlock(block) {
+      var name = 'message';
+      var data = [];
+      block.split('\n').forEach(function (line) {
+        if (line.indexOf('event:') === 0) name = line.slice(6).trim();
+        else if (line.indexOf('data:') === 0) data.push(line.slice(5).replace(/^ /, ''));
+        else if (line.indexOf('retry:') === 0) {
+          var ms = parseInt(line.slice(6), 10);
+          if (ms >= 0) retryMs = ms;
         }
       });
-    });
+      if (name === 'connected') { setHeartbeat('1'); return; }
+      // Re-dispatch each task event as a 'kanban:<name>' CustomEvent so UI
+      // components can react with soft-refetch + toast (no full page reload).
+      if (!data.length || ['created', 'transition', 'removed'].indexOf(name) === -1) return;
+      try {
+        var detail = JSON.parse(data.join('\n'));
+        console.log('[sse] ' + name, detail);
+        window.dispatchEvent(new CustomEvent('kanban:' + name, { detail: detail }));
+      } catch (e) {
+        console.error('[sse] parse error', e);
+      }
+    }
 
-    es.onerror = function () {
-      var dot = document.querySelector('.heartbeat');
-      if (dot) dot.style.opacity = '0.4';
-      // Reconnect handled by EventSource automatically
-    };
+    function open() {
+      if (stream.readyState === 2 || !getToken()) return;
+      controller = typeof AbortController === 'undefined' ? null : new AbortController();
+      fetch('/api/stream', { headers: authHeaders(), signal: controller ? controller.signal : undefined })
+        .then(function (res) {
+          if (res.status >= 400 && res.status < 500) {
+            // Not retryable. 401 = token missing/revoked: the next API call
+            // clears the token and redirects to sign-in (see apiFetch).
+            stream.readyState = 2;
+            setHeartbeat('0.4');
+            return;
+          }
+          if (!res.ok || !res.body) throw new Error('stream HTTP ' + res.status);
+          stream.readyState = 1;
+          var reader = res.body.getReader();
+          var decoder = new TextDecoder();
+          var buf = '';
+          function pump() {
+            return reader.read().then(function (chunk) {
+              if (chunk.done) throw new Error('stream ended');
+              buf += decoder.decode(chunk.value, { stream: true });
+              var end;
+              while ((end = buf.indexOf('\n\n')) !== -1) {
+                handleBlock(buf.slice(0, end));
+                buf = buf.slice(end + 2);
+              }
+              return pump();
+            });
+          }
+          return pump();
+        })
+        .catch(function () {
+          if (stream.readyState === 2) return; // closed on purpose
+          // Dropped or unreachable: dim the indicator and reconnect.
+          stream.readyState = 0;
+          setHeartbeat('0.4');
+          setTimeout(open, retryMs);
+        });
+    }
 
-    window.__kanban_sse = es;
+    open();
+    window.__kanban_sse = stream;
   }
 
   // Auto-connect SSE if we have a token

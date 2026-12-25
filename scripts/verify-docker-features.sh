@@ -417,15 +417,15 @@ mcp "$HUMAN_TOK" task.create \
   "{\"project\":\"$PROJECT\",\"key\":\"$SKEY\",\"title\":\"sse\",\"allow_no_code_change\":true}" >/dev/null \
   && ok "created $SKEY" || fail "could not create $SKEY"
 # Confirm the stream advertises text/event-stream.
-SSE_HDR="$(curl -s -D - -o /dev/null -m 2 -H 'Accept: text/event-stream' "$BASE/api/stream" 2>/dev/null || true)"
+SSE_HDR="$(curl -s -D - -o /dev/null -m 2 -H 'Accept: text/event-stream' -H "Authorization: Bearer $HUMAN_TOK" "$BASE/api/stream" 2>/dev/null || true)"
 echo "$SSE_HDR" | grep -qi 'content-type: *text/event-stream' \
   && ok "/api/stream Content-Type text/event-stream" || fail "/api/stream not text/event-stream"
 # Open the SSE stream in node, drive a transition, assert the transition frame.
 SSE_OUT="$(MCP_URL="$BASE/mcp" SSE_BASE="$BASE" SSE_PROJECT="$PROJECT" SSE_KEY="$SKEY" \
-  SSE_IMPL="$IMPL_TOK" node - <<'EOF'
+  SSE_IMPL="$IMPL_TOK" SSE_TOKEN="$HUMAN_TOK" node - <<'EOF'
 const base = process.env.SSE_BASE, project = process.env.SSE_PROJECT, key = process.env.SSE_KEY
 const ctrl = new AbortController()
-const res = await fetch(base + '/api/stream', { headers: { Accept: 'text/event-stream' }, signal: ctrl.signal })
+const res = await fetch(base + '/api/stream', { headers: { Accept: 'text/event-stream', Authorization: 'Bearer ' + process.env.SSE_TOKEN }, signal: ctrl.signal })
 if (!res.ok || !res.body) { console.log('SSE-CONNECT-FAIL ' + res.status); process.exit(1) }
 const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = ''
 const events = []

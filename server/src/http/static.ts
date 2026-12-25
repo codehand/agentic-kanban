@@ -14,6 +14,7 @@
 import { readFileSync, statSync, existsSync } from 'node:fs'
 import { join, extname } from 'node:path'
 import { IncomingMessage, ServerResponse } from 'node:http'
+import type { RequestHandler } from './guard.js'
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -52,9 +53,9 @@ function serveFile(abs: string, res: ServerResponse): boolean {
  * Requests that don't resolve to a file fall through to the original handle.
  */
 export function mountStatic(
-  handle: (req: IncomingMessage, res: ServerResponse) => void,
+  handle: RequestHandler,
   staticDir: string,
-): (req: IncomingMessage, res: ServerResponse) => void {
+): RequestHandler {
   return (req: IncomingMessage, res: ServerResponse) => {
     const url = (req.url ?? '/').split('?')[0]
 
@@ -63,16 +64,14 @@ export function mountStatic(
     // precisely so project slugs that merely start with "mcp" (e.g.
     // `/mcp-verify/index.html`) still serve their static pages.
     if (url.startsWith('/api/') || url === '/mcp' || url.startsWith('/mcp/') || url === '/healthz' || url.startsWith('/healthz/')) {
-      handle(req, res)
-      return
+      return handle(req, res)
     }
 
     // Map "/" -> "/index.html"
     const relPath = url === '/' ? '/index.html' : url
     // Prevent path traversal
     if (relPath.includes('..')) {
-      handle(req, res)
-      return
+      return handle(req, res)
     }
 
     // 1. Direct file match (e.g. /index.html, /theme.css).
@@ -98,6 +97,6 @@ export function mountStatic(
       if (serveFile(join(staticDir, rest), res)) return
     }
 
-    handle(req, res)
+    return handle(req, res)
   }
 }
