@@ -90,6 +90,20 @@ curl -s -X DELETE http://127.0.0.1:3000/api/tokens/<token-id> \
   -H "Authorization: Bearer change-me"
 ```
 
+### Removing a task
+**Remove** in the task drawer (`POST /api/tasks/:key/remove`, human only) is a
+soft delete:
+
+- The task disappears from the board and from every list and lookup, in the
+  JSON API and over MCP (including `task.next`), and can no longer be chosen
+  as a dependency.
+- Its history stays in the database: transitions, evidence, comments and
+  gitrefs are not touched.
+- Its share links stop working, and tasks that depended on it are no longer
+  blocked by it.
+- Its key stays reserved: creating a task with the same key in that project
+  returns `409`.
+
 ---
 
 ## Docker setup

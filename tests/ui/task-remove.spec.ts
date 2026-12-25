@@ -9,7 +9,7 @@
  * Like drawer-approve.spec.ts, these tests serve design-system/ over HTTP via
  * the ds-server harness and mock /api/* with STATEFUL page.route handlers:
  * the remove POST flips `removed` server-side (mirroring the real
- * `POST /api/tasks/:key/remove` → DELETE + SSE `removed` broadcast in
+ * `POST /api/tasks/:key/remove` → soft delete + SSE `removed` broadcast in
  * server/src/api/routes.ts), and afterwards the board list excludes the task
  * and the task detail GET returns 404 — exactly like the real server. The
  * `removed` flag can ONLY flip via that POST, so every post-removal assertion
