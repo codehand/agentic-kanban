@@ -13,7 +13,7 @@
  *   POST /api/tasks/:key/approve?project= — approve JUDGE_PASSED → DONE
  *   POST /api/tasks/:key/reject?project=  — reject review stage → JUDGE_REJECTED (note required)
  *   POST /api/tasks/:key/reset?project=   — reset task to IN_PROGRESS
- *   POST /api/tasks/:key/remove?project=  — remove task
+ *   POST /api/tasks/:key/remove?project=  — remove task (soft delete; history kept)
  *   POST /api/tasks/:key/comments?project= — add a review comment (human)
  *   POST /api/tasks/:key/shares?project=  — create a read-only share link (human)
  *   DELETE /api/tokens/:id                — revoke a token (human only)
@@ -31,7 +31,7 @@ import { authorize, type Role } from '../auth/authorize.js'
 import { commentAction } from '../auth/comment-action.js'
 import { ScopeError, assertUnscoped, filterProjectsByScope, resolveProjectInScope, resolveProjectRef } from '../auth/scope.js'
 import { listProjects, getProjectBySlug, getProjectById, insertProject } from '../db/repositories/project.js'
-import { listTasksByProject, getTaskByKey, getTaskById, insertTask, updateTaskAttributes } from '../db/repositories/task.js'
+import { listTasksByProject, getTaskByKey, getTaskById, insertTask, updateTaskAttributes, removeTask, isRemovedTaskKey } from '../db/repositories/task.js'
 import { listCommentsByTask, insertComment, type CommentKind, type Verdict } from '../db/repositories/comment.js'
 import { getLatestEvidenceByTask, listEvidenceByTask } from '../db/repositories/evidence.js'
 import { listGitRefsByTask } from '../db/repositories/gitref.js'
@@ -453,6 +453,10 @@ async function handleCreateTask(db: Db, query: Record<string, string>, auth: Res
   if (existing) {
     sendJson(res, 409, { error: `Task ${key} already exists in project ${projectRef}` }); return
   }
+  // A removed task keeps its key: keys are never reused.
+  if (isRemovedTaskKey(db, proj.id, key)) {
+    sendJson(res, 409, { error: `Task key ${key} was used by a removed task in project ${projectRef} and cannot be reused` }); return
+  }
   const id = `task_${key}_${Date.now().toString(36)}`
   const task = insertTask(db, {
     id,
@@ -738,7 +742,8 @@ async function handleRemove(db: Db, key: string, query: Record<string, string>, 
   if (!task) {
     sendJson(res, 404, { error: `Task not found: ${key}` }); return
   }
-  db.prepare(`DELETE FROM task WHERE id = ?`).run(task.id)
+  // Soft delete: the task is hidden everywhere, its history is kept.
+  removeTask(db, task.id)
   // Broadcast SSE 'removed' event so live UIs drop the card without reload.
   broadcastRemoved(proj.slug, task.id, task.key)
   sendJson(res, 200, { removed: true, key })
