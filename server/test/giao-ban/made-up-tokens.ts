@@ -31,9 +31,13 @@ export const TOKENS: [string, string][] = [
   ['a Google OAuth client secret', 'GOC' + 'SPX-' + letters(26) + '-_'],
   ['a Google OAuth access token', 'ya' + '29.' + 'a0' + letters(60) + '-_' + letters(60)],
   ['an npm token', 'np' + 'm_' + letters(36)],
-  ['a key of a tool in use here (hga_)', 'hg' + 'a_' + letters(40)],
-  ['a key of a tool in use here (hgp_)', 'hg' + 'p_' + letters(40)],
-  ['a key of a tool in use here (hgs_)', 'hg' + 's_' + letters(40)],
+  // Keys of a tool in use here: 43 random characters, with '_' and '-' at any place.
+  ['a key of a tool in use here (hga_)', 'hg' + 'a_' + letters(43)],
+  ['such a key that starts with _ and ends with -', 'hg' + 'p_' + '_' + letters(41) + '-'],
+  ['such a key that starts with - and ends with _', 'hg' + 's_' + '-' + letters(41) + '_'],
+  ['such a key with _ and - in the middle', 'hg' + 'a_' + letters(10) + '_' + letters(10) + '-' + letters(10) + '_-' + letters(9)],
+  ['such a key of _ and - with one capital', 'hg' + 'p_' + '_-'.repeat(21) + 'K'],
+  ['such a key with its only digit at the end', 'hg' + 's_' + 'ab_cd-'.repeat(7) + '7'],
 ]
 
 /** A made-up GitHub token that no other test uses: `mark` makes it one of a kind. */
