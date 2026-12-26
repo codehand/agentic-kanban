@@ -821,7 +821,8 @@
     const said = [];
     if (entry.stopped !== null && RUN_STOPS[entry.stopped]) said.push(RUN_STOPS[entry.stopped]);
     if (entry.criteria !== null) said.push('đạt ' + shownCriteria(entry.criteria) + ' tiêu chí');
-    if (entry.findings !== null) said.push('người soát nêu ' + shownNumber(entry.findings) + ' điểm');
+    // Nothing raised is said in words: '0 điểm' would read like a mark of zero.
+    if (entry.findings !== null) said.push(entry.findings === 0 ? 'người soát không nêu gì' : 'người soát nêu ' + shownNumber(entry.findings) + ' điểm');
     if (said.length === 0 && entry.stopped !== null) {
       const step = RUN_STEPS.find(([id]) => id === entry.stopped);
       said.push('dừng ở bước ' + (step ? step[1] : NOT_KNOWN));
@@ -918,7 +919,9 @@
     if (run.url) {
       // Where the run can be looked at: an address of its own machine, which opens there only.
       const there = el('p', 'sub');
-      there.appendChild(link(run.url, 'Mở trong ' + runs.name + ' để xem code (chỉ trên ' + runs.where + ')'));
+      const to = link(run.url, 'Mở trong ' + runs.name + ' để xem code (chỉ trên ' + runs.where + ')');
+      to.dataset.focus = 'run:' + run.key; // the keyboard stays on it when the run is drawn again with new numbers
+      there.appendChild(to);
       box.appendChild(there);
     }
     return box;
@@ -941,8 +944,9 @@
     return el('p', 'note warn', why + '. Số liệu lần cuối, ' + at + '.');
   }
 
+  /** The pieces of work, each with its runs. The line above them (runsNote) is not drawn here. */
   function runsNodes(runs) {
-    return [runsNote(runs), ...runs.jobs.map((job) => {
+    return runs.jobs.map((job) => {
       const box = el('section', 'job');
       // The newest run of a piece of work first; its runs are numbered from its first.
       job.runs.forEach((run, index) => {
@@ -950,7 +954,7 @@
         box.appendChild(runBlock(run, 'Việc ' + job.number + lap, runs));
       });
       return box;
-    })];
+    });
   }
 
   /** What the detail says about its own data: still reading, not read, old, or gone from the board. */
@@ -1038,8 +1042,15 @@
     part('tools', detail ? [heads, logs, runs && runs.name] : nothing.length, () => {
       $('panel-tools').replaceChildren(...(detail ? toolNodes(detail, mine) : nothing.map((node) => node.cloneNode(true))));
     });
-    part('runs', runs, () => {
-      $('panel-runs').replaceChildren(...(runs ? runsNodes(runs) : []));
+    // The line of the numbers holds the time they were read, which is another one every 30 seconds.
+    // The runs under it are a part of their own, drawn again only when a word of theirs changes (a
+    // run at work does change its minutes and its money): while they stay the nodes they are, a
+    // reader keeps what they have selected, and the keyboard its place.
+    part('runsNote', runs && [runs.name, runs.where, runs.readAt, runs.old], () => {
+      $('runs-note').replaceChildren(...(runs ? [runsNote(runs)] : []));
+    });
+    part('runs', runs && [runs.name, runs.where, runs.jobs], () => {
+      $('runs-jobs').replaceChildren(...(runs ? runsNodes(runs) : []));
     });
 
     // The tab of the runs is there only for a card that has some, under the name the tool has in its own data.

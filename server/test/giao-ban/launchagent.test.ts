@@ -28,9 +28,14 @@
  *    the command that finishes the job, and fails;
  *  - a question of Tailscale is never answered: the script stops and shows it;
  *  - `runs-on` writes the address of the runs of a tool on another machine
- *    into the LaunchAgent, and only a plain http or https one; `install`
- *    keeps it; `runs-off` takes it away; the numbers the board kept are
- *    deleted by `runs-off` and `remove`, and those of another board are not.
+ *    into the LaunchAgent, and only a plain http or https one (a word that
+ *    starts with a dash is no address, and is not handed to node as one of
+ *    its own options); `install` keeps it; `runs-off` takes it away; the
+ *    numbers the board kept are deleted by `runs-off` and `remove`, and those
+ *    of another board are not;
+ *  - the LaunchAgent is written whole or not at all: when the new one cannot
+ *    be written, whatever the reason, the old one stays as it is, byte for
+ *    byte and with its mode, and the board runs on.
  *
  * The tests run one after the other, and each walks through several commands
  * on one made-up Mac: every run of the script starts a handful of processes,
@@ -46,8 +51,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -68,7 +75,7 @@ const FULL = 'may-ban.example.ts.net'
 const NAMES = `${SHORT},${FULL}`
 
 /** The plain tools the script uses; they are linked into the made-up PATH, which holds nothing else that is real. */
-const TOOLS = ['awk', 'cat', 'curl', 'dirname', 'grep', 'id', 'mkdir', 'mktemp', 'pgrep', 'rm', 'rmdir', 'sed', 'seq', 'sleep']
+const TOOLS = ['awk', 'cat', 'cp', 'curl', 'dirname', 'grep', 'id', 'mkdir', 'mktemp', 'mv', 'pgrep', 'rm', 'rmdir', 'sed', 'seq', 'sleep']
 
 /**
  * The made-up commands, written once and linked into the PATH of every Mac:
@@ -212,6 +219,31 @@ class Mac {
 
   plist(): string | null {
     return existsSync(this.plistPath) ? readFileSync(this.plistPath, 'utf8') : null
+  }
+
+  /** The mode of the plist, and what else stands in its folder (a file left half-written would be there). */
+  plistMode(mode?: number): number {
+    if (mode !== undefined) chmodSync(this.plistPath, mode)
+    return statSync(this.plistPath).mode & 0o777
+  }
+
+  agentsFolder(mode?: number): string[] {
+    const folder = join(this.home, 'Library/LaunchAgents')
+    if (mode !== undefined) chmodSync(folder, mode)
+    return readdirSync(folder)
+  }
+
+  /**
+   * Put a made-up program in the place of a plain tool of this Mac, or with
+   * no `body` the real one back. `body` is a sh script; `$REAL` in it is the
+   * real tool. It must name every other program by its whole path.
+   */
+  tool(name: string, body?: string): void {
+    const real = ['/usr/bin', '/bin'].map((dir) => join(dir, name)).find((path) => existsSync(path))!
+    rmSync(join(this.bin, name))
+    if (body === undefined) return symlinkSync(real, join(this.bin, name))
+    writeFileSync(join(this.bin, name), `#!/bin/sh\nREAL=${real}\n${body}\n`)
+    chmodSync(join(this.bin, name), 0o755)
   }
 
   /** The names the LaunchAgent gives the board, or null. */
@@ -380,13 +412,82 @@ describe('the runs of a tool on another machine', () => {
       'http://ten:mat-khau@may-xuong.example/runs.json',
       'http://may-xuong.example/runs.json?khoa=1',
       'http://may-xuong.example/runs.json#doan',
+      // A word that node would take for an option of its own: it is a wrong address like any other.
+      '--help',
+      '-h',
+      '--version',
+      '-v',
+      '--',
+      '-p',
+      '--check',
+      '-',
+      '-e',
+      '--eval=process.exit(0)',
+      '-r',
     ]
     for (const address of refused) {
       const { code, out, err } = await mac.run(`runs-on ${address}`.trim())
       expect([address, code, out]).toEqual([address, 1, ''])
       expect(err).toContain('Nothing was changed: the address must be a plain http or https address')
-      expect([mac.plist(), mac.board()!.pid]).toEqual(before)
+      expect(err.trim().split('\n')).toHaveLength(3) // the three lines of the script, and no word of node or awk
+      // The plist byte for byte, and the board not started again.
+      expect([address, mac.plist(), mac.board()!.pid]).toEqual([address, ...before])
     }
+    expect(mac.agentsFolder()).toEqual([`${LABEL}.plist`])
+  })
+
+  it('the LaunchAgent is written whole or not at all: when the new one cannot be written the old one stays, with its mode, and the board runs on', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('phone-on')
+    await mac.ok(`runs-on ${ADDRESS}`)
+    // A plist that the owner closed to others keeps that through every change.
+    expect(mac.plistMode(0o600)).toBe(0o600)
+    await mac.ok('runs-on http://may-khac.example/runs.json')
+    await mac.ok('phone-off')
+    await mac.ok('phone-on')
+    await mac.ok('install')
+    expect(mac.plistMode()).toBe(0o600)
+    expect(mac.board()).toMatchObject({ hosts: NAMES, runsUrl: 'http://may-khac.example/runs.json' })
+
+    const before = [mac.plist(), mac.plistMode(), mac.board()!.pid]
+    const unchanged = async (command: string, why: string) => {
+      const { code, out, err } = await mac.run(command)
+      expect([why, command, code, out]).toEqual([why, command, 1, ''])
+      expect(err).toContain('The LaunchAgent could not be written')
+      expect([why, command, mac.plist(), mac.plistMode(), mac.board()?.pid]).toEqual([why, command, ...before])
+      expect(mac.agentsFolder()).toEqual([`${LABEL}.plist`]) // nothing half-written is left beside it
+    }
+    const half = '/usr/bin/head -c 300' // the first 300 bytes and no more, as on a disk that is full
+
+    // The program that puts a value into the plist breaks off half-way.
+    mac.tool('awk', `${half}; echo "awk: write error" >&2; exit 2`)
+    await unchanged(`runs-on ${ADDRESS}`, 'awk breaks off')
+    await unchanged('phone-on', 'awk breaks off')
+    mac.tool('awk')
+    // The one that takes a value out does.
+    mac.tool('grep', `if [ "$1" = "-v" ]; then ${half} "$3"; exit 2; fi; exec "$REAL" "$@"`)
+    await unchanged('runs-off', 'grep breaks off')
+    mac.tool('grep')
+    // The new plist is made, and cannot be put beside the old one whole: the copy breaks off, with and without saying so.
+    for (const exit of [1, 0]) {
+      mac.tool('cat', `case "$1" in */plist) ${half} "$1"; exit ${exit} ;; esac; exec "$REAL" "$@"`)
+      await unchanged(`runs-on ${ADDRESS}`, `the copy breaks off and ends with ${exit}`)
+      await unchanged('runs-off', `the copy breaks off and ends with ${exit}`)
+      await unchanged('install', `the copy breaks off and ends with ${exit}`)
+    }
+    mac.tool('cat')
+    // Nothing can be written into the folder of the plist at all.
+    mac.agentsFolder(0o555)
+    await unchanged(`runs-on ${ADDRESS}`, 'the folder cannot be written')
+    await unchanged('runs-off', 'the folder cannot be written')
+    await unchanged('phone-on', 'the folder cannot be written')
+    await unchanged('install', 'the folder cannot be written')
+    mac.agentsFolder(0o755)
+
+    // With everything in order again, the same commands work.
+    await mac.ok(`runs-on ${ADDRESS}`)
+    expect(mac.board()).toMatchObject({ hosts: NAMES, runsUrl: ADDRESS })
+    expect(mac.plistMode()).toBe(0o600)
   })
 
   it('an address with characters that mean something in a plist reaches the board whole, and stays whole through install', async ({ mac }) => {

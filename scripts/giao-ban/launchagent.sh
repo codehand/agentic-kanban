@@ -80,29 +80,58 @@ plist_value() {
   sed -n "s|.*<key>$1</key><string>\(.*\)</string>.*|\1|p" "$PLIST"
 }
 
-# Put the value $2 into the plist as the variable $1; with no value, take the variable out.
-set_value() {
-  grep -v "<key>$1</key>" "$PLIST" > "$TMP/plist"
-  if [ -n "$2" ]; then
-    awk -v line="    <key>$1</key><string>$2</string>" \
-      '{ print } /<key>GIAO_BAN_PORT<\/key>/ { print line }' "$TMP/plist" > "$PLIST"
-  else
-    cat "$TMP/plist" > "$PLIST"
+# Put the file $1 in the place of the plist: whole, or not at all. It is copied to a file
+# beside the plist (on the same disk, and with the mode of the plist when there is one) and
+# moved over it only when it is all there. Whatever goes wrong before that, a full disk too,
+# leaves the old plist as it is; then this says so and fails.
+replace_plist() {
+  local new="$PLIST.new"
+  if { [ ! -f "$PLIST" ] || cp -p "$PLIST" "$new"; } 2>/dev/null &&
+    cat "$1" 2>/dev/null > "$new" &&
+    grep -q '^</plist>$' "$new" 2>/dev/null &&
+    mv "$new" "$PLIST" 2>/dev/null; then
+    return 0
   fi
+  rm -f "$new" 2>/dev/null || true
+  if [ -f "$PLIST" ]; then
+    echo "The LaunchAgent could not be written. It is as it was: $PLIST" >&2
+  else
+    echo "The LaunchAgent could not be written: $PLIST" >&2
+  fi
+  return 1
+}
+
+# Put the value $2 into the plist as the variable $1; with no value, take the variable out.
+# The new plist is made in a file of its own first: the plist is not touched before it is whole.
+set_value() {
+  local made=""
+  if [ -n "$2" ]; then
+    grep -v "<key>$1</key>" "$PLIST" 2>/dev/null |
+      awk -v line="    <key>$1</key><string>$2</string>" \
+        '{ print } /<key>GIAO_BAN_PORT<\/key>/ { print line }' > "$TMP/plist" 2>/dev/null && made=1
+  else
+    grep -v "<key>$1</key>" "$PLIST" > "$TMP/plist" 2>/dev/null && made=1
+  fi
+  if [ -z "$made" ]; then
+    echo "The LaunchAgent could not be written. It is as it was: $PLIST" >&2
+    exit 1
+  fi
+  replace_plist "$TMP/plist" || exit 1
 }
 
 # Put the names $1 into the plist as GIAO_BAN_EXTRA_HOSTS; with no names, take them out.
 set_hosts() { set_value GIAO_BAN_EXTRA_HOSTS "$1"; }
 
 # The address $1 as the board takes it for GIAO_BAN_RUNS_URL (runs-source.ts):
-# a plain http or https address. Fails for anything else.
+# a plain http or https address. Fails for anything else. The `--` is needed: without it
+# node takes a word that starts with a dash (`--help`, `-v`) as an option of its own.
 runs_address() {
   "$NODE_BIN" -e '
     let url
     try { url = new URL(process.argv[1].trim()) } catch { process.exit(1) }
     if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash) process.exit(1)
     console.log(url.href)
-  ' "$1"
+  ' -- "$1"
 }
 
 # Delete the last numbers of runs that the board on port $1 kept, and their folder when nothing else is in it.
@@ -235,7 +264,7 @@ tailscale_json() {
         : "free"
       console.log(is + " " + old.join(","))
     }
-  ' "$@"
+  ' -- "$@"
 }
 
 # NAMES: the two names of this Mac in its tailnet, and SELF, the full one. Without them, WHY says what is in the way.
@@ -395,7 +424,8 @@ install() {
     fi
   fi
 
-  stop
+  # The new plist is made whole in a file of its own and put in the place of the old one
+  # before the board is stopped: when it cannot be written, the board runs on as it was.
   mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
   {
     cat <<PLIST
@@ -414,6 +444,9 @@ install() {
   <dict>
     <key>GIAO_BAN_PORT</key><string>$PORT</string>
 PLIST
+    # As the script wrote them into the plist before: the names for the phone, the address of the runs.
+    [ -z "$hosts" ] || echo "    <key>GIAO_BAN_EXTRA_HOSTS</key><string>$hosts</string>"
+    [ -z "$runs" ] || echo "    <key>GIAO_BAN_RUNS_URL</key><string>$runs</string>"
     if [ -n "${GIAO_BAN_ORCA_BIN:-}" ]; then
       echo "    <key>GIAO_BAN_ORCA_BIN</key><string>$(xml "$GIAO_BAN_ORCA_BIN")</string>"
     fi
@@ -426,9 +459,9 @@ PLIST
 </dict>
 </plist>
 PLIST
-  } > "$PLIST"
-  set_hosts "$hosts"
-  set_value GIAO_BAN_RUNS_URL "$runs"
+  } > "$TMP/plist"
+  replace_plist "$TMP/plist" || exit 1
+  stop
   # A board that leaves its port leaves the numbers it kept under that port.
   [ "${old_port:-$PORT}" = "$PORT" ] || forget_runs "$old_port"
 

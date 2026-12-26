@@ -369,7 +369,9 @@ scripts/giao-ban/launchagent.sh remove    # remove it: LaunchAgent, log and kept
 ```
 `install` writes `~/Library/LaunchAgents/<label>.plist`, which runs the board
 from this checkout and starts it again when it stops; the log is
-`~/Library/Logs/<label>.log`. Run `install` again to switch the board back on
+`~/Library/Logs/<label>.log`. The script puts a new plist in the place of
+the old one whole or not at all: when it cannot be written, the old one stays
+as it is and the board runs on. Run `install` again to switch the board back on
 after `off`, or after `pnpm build` of a new version. Nothing outside your own
 `~/Library` is touched and no `sudo` is needed. Keep the checkout out of
 `Documents`, `Desktop` and `Downloads`, or macOS asks for access to that folder.

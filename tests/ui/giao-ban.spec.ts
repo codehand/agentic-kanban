@@ -2203,7 +2203,8 @@ test.describe('Giao ban board: the runs of a tool on another machine', () => {
       [{ kind: 'failed' }, 'Hỏng'],
       [{ kind: 'cancelled' }, 'Đã huỷ'],
       [round(1, 0), 'Vòng 1: đạt 3/3 tiêu chí, người soát nêu 2 điểm. Tự sửa tiếp'],
-      [round(2, 0, { stopped: null, findings: 0, next: 'approval' }), 'Vòng 2: đạt 3/3 tiêu chí, người soát nêu 0 điểm. Chờ duyệt'],
+      // Nothing raised is said in words: "0 điểm" would read like a mark of zero.
+      [round(2, 0, { stopped: null, findings: 0, next: 'approval' }), 'Vòng 2: đạt 3/3 tiêu chí, người soát không nêu gì. Chờ duyệt'],
       // The reviewer still has points, and there are no rounds left: it waits for a person.
       [round(3, 0, { findings: 1, next: 'approval' }), 'Vòng 3: đạt 3/3 tiêu chí, người soát nêu 1 điểm. Chờ duyệt'],
       // It broke while the code was written: nothing was judged or reviewed.
@@ -2468,6 +2469,84 @@ test.describe('Giao ban board: the runs of a tool on another machine', () => {
     await expect(toolsTab).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await expect(historyTab).toBeFocused();
+  });
+
+  test('a read that brings only a newer time draws the line of the numbers again and no run: a selection and the keyboard keep their place', async ({ page }) => {
+    const { at, answer, run } = made;
+    // No run at work: nothing in a run changes with the time the numbers were read.
+    const finished = () => [longRun(), run(2, { title: 'Today the list of authors has no page numbers' })];
+    inside.set(SEARCH, insideOf({ urls: [taskLink(1), taskLink(2)] }));
+    await readMachine(answer(finished()));
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+    const note = runsPanel(page).locator('.note');
+    await expect(note).toHaveText(`Số liệu của lò rèn trên Máy xưởng, lúc ${hhmm(NOW)}`);
+    await runBlocks(page).nth(1).getByRole('button', { name: 'Xem 4 vòng trước' }).click();
+
+    // The reader stands on the link of a run with the keyboard, and has selected what was asked of the other.
+    await page.evaluate(() => {
+      const panel = document.getElementById('panel-runs')!;
+      (window as unknown as { drawn: Element[] }).drawn = [...panel.querySelectorAll('.job, .job *')];
+      panel.querySelectorAll<HTMLElement>('.run a')[1]!.focus();
+      getSelection()!.selectAllChildren(panel.querySelectorAll('.goal')[0]!);
+    });
+    const seen = () => page.evaluate(() => {
+      const drawn = (window as unknown as { drawn: Element[] }).drawn;
+      const now = [...document.querySelectorAll('#panel-runs .job, #panel-runs .job *')];
+      return {
+        sameNodes: now.length === drawn.length && now.every((node, index) => node === drawn[index]),
+        selected: String(getSelection()),
+        focus: [document.activeElement!.tagName, document.activeElement!.getAttribute('href')],
+      };
+    });
+    const untouched = { sameNodes: true, selected: 'Today the list of authors has no page numbers', focus: ['A', runUrl(1)] };
+    expect(await seen()).toEqual(untouched);
+
+    // The other machine reads its tool again and again, as it does every 30 seconds: the same runs, a later time.
+    for (const minute of [61, 62, 63]) {
+      await readMachine(answer(finished(), { readAt: at(minute) }));
+      await readNow(page);
+      await expect(note).toHaveText(`Số liệu của lò rèn trên Máy xưởng, lúc ${hhmm(made.ms(minute))}`);
+      expect(await seen()).toEqual(untouched);
+    }
+    // The line itself changes, also to the one of numbers that are not of now, and still no run is drawn again.
+    await readMachine(new SourceError('timeout', 'made-up'));
+    await readNow(page);
+    await expect(note).toHaveText(`Chưa đọc lại được số liệu của lò rèn trên Máy xưởng (hết thời gian chờ). Số liệu lần cuối, lúc ${hhmm(made.ms(63))}.`);
+    await expect(note).toHaveClass(/warn/);
+    expect(await seen()).toEqual(untouched);
+    await expect(runBlocks(page).nth(1).getByRole('button', { name: 'Thu gọn' })).toBeVisible();
+    // There is one line, above the runs.
+    expect(await runsPanel(page).evaluate((panel) => [panel.querySelectorAll('.note').length, panel.firstElementChild!.contains(panel.querySelector('.note'))])).toEqual([1, true]);
+  });
+
+  test('a run at work changes its numbers: the keyboard stays on the link it stood on', async ({ page }) => {
+    const { at, answer, running } = made;
+    const atWork = (over: Row) => running(3, 'code', 59, { task: made.run(2).task, title: 'Today the list of authors is sorted without regard to marks', ...over });
+    inside.set(SEARCH, insideOf({ urls: [taskLink(1), taskLink(2)] }));
+    await readMachine(answer([atWork({}), longRun()]));
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+    const [work, long] = [runBlocks(page).nth(0), runBlocks(page).nth(1)];
+    expect(await numsOf(work)).toEqual(['1 vòng', '1 phút', '0,03 USD']);
+
+    // On the link of the run at work, whose numbers change with the next read.
+    await work.getByRole('link').focus();
+    await readMachine(answer([atWork({ step: 'test', round: 2, costUsd: 0.5 }), longRun()], { readAt: at(62) }));
+    await readNow(page);
+    await expect.poll(() => numsOf(work)).toEqual(['2 vòng', '3 phút', '0,50 USD']);
+    await expect(work.locator('.steps .now')).toHaveText('Test');
+    await expect(work.getByRole('link')).toBeFocused();
+    await expect(work.getByRole('link')).toHaveAttribute('href', runUrl(3));
+
+    // On the link of the run beside it, which does not change: the same.
+    await long.getByRole('link').focus();
+    await readMachine(answer([atWork({ step: 'judge', round: 2, costUsd: 0.75 }), longRun()], { readAt: at(63) }));
+    await readNow(page);
+    await expect.poll(() => numsOf(work)).toEqual(['2 vòng', '4 phút', '0,75 USD']);
+    await expect(long.getByRole('link')).toBeFocused();
+    await expect(long.getByRole('link')).toHaveAttribute('href', runUrl(1));
+    await expect(page.getByRole('button', { name: 'Đóng' })).not.toBeFocused();
   });
 
   test('a reader who picks a tab before the card is read keeps it', async ({ page }) => {
