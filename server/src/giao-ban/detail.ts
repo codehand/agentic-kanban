@@ -16,7 +16,7 @@
  *   - Orca gives only the newest part of a worker's log, and no way back to
  *     earlier entries. The steps seen while a card is open are kept here, so
  *     the page can go back through those.
- *   - What nobody asked for during KEEP_MS is forgotten.
+ *   - What nobody asked for during KEEP_MS is forgotten, when the next request comes.
  */
 import { createHash } from 'node:crypto'
 import type { Board } from './board.js'

@@ -302,6 +302,7 @@
     success: 'kiểm tra tự động đạt', failure: 'kiểm tra tự động hỏng', pending: 'đang kiểm tra tự động',
   };
   const PR_REVIEWS = { approved: 'đã được duyệt', changes_requested: 'bị yêu cầu sửa' };
+  const READING = 'Đang đọc chi tiết…';
 
   let open = null;     // the card that is open: { bot, id, … } (see showDetail)
   let leaving = false; // 'Đóng' was pressed and the browser has not gone back yet
@@ -625,15 +626,16 @@
 
   /** What the detail says about its own data: still reading, not read, old, or gone from the board. */
   function detailProblem(mine) {
-    const read = mine.answer && mine.answer.readAt !== null ? ' Dưới đây là dữ liệu đọc lúc ' + clock(mine.answer.readAt) + '.' : '';
+    const at = mine.answer && mine.answer.detail && mine.answer.readAt !== null ? clock(mine.answer.readAt) : null;
+    const read = at ? ' Dưới đây là dữ liệu đọc lúc ' + at + '.' : '';
     if (mine.gone) {
       return 'Việc này không còn trên bảng: đã xong hơn 24 giờ, đã huỷ hoặc đã bị xoá.' + read;
     }
     if (mine.missed) return 'Mất kết nối với bảng trên máy Mac: chưa đọc được chi tiết.' + read + ' Trang tự thử lại.';
-    if (!mine.answer) return 'Đang đọc chi tiết…';
+    if (!mine.answer) return READING;
     if (mine.answer.error) {
       return 'Chưa đọc được chi tiết từ Orca (' + REASONS[mine.answer.error] + ').' +
-        (mine.answer.detail ? read.replace('dữ liệu', 'dữ liệu cũ,') : '') + ' Trang tự thử lại.';
+        (at ? ' Dưới đây là dữ liệu cũ, đọc lúc ' + at + '.' : '') + ' Trang tự thử lại.';
     }
     return '';
   }
@@ -666,10 +668,10 @@
     part('head', mine.seen, () => {
       const meta = $('detail-meta');
       meta.replaceChildren();
+      $('detail-title').textContent = mine.seen ? mine.seen.item.title : 'Việc không còn trên bảng';
       if (!mine.seen) return;
       meta.appendChild(statusWord(mine.seen.item.status));
       meta.appendChild(el('span', '', withProject(mine.seen.label, mine.seen.item).textContent));
-      $('detail-title').textContent = mine.seen.item.title;
     });
     const problem = detailProblem(mine);
     if ($('detail-problem').textContent !== problem) $('detail-problem').textContent = problem; // announced only when it changes
@@ -684,8 +686,10 @@
         return [el('dt', '', label), value];
       }));
     });
-    part('history', detail && [detail.events, detail.eventsCut], () => {
-      $('panel-history').replaceChildren(...(detail ? historyNodes(detail) : []));
+    // Not read, and nothing from before: the tabs say so rather than stand empty.
+    const nothing = !detail && problem && problem !== READING ? [el('p', 'note', 'Chưa có gì để hiện.')] : [];
+    part('history', detail ? [detail.events, detail.eventsCut] : nothing.length, () => {
+      $('panel-history').replaceChildren(...(detail ? historyNodes(detail) : nothing));
     });
     // A log that was read again and says the same is not drawn again: only what it shows counts.
     const logs = Object.keys(mine.workers).map((key) => {
@@ -694,8 +698,8 @@
       return [key, got.missed, log && [log.error, log.error ? log.readAt : 0, log.gone, log.model, log.steps, log.more, log.omitted]];
     });
     const heads = detail && detail.workers.map((worker) => [worker.key, worker.agent, worker.startedAt, worker.settledAt]);
-    part('tools', detail && [heads, logs], () => {
-      $('panel-tools').replaceChildren(...(detail ? toolNodes(detail, mine) : []));
+    part('tools', detail ? [heads, logs] : nothing.length, () => {
+      $('panel-tools').replaceChildren(...(detail ? toolNodes(detail, mine) : nothing.map((node) => node.cloneNode(true))));
     });
 
     $('tab-history').setAttribute('aria-selected', String(mine.tab === 'history'));
@@ -752,7 +756,11 @@
   /** Read the open card again: the item, and with 'Công cụ' open the steps of its workers. */
   async function readDetail() {
     const mine = open;
-    if (!mine || mine.reading || mine.gone || document.hidden) return;
+    if (!mine || mine.gone || document.hidden) return;
+    if (mine.reading) {
+      mine.again = true; // 'Công cụ' was opened while the item was being read: read once more after it
+      return;
+    }
     mine.reading = true;
     try {
       const got = await answerOf(fetch('/api/item?' + new URLSearchParams({ bot: mine.bot, id: mine.id }), patiently()));
@@ -768,10 +776,17 @@
       await Promise.all(detail.workers.map((worker) => readWorker(mine, worker.key, false)));
     }
     mine.reading = false;
+    if (mine.again) {
+      mine.again = false;
+      if (open === mine) readDetail();
+    }
   }
 
   function showDetail(ref) {
-    open = { bot: ref.bot, id: ref.id, tab: 'history', answer: null, workers: {}, seen: null, gone: false, missed: false, reading: false };
+    open = {
+      bot: ref.bot, id: ref.id, tab: 'history', answer: null, workers: {}, seen: null,
+      gone: false, missed: false, reading: false, again: false,
+    };
     unfolded.clear();
     parts = {};
     $('detail').hidden = false;
@@ -793,7 +808,7 @@
     syncCover();
     markOpenCard();
     // Back to where the reader came from: the card, or the board when the card is gone.
-    (card ? card.querySelector('.open') : $('board')).focus();
+    (card && !card.hidden ? card.querySelector('.open') : $('board')).focus();
   }
 
   /** A card was chosen. The browser's Back closes the detail again, whichever card it shows by then. */

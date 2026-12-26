@@ -1012,6 +1012,20 @@ test.describe('Giao ban board: what is inside a card', () => {
     await expect(ended.locator('.note')).toHaveCount(0);
   });
 
+  test("'Công cụ' opened while the item is still being read shows the steps as soon as it is read", async ({ page }) => {
+    withFilterWork();
+    // The read of the item takes a second.
+    const slow = makeDetail();
+    detail = { item: async (...args) => { await new Promise((done) => setTimeout(done, 1000)); return slow.item(...args); }, worker: (...args) => slow.worker(...args) };
+    await page.goto(baseUrl);
+    await cardOf(page, FILTER).getByRole('button').click();
+    await expect(page.locator('#detail-problem')).toHaveText('Đang đọc chi tiết…');
+    await page.getByRole('tab', { name: 'Công cụ' }).click();
+    // Well before the page's next round of 10 s.
+    await expect(workerPart(page, 0).locator('.log > li')).toHaveCount(20, { timeout: 5000 });
+    await expect(page.locator('#detail-problem')).toBeHidden();
+  });
+
   test('a tool that runs or failed says so; an item without a worker says that the bot did it itself', async ({ page }) => {
     inside.set(FILTER, insideOf({ workers: [workerOf('w-1', { agent: null, state: 'working', startedAt: null, settledAt: null })] }));
     states.set('w-1', { model: null, live: true, idleMs: null });
@@ -1290,6 +1304,15 @@ test.describe('Giao ban board: what is inside a card', () => {
     await page.getByRole('button', { name: 'Đóng' }).click();
     await expect(panel(page)).toBeHidden();
     await expect(page.locator('#board')).toBeFocused();
+    // Forward in the browser to the card that is gone: said, without a title or data of another card.
+    await page.goForward();
+    await expect(panel(page)).toBeVisible();
+    await expect(page.locator('#detail-title')).toHaveText('Việc không còn trên bảng');
+    await expect(page.locator('#detail-problem')).toHaveText('Việc này không còn trên bảng: đã xong hơn 24 giờ, đã huỷ hoặc đã bị xoá.');
+    await expect(page.locator('#detail-meta')).toBeEmpty();
+    await expect(page.locator('#panel-history')).toHaveText('Chưa có gì để hiện.');
+    await page.goBack();
+    await expect(panel(page)).toBeHidden();
     // The rest of the board opens as before.
     await openCard(page, COVER);
   });
@@ -1303,6 +1326,11 @@ test.describe('Giao ban board: what is inside a card', () => {
     await expect(page.locator('#detail-title')).toHaveText(FILTER); // what the board knows is shown at once
     await expect(page.locator('#detail-facts dt')).toHaveCount(0);
     await expect(historyRows(page)).toHaveCount(0);
+    // The two tabs say that there is nothing, rather than stand empty.
+    await expect(page.locator('#panel-history')).toHaveText('Chưa có gì để hiện.');
+    await page.getByRole('tab', { name: 'Công cụ' }).click();
+    await expect(page.locator('#panel-tools')).toHaveText('Chưa có gì để hiện.');
+    await page.getByRole('tab', { name: 'Lịch sử' }).click();
     await expect(page.locator('#problem')).toBeHidden(); // nothing is wrong with the board
     await expect(page.locator('#strip')).toHaveAttribute('data-state', 'ok');
 
@@ -1489,6 +1517,9 @@ test.describe('Giao ban board: what is inside a card', () => {
         }));
         try {
           await show(page, 'status');
+          // Scrolled down a little, as far as the card stays in sight: the page is there again after the detail.
+          const scrolledTo = phone ? 120 : 0;
+          await page.evaluate((y) => window.scrollTo(0, y), scrolledTo);
           await openCard(page, FILTER);
           let seen = await places(page);
           expect(seen.pageWidth).toBeLessThanOrEqual(seen.window.width); // the page never scrolls sideways
@@ -1516,7 +1547,7 @@ test.describe('Giao ban board: what is inside a card', () => {
           // The detail scrolls inside itself, and the page behind it stays where it was.
           await panel(page).evaluate((box) => { box.scrollTop = 400; });
           expect(await panel(page).evaluate((box) => box.scrollTop)).toBe(400);
-          expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(0);
+          expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(scrolledTo);
 
           if (touch) {
             const targets = ['#detail-close', '.tabs button', '#panel-tools .earlier'];
@@ -1532,6 +1563,8 @@ test.describe('Giao ban board: what is inside a card', () => {
           await expect(panel(page)).toBeHidden();
           seen = await places(page);
           expect(seen.boardInert).toBe(false);
+          expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(scrolledTo);
+          await expect(cardOf(page, FILTER).getByRole('button')).toBeFocused();
           await openCard(page, COVER);
           await expect(fact(page, 'Cần bạn trả lời').locator('.options li')).toHaveCount(2);
           expect(await panel(page).evaluate((box) => box.scrollWidth <= box.clientWidth)).toBe(true);
