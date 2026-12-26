@@ -470,8 +470,11 @@ describe('the page', () => {
 
   it('makes a link in one place only: for an http or https address, and one that tells the other site nothing', () => {
     expect(js.match(/el\('a'/g)).toHaveLength(1)
-    const link = js.slice(js.indexOf('function link('), js.indexOf('function fillText('))
-    expect(link).toContain("url.protocol !== 'http:' && url.protocol !== 'https:'")
+    // `link` makes it, and only from what `webUrl` gives: the URL of an http or https address, or nothing.
+    const [webUrl, link] = [js.indexOf('function webUrl('), js.indexOf('function link(')].map((at) => js.slice(at, js.indexOf('\n  }\n', at)))
+    expect(webUrl).toContain("return url && (url.protocol === 'http:' || url.protocol === 'https:') ? url : null")
+    expect(link).toContain("const url = webUrl(address);\n    if (!url) return el('span', '', text);")
+    expect(link).toContain("el('a'")
     expect(link).toContain("node.rel = 'noopener noreferrer'")
     expect(js).not.toMatch(/\.href\s*=(?!\s*url\.href)/) // no other address is ever put into a link
     expect(js).not.toMatch(/location\.(href|assign|replace)|window\.open/)

@@ -32,6 +32,17 @@ const SHAPES: RegExp[] = [
   /\baws_secret_access_key\b\s*[=:]\s*\S+/gi,
   // Anthropic and OpenAI keys ('sk-ant-…', 'sk-proj-…', 'sk-…').
   /\bsk-[A-Za-z0-9_-]{20,}/g,
+  // Tailscale: auth, API, OAuth client… keys ('tskey-auth-<id>-<secret>'). The last part is
+  // random, so it has a capital or a digit in it: 'tskey-auth-misconfiguration' is not a key.
+  /\btskey-(?:[A-Za-z0-9]+-)+(?=[a-z]*[A-Z0-9])[A-Za-z0-9]{16,}/g,
+  // Google: an API key, an OAuth client secret, an OAuth access token.
+  /\bAIza[A-Za-z0-9_-]{35}/g,
+  /\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
+  /\bya29\.[A-Za-z0-9_-]{20,}/g,
+  // npm: an access token. The names npm gives to its variables ('npm_config_…') have no such run.
+  /\bnpm_[A-Za-z0-9]{30,}/g,
+  // Keys of a tool in use here: 'hga_', 'hgp_' or 'hgs_' and a long random part.
+  /\bhg[aps]_[A-Za-z0-9]{20,}/g,
 ]
 
 /**

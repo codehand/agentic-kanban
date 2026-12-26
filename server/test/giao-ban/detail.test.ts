@@ -9,7 +9,8 @@
  *  - a failed read keeps the last good answer and says why; of the failure
  *    only its kind is reported, never what the source said;
  *  - the answer for the page: the history newest first with the names of the
- *    bots, the question that is open, each pull request once;
+ *    bots, the question that is open, each pull request once, and of the
+ *    times a bot looks again the soonest that is still ahead;
  *  - a worker's steps: newest first, a page at a time, and what was seen
  *    while the card is open stays, though the source gives the newest part only;
  *  - a worker that has ended is not read again and again;
@@ -45,7 +46,7 @@ function detailOf(over: Partial<SourceDetail> = {}): SourceDetail {
     asks: false,
     questionLine: null,
     wait: null,
-    wakesAt: null,
+    wakes: [],
     prs: [],
     urls: [],
     workers: [],
@@ -281,6 +282,27 @@ describe('what the page gets', () => {
     const got = (await detail.item(KEY.mai, 'item-a'))!.detail!
     expect(got.prs.map((p) => p.number)).toEqual([12, 13])
     expect(got.workers.every((w) => !('pr' in w))).toBe(true)
+  })
+
+  it('when the bot looks again: the soonest time that is still ahead, chosen when the page asks', async () => {
+    // Orca keeps a timer that has run as on, with its old time: here one of an hour ago.
+    const [ran, soon, later] = [clock - 3_600_000, clock + 60_000, clock + 240_000]
+    src.items.set('item-a', detailOf({ wakes: [later, ran, soon] }))
+    const readAt = clock
+    expect((await detail.item(KEY.mai, 'item-a'))!.detail!.wakesAt).toBe(soon)
+
+    // From here on Orca does not answer. What was read stays, and a time in it is not given once it has passed.
+    src.items.set('item-a', new SourceError('timeout', 'made-up'))
+    for (const [at, shown] of [[soon - 1, soon], [soon, later], [later - 1, later], [later, null], [later + 240_000, null]] as const) {
+      clock = at
+      const answer = (await detail.item(KEY.mai, 'item-a'))!
+      expect([answer.error, answer.readAt, answer.detail!.wakesAt]).toEqual(['timeout', readAt, shown])
+    }
+
+    // No timer that is on: nothing to say.
+    src.items.set('item-a', detailOf())
+    clock += 10_000
+    expect((await detail.item(KEY.mai, 'item-a'))!.detail!.wakesAt).toBeNull()
   })
 
   it('whether a worker runs is asked only for one that has not ended', async () => {
@@ -529,15 +551,20 @@ describe("a worker's steps", () => {
   it('is forgotten when nobody has asked for five minutes: the next page that opens the card starts anew', async () => {
     const first = (await detail.worker(KEY.mai, 'item-a', key))!
     await detail.worker(KEY.mai, 'item-a', key, first.steps.at(-1)!.key, true)
-    src.logs.set('ctx_1', { steps: steps(101, 150), omitted: true, live: true })
+    // What Orca gives now joins what was seen (11..60): kept, the two would be one list from 11 to 90.
+    src.logs.set('ctx_1', { steps: steps(41, 90), omitted: true, live: true })
 
     clock += 300_001
     // Any request makes room; here one for another card.
     src.items.set('item-b', detailOf())
     await detail.item(KEY.lan, 'item-b')
     src.calls.length = 0
+    // Step 21 is not held any more: the first page of what Orca gives now, and nothing from before.
     const anew = (await detail.worker(KEY.mai, 'item-a', key, 'step-21', true))!
-    expect(texts(anew)).toEqual(range(150, 131))
+    expect(texts(anew)).toEqual(range(90, 71))
+    const rest = (await detail.worker(KEY.mai, 'item-a', key, 'step-41', true))!
+    expect(texts(rest)).toEqual(range(90, 41))
+    expect(rest.more).toBe(false)
     expect(src.calls).toEqual(['item |item-a', 'state |ctx_1', 'log |ctx_1'])
   })
 })

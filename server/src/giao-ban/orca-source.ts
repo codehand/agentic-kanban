@@ -372,8 +372,8 @@ function parseEvent(row: unknown): SourceEvent {
 }
 
 /** The item's links, each kind into its own list. A link of a kind that is not known is left out. */
-function parseLinks(links: unknown): Pick<SourceDetail, 'prs' | 'urls' | 'workers' | 'wakesAt'> {
-  const out: Pick<SourceDetail, 'prs' | 'urls' | 'workers' | 'wakesAt'> = { prs: [], urls: [], workers: [], wakesAt: null }
+function parseLinks(links: unknown): Pick<SourceDetail, 'prs' | 'urls' | 'workers' | 'wakes'> {
+  const out: Pick<SourceDetail, 'prs' | 'urls' | 'workers' | 'wakes'> = { prs: [], urls: [], workers: [], wakes: [] }
   for (const link of Array.isArray(links) ? links : []) {
     if (!isObject(link)) continue
     if (link.kind === 'pr') {
@@ -396,8 +396,9 @@ function parseLinks(links: unknown): Pick<SourceDetail, 'prs' | 'urls' | 'worker
       }
       out.workers.push(worker)
     } else if (link.kind === 'automation' && link.active === true) {
+      // Also a time that is past: which one counts is chosen when the page asks (detail.ts).
       const at = time(link.wakesAt)
-      if (at !== null && (out.wakesAt === null || at < out.wakesAt)) out.wakesAt = at
+      if (at !== null) out.wakes.push(at)
     }
   }
   return out

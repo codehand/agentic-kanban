@@ -265,6 +265,7 @@ body.with-detail { padding-right: var(--detail); }
 }
 .close:hover, .fold:hover, .earlier:hover { color: var(--text); }
 .fold, .earlier { padding-left: 0; text-decoration: underline; text-underline-offset: 3px; }
+.fold { font-style: normal; } /* upright, also under what a worker said */
 .detail h2 { margin: 8px 0 12px; font-size: 18px; font-weight: 700; line-height: 1.3; }
 .detail p { margin: 0; }
 .detail a { color: var(--accent); text-underline-offset: 3px; }
@@ -272,6 +273,7 @@ body.with-detail { padding-right: var(--detail); }
 .detail-problem:empty { display: none; }
 .sub { display: block; color: var(--muted); font-size: 13px; }
 .body { white-space: pre-wrap; }
+.body code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
 
 .facts { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px 12px; margin: 0 0 18px; }
 .facts dt { color: var(--muted); }
@@ -305,6 +307,7 @@ body.with-detail { padding-right: var(--detail); }
 }
 .log li:last-child { border-bottom: 0; }
 .log li > div { display: grid; gap: 2px; min-width: 0; }
+.log li > .text { display: block; } /* 'Xem thêm' at the left under its text, as in 'Lịch sử' */
 .log time { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .tool { grid-template-columns: 52px minmax(0, 1fr); column-gap: 10px; align-items: baseline; }
 .tool code { font: 600 13px/1.6 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }

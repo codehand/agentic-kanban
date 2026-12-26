@@ -150,8 +150,12 @@ export interface SourceDetail {
   /** That question in one line, for when the history holds no entry with its options. */
   questionLine: string | null
   wait: { text: string; at: number | null } | null
-  /** When the bot looks at the item again by itself: the soonest timer that is on. */
-  wakesAt: number | null
+  /**
+   * When the bot looks at the item again by itself: the time of every timer
+   * that is on. The source keeps a timer that has run as on, with its old
+   * time, so some of these may be past.
+   */
+  wakes: number[]
   prs: SourcePr[]
   /** Other addresses the item links to: http and https only. */
   urls: string[]
