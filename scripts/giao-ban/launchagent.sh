@@ -27,6 +27,16 @@
 # `tailscale serve` is used for something else, the script stops and says so.
 # It never runs `tailscale funnel` and never `tailscale serve reset`.
 #
+# A Mac that was renamed in the tailnet. Tailscale (1.106) keeps an entry under
+# the full name the Mac had when the entry was made, answers for it under that
+# name only, and writes and takes away under the present name only. So the
+# board's entry counts under the present name only, and `install` or `phone-on`
+# after a rename add one for the new name. To switch off when only an entry
+# under an old name is there, the script writes the board's entry under the
+# present name and takes that away: with the last entry of the present name
+# Tailscale closes the port. The old entry stays in Tailscale's config, not in
+# use, and the script says so.
+#
 # Env (optional):
 #   GIAO_BAN_PORT      port on 127.0.0.1 (default 4780)
 #   GIAO_BAN_LABEL     label of the LaunchAgent (default com.agentic-kanban.giao-ban)
@@ -37,7 +47,7 @@ set -euo pipefail
 LABEL="${GIAO_BAN_LABEL:-com.agentic-kanban.giao-ban}"
 PORT="${GIAO_BAN_PORT:-4780}"
 SERVE_PORT=80 # of `tailscale serve`: plain http on its own port, so the address is a name and nothing more
-TAILSCALE_WAIT=10 # seconds one tailscale command gets
+TAILSCALE_WAIT=10 # seconds one tailscale command gets, and up to one more
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/$LABEL.log"
@@ -116,16 +126,15 @@ have_tailscale() { command -v tailscale >/dev/null 2>&1; }
 # the command is stopped, and the caller shows what it said.
 ts() {
   tailscale "$@" > "$TMP/out" 2> "$TMP/err" < /dev/null &
-  local pid=$! waited=0
+  local pid=$! start=$SECONDS
   while kill -0 "$pid" 2>/dev/null; do
-    if [ "$waited" -ge $((TAILSCALE_WAIT * 20)) ]; then
+    if [ $((SECONDS - start)) -gt "$TAILSCALE_WAIT" ]; then
       pkill -P "$pid" 2>/dev/null || true # `tailscale` can be a small script around the real program
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
       return 124
     fi
-    waited=$((waited + 1))
-    sleep 0.05
+    sleep 0.01
   done
   wait "$pid"
 }
@@ -133,47 +142,82 @@ ts() {
 # Read what Tailscale prints as JSON (on stdin), with node: the board needs node anyway.
 #   names                      from `tailscale status --json`: "short,full", the two names of this
 #                              Mac in its tailnet; fails with the reason when there are none to use
-#   serve <port> <board>...    from `tailscale serve status --json`, about that port of serve:
-#                              "board:<n>"  its / goes to the board, on the one of the board's ports given
-#                              "other"      it is used, and its / does not go to the board
-#                              "free"       it is not used
+#   self                       from the same: the full name alone, also while Tailscale is not connected
+#   serve <port> <full> <board>...
+#                              from `tailscale serve status --json`, about that port of serve on a
+#                              Mac with that full name now; then the board's ports. One word:
+#                              "board:<n>"  it is open, and under the present name its / goes to the
+#                                           board, on the one of the board's ports given
+#                              "old"        it is open, and all it has is the / to the board under
+#                                           names the Mac had before
+#                              "stuck"      it is open, with such a / under an old name, and with
+#                                           something else that is not the board's
+#                              "other"      it is used for something else
+#                              "free"       it is not open, and has nothing that is not the board's
+#                              and after a space the old names that have a / to the board
 tailscale_json() {
   "$NODE_BIN" -e '
-    const [what, port, ...ports] = process.argv.slice(1)
+    const [what, port, self, ...ports] = process.argv.slice(1)
     const fail = (why) => { console.error(why); process.exit(1) }
     let data
     try { data = JSON.parse(require("fs").readFileSync(0, "utf8")) } catch { fail("Tailscale gave an answer that cannot be read") }
-    if (what === "names") {
+    const full = String((data.Self || {}).DNSName || "").replace(/\.$/, "").toLowerCase()
+    if (what === "self") {
+      console.log(full)
+    } else if (what === "names") {
       if (data.BackendState !== "Running") fail(`Tailscale is not connected (its state is ${data.BackendState})`)
       if ((data.CurrentTailnet || {}).MagicDNSEnabled === false) fail("MagicDNS is off in your tailnet, and the address of the board is a MagicDNS name")
-      const full = String((data.Self || {}).DNSName || "").replace(/\.$/, "").toLowerCase()
       if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(full)) fail("Tailscale gave no name for this Mac")
       console.log(full.split(".")[0] + "," + full)
     } else {
-      const uses = (config) => Boolean((config.TCP || {})[port]) || Object.keys(config.Web || {}).some((name) => name.endsWith(":" + port))
-      const targets = Object.entries(data.Web || {})
-        .filter(([name]) => name.endsWith(":" + port))
-        .map(([, web]) => ((web.Handlers || {})["/"] || {}).Proxy)
-      const board = ports.find((p) => targets.includes("http://127.0.0.1:" + p) || targets.includes("http://localhost:" + p))
-      const used = uses(data) || Object.values(data.Foreground || {}).some(uses)
-      console.log(board ? "board:" + board : used ? "other" : "free")
+      const tcp = (config) => (config.TCP || {})[port]
+      const webs = (config) => Object.entries(config.Web || {}).filter(([name]) => name.endsWith(":" + port))
+      const uses = (config) => Boolean(tcp(config)) || webs(config).length > 0
+      // The port of the board that the / of an entry goes to.
+      const board = (web) => {
+        const target = ((web.Handlers || {})["/"] || {}).Proxy
+        return ports.find((p) => target === "http://127.0.0.1:" + p || target === "http://localhost:" + p)
+      }
+      const now = webs(data).filter(([name]) => name === self + ":" + port)
+      const before = webs(data).filter(([name]) => name !== self + ":" + port)
+      const old = before.filter(([, web]) => board(web)).map(([name]) => name.slice(0, -port.length - 1))
+      const foreground = Object.values(data.Foreground || {})
+      // Tailscale answers on a port only while it has a TCP entry; an entry of Web alone is not in use.
+      const serves = (config) => Boolean(tcp(config) && (tcp(config).HTTP || tcp(config).HTTPS))
+      const open = serves(data) || foreground.some(serves)
+      const other =
+        now.some(([, web]) => !board(web)) ||
+        before.some(([, web]) => !board(web) || Object.keys(web.Handlers).length > 1) ||
+        Boolean(tcp(data) && !serves(data)) ||
+        foreground.some(uses)
+      const mine = tcp(data) && now.map(([, web]) => board(web))[0]
+      const is = mine ? "board:" + mine
+        : other ? (open && old.length ? "stuck" : "other")
+        : open ? (old.length ? "old" : "other")
+        : "free"
+      console.log(is + " " + old.join(","))
     }
   ' "$@"
 }
 
-# NAMES: the two names of this Mac in its tailnet. Without them, WHY says what is in the way.
+# NAMES: the two names of this Mac in its tailnet, and SELF, the full one. Without them, WHY says what is in the way.
 read_names() {
   NAMES=""
   if ! have_tailscale; then WHY="there is no \`tailscale\` command on PATH"; return 1; fi
   if ! ts status --json; then WHY="Tailscale does not answer$(sed -n '1s/^/: /p' "$TMP/err")"; return 1; fi
   if ! NAMES="$(tailscale_json names < "$TMP/out" 2> "$TMP/why")"; then WHY="$(cat "$TMP/why")"; return 1; fi
+  SELF="${NAMES#*,}"
 }
 
-# SERVE: what port 80 of `tailscale serve` does now (see tailscale_json); $@ are the board's ports.
+# SERVE: what port 80 of `tailscale serve` does now, on a Mac called SELF, and OLD: the names
+# the Mac had before under which it has an entry of the board (see tailscale_json); $@ are the board's ports.
 read_serve() {
-  SERVE=""
+  SERVE="" OLD=""
   ts serve status --json || return 1
-  SERVE="$(tailscale_json serve "$SERVE_PORT" "$@" < "$TMP/out" 2>/dev/null)"
+  local is
+  is="$(tailscale_json serve "$SERVE_PORT" "$SELF" "$@" < "$TMP/out" 2>/dev/null)" || return 1
+  SERVE="${is%% *}"
+  OLD="${is#* }"
 }
 
 # Before anything is changed for the phone: NAMES and SERVE, or WHY it cannot be on.
@@ -181,7 +225,7 @@ phone_ready() {
   BUSY=""
   read_names || return 1
   if ! read_serve "$@"; then WHY="Tailscale does not answer$(sed -n '1s/^/: /p' "$TMP/err")"; return 1; fi
-  if [ "$SERVE" = other ]; then
+  if [ "$SERVE" = other ] || [ "$SERVE" = stuck ]; then
     BUSY=1
     WHY="port $SERVE_PORT of \`tailscale serve\` on this Mac is used for something else, and that is left as it is (see \`tailscale serve status\`)"
     return 1
@@ -210,21 +254,33 @@ phone_open() {
 }
 
 # Take the board's entry out of `tailscale serve`, and only that: the / of
-# port 80, when it goes to one of the board's ports ($@). `--set-path=/` is
+# port 80, when it goes to the board's port ($1). `--set-path=/` is
 # needed: without it Tailscale takes away everything on the port.
 # CLOSED is set when an entry was taken away. Fails, with WHY, when Tailscale
-# cannot be asked or does not do it.
+# cannot be asked or does not do it, and with SERVE "stuck" when an entry
+# under an old name stays open because the port has something else too.
 serve_off() {
   CLOSED=""
   if ! have_tailscale; then WHY="there is no \`tailscale\` command on PATH"; return 1; fi
   need_node
   WHY="Tailscale does not answer"
-  read_serve "$@" || return 1
-  case "$SERVE" in board:*) ;; *) return 0 ;; esac
+  ts status --json || return 1
+  SELF="$(tailscale_json self < "$TMP/out" 2>/dev/null)" || return 1
+  read_serve "$1" || return 1
   WHY="Tailscale did not take it away"
+  case "$SERVE" in
+    board:*) ;;
+    old)
+      # Only under a name the Mac had before, where Tailscale takes nothing away. With the
+      # last entry of the present name it closes the port: so write that one first.
+      ts serve --bg "--http=$SERVE_PORT" "http://127.0.0.1:$1" || return 1
+      ;;
+    stuck) return 1 ;;
+    *) return 0 ;;
+  esac
   ts serve "--http=$SERVE_PORT" --set-path=/ off || return 1
-  read_serve "$@" || return 1
-  case "$SERVE" in board:*) return 1 ;; esac
+  read_serve "$1" || return 1
+  case "$SERVE" in board:* | old | stuck) return 1 ;; esac
   CLOSED=1
 }
 
@@ -233,6 +289,20 @@ left_behind() {
   local again=""
   [ "$LABEL" = com.agentic-kanban.giao-ban ] || again="GIAO_BAN_LABEL=$LABEL "
   [ "$PORT" = 4780 ] || again="${again}GIAO_BAN_PORT=$PORT "
+  if [ "${SERVE:-}" = stuck ]; then
+    cat >&2 <<NOTE
+
+NOT DONE: \`tailscale serve\` still has an entry of the board under a name this
+Mac had before ($OLD). A machine of your tailnet that asks
+for that name on port $SERVE_PORT still gets to 127.0.0.1:$PORT, and to whatever
+program listens there. Tailscale takes an entry away under the present name
+only, and port $SERVE_PORT of \`tailscale serve\` is used for something else too, which
+this script leaves as it is (see \`tailscale serve status --json\`). When
+nothing else uses that port, finish with:
+    $again$0 $1
+NOTE
+    exit 1
+  fi
   cat >&2 <<NOTE
 
 NOT DONE: the board's entry in \`tailscale serve\` could not be taken away:
@@ -243,6 +313,18 @@ machines of your tailnet. Once Tailscale answers, finish with:
     $again$0 $1
 NOTE
   exit 1
+}
+
+# After the entry is closed: what Tailscale keeps of the board under a name the Mac had before.
+old_note() {
+  [ -n "${OLD:-}" ] || return 0
+  cat <<NOTE
+Tailscale keeps an entry of the board under a name this Mac had before
+($OLD), which this script cannot take away. It is not in use
+now. When port $SERVE_PORT of \`tailscale serve\` is used again, that name goes to
+127.0.0.1:$PORT again. \`tailscale serve reset\` removes it, with everything else
+in \`tailscale serve\`.
+NOTE
 }
 
 # ---- the commands ----
@@ -261,9 +343,14 @@ install() {
       phone=1
       hosts="$NAMES"
       # An entry that goes to the port the board is about to leave: away with it first.
-      if [ "$SERVE" != free ] && [ "$SERVE" != "board:$PORT" ]; then
+      if [ "${old_port:-$PORT}" != "$PORT" ] && [ "$SERVE" != free ] && [ "$SERVE" != "board:$PORT" ]; then
         serve_off "$old_port" || left_behind install
         SERVE=free
+        if [ -n "$OLD" ]; then
+          # Under a name the Mac had before it cannot go away, and the entry for the new port would put it in use again.
+          phone="" BUSY=1
+          WHY="Tailscale keeps an entry of the board under a name this Mac had before ($OLD), which this script cannot take away. It goes to port $old_port, which the board has left, and would be in use again with the phone on. \`tailscale serve reset\` removes it, with everything else in \`tailscale serve\`"
+        fi
       fi
     fi
   fi
@@ -348,6 +435,7 @@ phone_off() {
   else
     echo "The phone was not on. The board is for this Mac only."
   fi
+  old_note
 }
 
 off() {
@@ -363,6 +451,7 @@ off() {
   echo "The Giao ban board is off and stays off after a restart. Switch it on again with: $0 install"
   [ -z "${CLOSED:-}" ] || echo "Its address in your tailnet is closed too; \`install\` opens it again."
   [ -z "$left" ] || left_behind off
+  old_note
 }
 
 remove() {
@@ -378,6 +467,7 @@ remove() {
   echo "The Giao ban board is removed: no LaunchAgent, no log. The checkout itself is untouched."
   [ -z "${CLOSED:-}" ] || echo "Its address in your tailnet is closed too."
   [ -z "$left" ] || left_behind phone-off
+  old_note
 }
 
 case "${1:-}" in

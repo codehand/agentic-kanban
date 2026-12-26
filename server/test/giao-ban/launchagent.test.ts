@@ -6,8 +6,9 @@
  *    for the built board, fake-board.cjs);
  *  - a made-up `launchctl` (fake-launchctl.mjs) that really starts and stops
  *    the program of the plist, so a test sees what the board was started with;
- *  - a made-up `tailscale` (fake-tailscale.mjs) that keeps a serve config and
- *    refuses every command but the four the script may run;
+ *  - a made-up `tailscale` (fake-tailscale.mjs) that keeps a serve config,
+ *    writes and takes away under the name the Mac has now, as the real one
+ *    does, and refuses every command but the four the script may run;
  *  - a PATH with these and a few plain tools, and nothing else: no real
  *    `tailscale` or `launchctl` can be reached, and the label is not the real one.
  *
@@ -19,6 +20,9 @@
  *    brings the phone back;
  *  - only the board's own entry is ever written or taken away: with port 80
  *    used for something else the script stops and leaves it as it is;
+ *  - after the Mac is renamed in the tailnet, the entry counts under the new
+ *    name only: switching on adds it, switching off closes the port, and when
+ *    something else on the port is in the way the script says what is left;
  *  - without Tailscale, or while it does not run, the board installs and runs
  *    as usual; when the entry cannot be taken away the script says so, names
  *    the command that finishes the job, and fails;
@@ -30,7 +34,7 @@
  *
  * All names are invented: a Mac called 'may-ban' in a tailnet called 'example'.
  */
-import { describe, test as base, expect, vi } from 'vitest'
+import { afterAll, describe, test as base, expect, vi } from 'vitest'
 import { execFile } from 'node:child_process'
 import {
   chmodSync,
@@ -62,6 +66,26 @@ const NAMES = `${SHORT},${FULL}`
 /** The plain tools the script uses; they are linked into the made-up PATH, which holds nothing else that is real. */
 const TOOLS = ['awk', 'cat', 'curl', 'dirname', 'grep', 'id', 'mkdir', 'mktemp', 'pkill', 'rm', 'sed', 'seq', 'sleep']
 
+/**
+ * The made-up commands, written once and linked into the PATH of every Mac:
+ * macOS checks a new program file the first time it runs, and that takes
+ * longer than the command itself. Each finds its Mac through HOME.
+ */
+const COMMANDS = mkdtempSync(join(tmpdir(), 'giao-ban-commands-'))
+const FAKES = '"$HOME/../fakes"'
+for (const [name, body] of Object.entries({
+  uname: 'echo Darwin',
+  launchctl: `exec "${process.execPath}" ${FAKES}/fake-launchctl.mjs "$@"`,
+  // The script must never open a link: if it tries, the test sees it.
+  open: `echo "$@" >> ${FAKES}/opened`,
+  // A small script around the real program, without `exec`: that is what the Mac app installs.
+  tailscale: `"${process.execPath}" ${FAKES}/fake-tailscale.mjs "$@"`,
+})) {
+  writeFileSync(join(COMMANDS, name), `#!/bin/sh\n${body}\n`)
+  chmodSync(join(COMMANDS, name), 0o755)
+}
+afterAll(() => rmSync(COMMANDS, { recursive: true, force: true }))
+
 /** The four tailscale commands the script may run. */
 const MAY_RUN = /^(status --json|serve status --json|serve --bg --http=80 http:\/\/127\.0\.0\.1:\d+|serve --http=80 --set-path=\/ off)$/
 
@@ -83,6 +107,18 @@ interface Started {
 const entry = (port: number, more: Record<string, unknown> = {}): ServeConfig => ({
   TCP: { '80': { HTTP: true } },
   Web: { [`${FULL}:80`]: { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` }, ...more } } },
+})
+
+/** The handlers of an entry whose / goes to a port of this Mac. */
+const to = (port: number) => ({ '/': { Proxy: `http://127.0.0.1:${port}` } })
+
+/**
+ * The serve config of port 80 with entries under several full names. Closed:
+ * without TCP, which is what Tailscale keeps of a port it no longer answers on.
+ */
+const serve = (webs: Record<string, Record<string, unknown>>, open = true): ServeConfig => ({
+  ...(open ? { TCP: { '80': { HTTP: true } } } : {}),
+  Web: Object.fromEntries(Object.entries(webs).map(([name, handlers]) => [`${name}:80`, { Handlers: handlers }])),
 })
 
 function freePort(): Promise<number> {
@@ -130,18 +166,10 @@ class Mac {
       if (!real) throw new Error(`${tool} was not found in /usr/bin or /bin`)
       symlinkSync(real, join(this.bin, tool))
     }
-    this.command('uname', 'echo Darwin')
-    this.command('launchctl', `exec "${process.execPath}" "${join(this.fakes, 'fake-launchctl.mjs')}" "$@"`)
-    // The script must never open a link: if it tries, the test sees it.
-    this.command('open', `echo "$@" >> "${join(this.fakes, 'opened')}"`)
+    for (const name of ['uname', 'launchctl', 'open']) symlinkSync(join(COMMANDS, name), join(this.bin, name))
 
     writeFileSync(join(this.fakes, 'tailscale.json'), JSON.stringify({ mode: 'ok', self: `${FULL}.`, serve: {} }))
     this.installTailscale(true)
-  }
-
-  private command(name: string, body: string): void {
-    writeFileSync(join(this.bin, name), `#!/bin/sh\n${body}\n`)
-    chmodSync(join(this.bin, name), 0o755)
   }
 
   /**
@@ -157,8 +185,7 @@ class Mac {
   /** Whether Tailscale is on this Mac at all: its command is on the PATH or not. */
   installTailscale(there: boolean): void {
     rmSync(join(this.bin, 'tailscale'), { force: true })
-    // A small script around the real program, without `exec`: that is what the Mac app installs.
-    if (there) this.command('tailscale', `"${process.execPath}" "${join(this.fakes, 'fake-tailscale.mjs')}" "$@"`)
+    if (there) symlinkSync(join(COMMANDS, 'tailscale'), join(this.bin, 'tailscale'))
   }
 
   run(command: string, env: Record<string, string> = {}): Promise<{ code: number | string | null; out: string; err: string }> {
@@ -192,6 +219,11 @@ class Mac {
 
   setTailscale(over: Partial<Tailscale>): void {
     writeFileSync(join(this.fakes, 'tailscale.json'), JSON.stringify({ ...this.tailscale(), ...over }))
+  }
+
+  /** The Mac gets another name in the tailnet. Tailscale keeps its serve config as it is. */
+  rename(short: string): void {
+    this.setTailscale({ self: `${short}.example.ts.net.` })
   }
 
   /** Every tailscale command the script ran so far. */
@@ -337,24 +369,15 @@ describe('phone-on and phone-off', () => {
 })
 
 describe('install, off and remove of a board with the phone on', () => {
-  it('install for a new version keeps the phone on: the same entry, the names the Mac has now, and a new port', async ({ mac }) => {
+  it('install for a new version keeps the phone on: the same entry, and a new port', async ({ mac }) => {
     await mac.ok('install')
     await mac.ok('phone-on')
 
-    let out = await mac.ok('install')
+    const out = await mac.ok('install')
     expect(mac.board()).toMatchObject({ port: mac.port, hosts: NAMES })
     expect(mac.tailscale().serve).toEqual(entry(mac.port))
     expect(serveOn(mac)).toHaveLength(1) // not written again
     expect(out).toContain(`http://${SHORT}/`)
-
-    // The Mac was renamed in the tailnet; Tailscale moved its serve entry along.
-    const renamed = { TCP: { '80': { HTTP: true } }, Web: { 'may-moi.example.ts.net:80': { Handlers: { '/': { Proxy: `http://127.0.0.1:${mac.port}` } } } } }
-    mac.setTailscale({ self: 'may-moi.example.ts.net.', serve: renamed })
-    out = await mac.ok('install')
-    expect(mac.board()).toMatchObject({ hosts: 'may-moi,may-moi.example.ts.net' })
-    expect(mac.tailscale().serve).toEqual(renamed)
-    expect(out).toContain('http://may-moi/')
-    mac.setTailscale({ self: `${FULL}.`, serve: entry(mac.port) })
 
     // A new port: the old entry goes away before the board leaves its old port.
     const newPort = await freePort()
@@ -394,6 +417,154 @@ describe('install, off and remove of a board with the phone on', () => {
     await mac.ok('install')
     expect(mac.board()).toMatchObject({ hosts: null })
     expect(mac.tailscale().serve).toEqual({})
+  })
+})
+
+describe('a Mac that was renamed in the tailnet', () => {
+  // Tailscale keeps an entry under the full name the Mac had when the entry was
+  // made, and writes and takes away under the present name only (its source,
+  // 1.106.6: ipn/serve.go, cmd/tailscale/cli/serve_v2.go). The Mac of these
+  // tests gets its entry as may-ban and is then called may-moi.
+  const MOI = 'may-moi.example.ts.net'
+  const kept = `Tailscale keeps an entry of the board under a name this Mac had before\n(${FULL})`
+
+  it('install and phone-on add the entry for the new name and print the new address; phone-off closes the port', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('phone-on')
+    mac.rename('may-moi')
+
+    let out = await mac.ok('install')
+    expect(mac.tailscale().serve).toEqual(serve({ [FULL]: to(mac.port), [MOI]: to(mac.port) }))
+    expect(mac.board()).toMatchObject({ port: mac.port, hosts: `may-moi,${MOI}` })
+    expect(out).toContain('http://may-moi/')
+    expect(out).toContain(`http://${MOI}/`)
+    expect(out).not.toContain(SHORT)
+    expect(serveOn(mac)).toHaveLength(2)
+
+    // phone-on finds the entry of the new name and writes nothing.
+    out = await mac.ok('phone-on')
+    expect(out).toContain('http://may-moi/')
+    expect(serveOn(mac)).toHaveLength(2)
+
+    // phone-off takes the entry of the present name away, and Tailscale closes the port
+    // with it. The entry under the old name stays in its config: the script says so.
+    out = await mac.ok('phone-off')
+    expect(mac.tailscale().serve).toEqual(serve({ [FULL]: to(mac.port) }, false))
+    expect(out).toContain('The phone is off')
+    expect(out).toContain(kept)
+    expect(mac.calls().slice(-4)).toEqual(['status --json', 'serve status --json', 'serve --http=80 --set-path=/ off', 'serve status --json'])
+    out = await mac.ok('phone-off')
+    expect(out).toContain('The phone was not on')
+    expect(out).toContain(kept)
+    expect(serveOff(mac)).toHaveLength(1)
+
+    // The Mac takes its first name back. The entry under that name is not in use
+    // while the port is closed, so it does not count: phone-on writes it.
+    mac.rename(SHORT)
+    out = await mac.ok('phone-on')
+    expect(mac.tailscale().serve).toEqual(entry(mac.port))
+    expect(out).toContain(`http://${FULL}/`)
+    expect(serveOn(mac)).toHaveLength(3)
+  })
+
+  it('phone-off, off and remove with the entry under the old name only: it is written under the present name and taken away, which closes the port', async ({ mac }) => {
+    await mac.ok('install')
+    const done = { 'phone-off': 'The phone is off', off: 'Its address in your tailnet is closed too', remove: 'Its address in your tailnet is closed too' }
+    for (const command of ['phone-off', 'off', 'remove'] as const) {
+      mac.rename(SHORT)
+      mac.setTailscale({ serve: {} })
+      await mac.ok(command === 'remove' ? 'install' : 'phone-on') // after `off`, install brings the phone back
+      expect(mac.tailscale().serve).toEqual(entry(mac.port))
+      mac.rename('may-moi')
+      const before = mac.calls().length
+
+      const out = await mac.ok(command)
+      expect([command, mac.tailscale().serve]).toEqual([command, serve({ [FULL]: to(mac.port) }, false)])
+      expect([command, mac.calls().slice(before)]).toEqual([
+        command,
+        ['status --json', 'serve status --json', `serve --bg --http=80 http://127.0.0.1:${mac.port}`, 'serve --http=80 --set-path=/ off', 'serve status --json'],
+      ])
+      expect(out).toContain(done[command])
+      expect(out).toContain(kept)
+    }
+  })
+
+  it('with something else on the port too, nothing is touched: phone-on stops, and off, remove and phone-off say what is left and fail', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('phone-on')
+    mac.rename('may-moi')
+    const program = { Proxy: 'http://127.0.0.1:3000' }
+    const others: Record<string, ServeConfig> = {
+      'another path under the old name': serve({ [FULL]: { ...to(mac.port), '/tai-lieu': program } }),
+      'another name the Mac had': serve({ [FULL]: to(mac.port), 'may-xua.example.ts.net': to(3000) }),
+      'the / of the present name': serve({ [FULL]: to(mac.port), [MOI]: to(3000) }),
+      'another path under the present name': serve({ [FULL]: to(mac.port), [MOI]: { '/tai-lieu': program } }),
+      'a serve in the foreground': { ...serve({ [FULL]: to(mac.port) }, false), Foreground: { 'made-up-session': serve({ [MOI]: to(3000) }) } },
+    }
+    const left = (err: string, finish: string) => {
+      expect(err).toContain('NOT DONE')
+      expect(err).toContain(`Mac had before (${FULL})`)
+      expect(err).toContain(`still gets to 127.0.0.1:${mac.port}`)
+      expect(err).toContain('is used for something else too')
+      expect(err).toContain(`GIAO_BAN_LABEL=${LABEL} GIAO_BAN_PORT=${mac.port} ${mac.script} ${finish}`)
+    }
+
+    let other: ServeConfig = {}
+    for (const what of Object.keys(others)) {
+      other = others[what]
+      mac.setTailscale({ serve: other })
+      const on = await mac.run('phone-on')
+      expect([what, on.code]).toEqual([what, 1])
+      expect(on.err).toContain('The phone was not switched on, and nothing was changed: port 80 of `tailscale serve` on this Mac is used for something else')
+
+      const off = await mac.run('off')
+      expect([what, off.code]).toEqual([what, 1])
+      expect(off.out).toContain('is off and stays off after a restart')
+      expect(off.out).not.toContain('closed too')
+      left(off.err, 'off')
+      expect([what, mac.tailscale().serve]).toEqual([what, other])
+    }
+
+    const removed = await mac.run('remove')
+    expect(removed.code).toBe(1)
+    expect(removed.out).toContain('The Giao ban board is removed')
+    left(removed.err, 'phone-off')
+    const off = await mac.run('phone-off')
+    expect(off.code).toBe(1)
+    expect(off.out).not.toContain('The phone')
+    left(off.err, 'phone-off')
+    expect(mac.tailscale().serve).toEqual(other)
+    expect([serveOn(mac), serveOff(mac)]).toEqual([[`serve --bg --http=80 http://127.0.0.1:${mac.port}`], []]) // the one of phone-on
+
+    // Once nothing else uses the port, phone-off finishes the job.
+    mac.setTailscale({ serve: serve({ [FULL]: to(mac.port) }) })
+    const out = await mac.ok('phone-off')
+    expect(out).toContain('The phone is off')
+    expect(mac.tailscale().serve).toEqual(serve({ [FULL]: to(mac.port) }, false))
+  })
+
+  it('install on a new port: the entry under the old name goes to the port the board leaves, so the phone stays off', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('phone-on')
+    mac.rename('may-moi')
+
+    const newPort = await freePort()
+    const { code, out, err } = await mac.run('install', { GIAO_BAN_PORT: String(newPort) })
+    expect(code).toBe(1)
+    expect(out).toContain(`The Giao ban board is running: http://127.0.0.1:${newPort}`)
+    expect(out).not.toContain('http://may-moi/')
+    expect(err).toContain(`The phone part is not on: Tailscale keeps an entry of the board under a name this Mac had before (${FULL})`)
+    expect(err).toContain(`It goes to port ${mac.port}, which the board has left`)
+    // The port is closed, and no entry was written for the new port: it would open the old one again.
+    expect(mac.tailscale().serve).toEqual(serve({ [FULL]: to(mac.port) }, false))
+    expect(serveOn(mac)).not.toContain(`serve --bg --http=80 http://127.0.0.1:${newPort}`)
+    expect(mac.board()).toMatchObject({ port: newPort, hosts: `may-moi,${MOI}` })
+
+    // Later too: what goes to the old port is not the board's any more.
+    const again = await mac.run('phone-on')
+    expect(again.code).toBe(1)
+    expect(again.err).toContain('is used for something else')
+    expect(mac.tailscale().serve).toEqual(serve({ [FULL]: to(mac.port) }, false))
   })
 })
 
