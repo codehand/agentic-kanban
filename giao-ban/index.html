@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>Giao ban</title>
+<!-- Everything this page loads comes from its own server: no CDN, no remote font or icon. -->
+<link rel="stylesheet" href="/board.css" />
+<script src="/board.js" defer></script>
+</head>
+
+<body>
+<header class="top">
+  <div class="heading">
+    <h1>Giao ban</h1>
+    <span id="today" class="today"></span>
+  </div>
+  <div class="views" role="group" aria-label="Cách xem">
+    <button type="button" id="view-status" aria-pressed="true">Theo trạng thái</button>
+    <button type="button" id="view-bot" aria-pressed="false">Theo bot</button>
+  </div>
+</header>
+
+<div id="strip" class="strip" data-state="ok">
+  <p class="read">Đọc lần cuối: <time id="read-at">chưa có</time></p>
+  <p id="problem" class="problem" role="status"></p>
+</div>
+
+<main id="board" class="board" aria-label="Bảng giao ban"></main>
+
+<noscript><p class="noscript">Bảng cần JavaScript để hiện việc của các bot.</p></noscript>
+</body>
+</html>
