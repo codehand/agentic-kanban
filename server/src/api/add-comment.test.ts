@@ -17,6 +17,7 @@ import { createHttpServer } from '../http/server.js'
 import { mintToken } from '../auth/mint.js'
 import { insertProject } from '../db/repositories/project.js'
 import { insertTask } from '../db/repositories/task.js'
+import { listenLocal } from '../../test/listen-local.js'
 
 let server: Server
 let baseUrl: string
@@ -43,10 +44,7 @@ beforeAll(async () => {
   runnerSecret = mintToken(db, 'runner', 'test-runner-comment').secret
 
   server = createHttpServer(db)
-  await new Promise<void>((resolve) => server.listen(0, () => resolve()))
-  const addr = server.address()
-  const port = typeof addr === 'object' && addr ? addr.port : 0
-  baseUrl = `http://127.0.0.1:${port}`
+  baseUrl = await listenLocal(server)
 })
 
 afterAll(async () => {

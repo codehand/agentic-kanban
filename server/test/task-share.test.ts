@@ -28,6 +28,7 @@ import { mintToken } from '../src/auth/mint.js'
 import { insertProject } from '../src/db/repositories/project.js'
 import { insertTask } from '../src/db/repositories/task.js'
 import { insertComment } from '../src/db/repositories/comment.js'
+import { listenLocal } from './listen-local.js'
 
 const ALPHA_ID = 'proj_alpha'
 const BETA_ID = 'proj_beta'
@@ -79,10 +80,7 @@ beforeAll(async () => {
   })
 
   server = createHttpServer(db)
-  await new Promise<void>((r) => server.listen(0, () => r()))
-  const addr = server.address()
-  const port = typeof addr === 'object' && addr ? addr.port : 0
-  baseUrl = `http://127.0.0.1:${port}`
+  baseUrl = await listenLocal(server)
 })
 
 afterAll(async () => {

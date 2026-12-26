@@ -17,6 +17,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mountStatic } from './static.js'
+import { listenLocal } from '../../test/listen-local.js'
 
 const INDEX_BODY = '<!doctype html><title>board</title>INDEX_MARKER'
 const TASKS_BODY = '<!doctype html><title>tasks</title>TASKS_MARKER'
@@ -42,12 +43,7 @@ beforeAll(async () => {
   writeFileSync(join(staticDir, 'evidence.html'), EVIDENCE_BODY)
 
   server = createServer(mountStatic(fallthrough, staticDir))
-  await new Promise<void>((resolve) => {
-    server.listen(0, () => resolve())
-  })
-  const addr = server.address()
-  const port = typeof addr === 'object' && addr ? addr.port : 0
-  baseUrl = `http://127.0.0.1:${port}`
+  baseUrl = await listenLocal(server)
 })
 
 afterAll(async () => {

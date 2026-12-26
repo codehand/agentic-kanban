@@ -25,6 +25,7 @@ import { getTaskByKey } from '../src/db/repositories/task.js'
 import { setDependencies } from '../src/db/repositories/dependency.js'
 import { _clearClients } from '../src/api/stream.js'
 import type { Db } from '../src/db/connection.js'
+import { listenLocal } from './listen-local.js'
 
 // ---------------------------------------------------------------------------
 // State machine edges (AC3b)
@@ -101,10 +102,7 @@ describe('TASK-051 routes: pr_url + approve from READY_TO_REVIEW', () => {
     humanSecret = mintToken(db, 'human', 'h').secret
 
     server = createHttpServer(db)
-    await new Promise<void>((resolve) => server.listen(0, () => resolve()))
-    const addr = server.address()
-    const port = typeof addr === 'object' && addr ? addr.port : 0
-    baseUrl = `http://127.0.0.1:${port}`
+    baseUrl = await listenLocal(server)
   })
 
   afterAll(async () => {

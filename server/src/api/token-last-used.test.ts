@@ -19,6 +19,7 @@ import { createHttpServer } from '../http/server.js'
 import { mintToken, revokeTokenById } from '../auth/mint.js'
 import { resolveBearer } from '../auth/resolve.js'
 import { getTokenById } from '../db/repositories/token.js'
+import { listenLocal } from '../../test/listen-local.js'
 
 let server: Server
 let baseUrl: string
@@ -32,12 +33,7 @@ beforeAll(async () => {
   humanSecret = human.secret
 
   server = createHttpServer(db)
-  await new Promise<void>((resolve) => {
-    server.listen(0, () => resolve())
-  })
-  const addr = server.address()
-  const port = typeof addr === 'object' && addr ? addr.port : 0
-  baseUrl = `http://127.0.0.1:${port}`
+  baseUrl = await listenLocal(server)
 })
 
 afterAll(async () => {

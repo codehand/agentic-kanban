@@ -20,6 +20,7 @@ import { mintToken } from '../auth/mint.js'
 import { mountMcpRoute } from './server.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { listenLocal } from '../../test/listen-local.js'
 
 interface TokenSet {
   human: { tokenId: string; secret: string }
@@ -79,10 +80,7 @@ beforeAll(async () => {
   }
   const router = mountMcpRoute(baseRouter, db)
   server = createServer(router)
-  await new Promise<void>((resolve) => server.listen(0, () => resolve()))
-  const addr = server.address()
-  const port = typeof addr === 'object' && addr ? addr.port : 0
-  baseUrl = `http://127.0.0.1:${port}`
+  baseUrl = await listenLocal(server)
 })
 
 afterAll(async () => {
