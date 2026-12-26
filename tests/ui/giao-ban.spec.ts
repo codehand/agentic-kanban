@@ -14,13 +14,20 @@
  *    when it is old, and keeps it on screen when the board cannot be reached;
  *  - text with HTML in it is shown as text;
  *  - every request goes to the page's own origin and is a GET;
- *  - readable at phone width, in light and dark, with no accessibility
- *    violation (axe, WCAG A/AA).
+ *  - on a phone (up to 640 px wide) the columns are below each other, what
+ *    needs the owner first, in the page in the order they are seen, and the
+ *    buttons are high enough for a finger;
+ *  - wider, all columns are in one row; without room the board scrolls
+ *    sideways inside itself and the page does not, the board keeps its place
+ *    when new data comes, and the keyboard can reach and scroll it;
+ *  - at each of these sizes, in light and dark, with and without work that
+ *    needs the owner: no accessibility violation (axe, WCAG A/AA).
  *
  * All names and titles are invented.
  *
- * Run:
- *   npx playwright test tests/ui/giao-ban.spec.ts
+ * Run, in the browser engine of Chrome and in that of an iPhone:
+ *   npx playwright test tests/ui/giao-ban.spec.ts --browser=chromium
+ *   npx playwright test tests/ui/giao-ban.spec.ts --browser=webkit
  */
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
@@ -112,6 +119,64 @@ async function readNow(page: Page): Promise<void> {
 
 const column = (page: Page, id: string) => page.locator(`section.col[data-col="${id}"]`);
 const visibleTitles = (page: Page, id: string) => column(page, id).locator('.card:visible h3').allTextContents();
+
+/**
+ * Open the board in one of its two views. The view is chosen with its button:
+ * a `#bot` in the address is read when the page loads, and going from one
+ * address of the page to the other does not load it again.
+ */
+async function show(page: Page, view: 'status' | 'bot'): Promise<void> {
+  await page.goto(baseUrl);
+  const button = page.getByRole('button', { name: view === 'bot' ? 'Theo bot' : 'Theo trạng thái' });
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('section.col').first()).toBeVisible();
+}
+
+/** Accessibility violations of the page as it is now (axe, WCAG A/AA), one line each. */
+async function violations(page: Page): Promise<string[]> {
+  const results = await new AxeBuilder({ page })
+    .options({ runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })
+    .analyze();
+  return results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`);
+}
+
+/** Where the columns are, in the order they have in the page, and how far the page and the board can scroll sideways. */
+async function layout(page: Page) {
+  return page.evaluate(() => {
+    const board = document.getElementById('board')!;
+    const boxes = [...document.querySelectorAll('section.col')].map((col) => col.getBoundingClientRect());
+    return {
+      titles: [...document.querySelectorAll('section.col h2')].map((h2) => h2.firstChild!.textContent),
+      lefts: boxes.map((box) => Math.round(box.left)),
+      tops: boxes.map((box) => Math.round(box.top)),
+      pageWidth: document.documentElement.scrollWidth,
+      windowWidth: window.innerWidth,
+      boardWidth: board.scrollWidth,
+      boardRoom: board.clientWidth,
+    };
+  });
+}
+
+const rising = (numbers: number[]) => numbers.every((n, at) => at === 0 || n > numbers[at - 1]!);
+const heights = (page: Page, selector: string) =>
+  page.locator(selector).evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)));
+
+const ON_A_PHONE = ['Cần bạn', 'Đang làm', 'Đang đợi', 'Sắp làm', 'Xong 24 giờ'];
+const IN_A_ROW = ['Sắp làm', 'Đang làm', 'Đang đợi', 'Cần bạn', 'Xong 24 giờ'];
+
+/** Eight bots, one of them not read; with or without work that needs the owner. */
+function eightBots(needsYou: boolean): BoardSnapshot {
+  const bots = [
+    ...morning(),
+    bot('Vy', [item('waiting', 'Việc đọc từ hôm qua')], { stale: true, error: 'timeout', readAt: NOW - 26 * 60 * MINUTE }),
+    bot('Thu', [item('needs_you', 'Duyệt bản nháp thư mời', { line: 'Gửi hôm nay hay sáng mai?' }), item('planned', 'Soạn danh sách khách')]),
+    bot('Hoa', [item('in_progress', 'Dọn kho ảnh cũ', { project: 'kho-anh' })]),
+    bot('Đào', [item('done', 'Đổi tên 300 tệp', { project: 'kho-anh' })]),
+  ];
+  const kept = needsYou ? bots : bots.map((b) => ({ ...b, items: b.items.filter((i) => i.status !== 'needs_you') }));
+  return snapshotOf(kept, { state: 'partial' });
+}
 
 test.describe('Giao ban board', () => {
   test('five columns by status, each card with its line, bot and project', async ({ page }) => {
@@ -334,8 +399,9 @@ test.describe('Giao ban board', () => {
     const dialogs: string[] = [];
     page.on('dialog', (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
 
-    for (const view of ['', '#bot']) {
-      await page.goto(baseUrl + '/' + view);
+    for (const view of ['status', 'bot'] as const) {
+      await show(page, view);
+      await expect(page.locator('section.col')).toHaveCount(view === 'bot' ? 2 : 5);
       await expect(page.locator('.card h3')).toHaveText(hostile);
       await expect(page.locator('.card .line')).toHaveText(hostile);
       await expect(page.locator('.card .who')).toContainText(hostile);
@@ -371,52 +437,194 @@ test.describe('Giao ban board', () => {
     expect(problems).toEqual([]);
   });
 
-  for (const scheme of ['light', 'dark'] as const) {
-    test(`phone width, ${scheme}: readable, nothing wider than the screen, no accessibility violation`, async ({ browser }) => {
-      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: scheme });
-      const page = await context.newPage();
-      current = snapshotOf(
-        [...morning(), bot('Vy', [item('waiting', 'Việc đọc từ hôm qua')], { stale: true, error: 'timeout', readAt: NOW - 26 * 60 * MINUTE })],
-        { state: 'partial' },
-      );
-      try {
-        for (const view of ['', '#bot']) {
-          await page.goto(baseUrl + '/' + view);
-          await expect(page.locator('.card').first()).toBeVisible();
-          const widths = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
-          expect(widths[0]).toBeLessThanOrEqual(widths[1]!);
-          // One column: every column starts at the same left edge.
-          const lefts = await page.locator('section.col').evaluateAll((cols) => cols.map((col) => Math.round(col.getBoundingClientRect().left)));
-          expect(new Set(lefts).size).toBe(1);
+  // ---- sizes: two phones upright, a phone on its side, a small and a large window ----
 
-          const results = await new AxeBuilder({ page })
-            .options({ runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })
-            .analyze();
-          expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`)).toEqual([]);
-        }
-        // Dark is really dark, light really light.
-        const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-        expect(background).toBe(scheme === 'dark' ? 'rgb(14, 15, 19)' : 'rgb(245, 246, 248)');
-      } finally {
-        await context.close();
+  for (const [width, height] of [[440, 956], [390, 844]] as const) {
+    for (const scheme of ['light', 'dark'] as const) {
+      for (const needsYou of [true, false]) {
+        test(`phone ${width}x${height}, ${scheme}, ${needsYou ? 'with' : 'without'} work in Cần bạn: columns below each other, what needs the owner first`, async ({ browser }) => {
+          const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, hasTouch: true });
+          const page = await context.newPage();
+          current = eightBots(needsYou);
+          try {
+            await show(page, 'status');
+            let seen = await layout(page);
+            // In the page in the order they are seen: one below the other, the column of the owner first.
+            expect(seen.titles).toEqual(ON_A_PHONE);
+            expect(rising(seen.tops)).toBe(true);
+            expect(new Set(seen.lefts).size).toBe(1);
+            // Nothing scrolls sideways, neither the page nor the board.
+            expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
+            expect(seen.boardWidth).toBeLessThanOrEqual(seen.boardRoom);
+
+            const asks = column(page, 'status:needs_you');
+            await expect(asks.locator('.count')).toHaveText(needsYou ? '2' : '0');
+            if (!needsYou) await expect(asks.locator('.note')).toHaveText('Không có việc');
+
+            // High enough for a finger: the view switch and '+N việc nữa'.
+            await expect(column(page, 'status:planned').locator('.more')).toHaveText('+3 việc nữa');
+            for (const px of [...(await heights(page, '.views button')), ...(await heights(page, '.more'))]) {
+              expect(px).toBeGreaterThanOrEqual(44);
+            }
+            expect(await violations(page)).toEqual([]);
+
+            await show(page, 'bot');
+            await expect(page.locator('section.col')).toHaveCount(8);
+            seen = await layout(page);
+            expect(rising(seen.tops)).toBe(true);
+            expect(new Set(seen.lefts).size).toBe(1);
+            expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
+            for (const px of [...(await heights(page, '.views button')), ...(await heights(page, '.more'))]) {
+              expect(px).toBeGreaterThanOrEqual(44);
+            }
+            expect(await violations(page)).toEqual([]);
+
+            // Dark is really dark, light really light.
+            const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+            expect(background).toBe(scheme === 'dark' ? 'rgb(14, 15, 19)' : 'rgb(245, 246, 248)');
+          } finally {
+            await context.close();
+          }
+        });
       }
-    });
+    }
   }
 
-  test('desktop width, light and dark: no accessibility violation', async ({ browser }) => {
+  // [width, height, a touch screen, all eight bots fit]
+  for (const [width, height, touch, eightFit] of [[956, 440, true, false], [1100, 800, false, false], [1920, 1080, false, true]] as const) {
     for (const scheme of ['light', 'dark'] as const) {
-      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: scheme });
-      const page = await context.newPage();
-      current = snapshotOf(morning().map((b, n) => (n === 3 ? { ...b, stale: true, error: 'timeout' as const } : b)), { state: 'partial' });
-      for (const view of ['', '#bot']) {
-        await page.goto(baseUrl + '/' + view);
-        await expect(page.locator('.card').first()).toBeVisible();
-        const results = await new AxeBuilder({ page })
-          .options({ runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } })
-          .analyze();
-        expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`)).toEqual([]);
+      for (const needsYou of [true, false]) {
+        test(`${width}x${height}, ${scheme}, ${needsYou ? 'with' : 'without'} work in Cần bạn: all columns in one row, and only the board scrolls sideways`, async ({ browser }) => {
+          const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, hasTouch: touch });
+          const page = await context.newPage();
+          current = eightBots(needsYou);
+          try {
+            await show(page, 'status');
+            let seen = await layout(page);
+            expect(seen.titles).toEqual(IN_A_ROW);
+            // One row, in the page from left to right.
+            expect(new Set(seen.tops).size).toBe(1);
+            expect(rising(seen.lefts)).toBe(true);
+            expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
+            // Five columns need 1138 px: with less the board scrolls, with more it does not.
+            if (width < 1138) expect(seen.boardWidth).toBeGreaterThan(seen.boardRoom);
+            else expect(seen.boardWidth).toBe(seen.boardRoom);
+            await expect(column(page, 'status:needs_you').locator('.count')).toHaveText(needsYou ? '2' : '0');
+            expect(await violations(page)).toEqual([]);
+
+            await show(page, 'bot');
+            await expect(page.locator('section.col')).toHaveCount(8);
+            seen = await layout(page);
+            expect(new Set(seen.tops).size).toBe(1);
+            expect(rising(seen.lefts)).toBe(true);
+            expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
+            if (eightFit) expect(seen.boardWidth).toBe(seen.boardRoom);
+            else expect(seen.boardWidth).toBeGreaterThan(seen.boardRoom);
+            expect(await violations(page)).toEqual([]);
+
+            // A phone on its side is wide, and still used with a finger.
+            if (touch) {
+              for (const px of [...(await heights(page, '.views button')), ...(await heights(page, '.more'))]) {
+                expect(px).toBeGreaterThanOrEqual(44);
+              }
+            }
+          } finally {
+            await context.close();
+          }
+        });
       }
-      await context.close();
     }
+  }
+
+  test('a ninth bot at 1920 px stays in the row: the board scrolls, the page does not', async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+    const page = await context.newPage();
+    current = snapshotOf([...eightBots(true).bots, bot('Mận', [item('planned', 'Việc của bot thứ chín')])]);
+    await show(page, 'bot');
+    await expect(page.locator('section.col')).toHaveCount(9);
+    const seen = await layout(page);
+    expect(new Set(seen.tops).size).toBe(1);
+    expect(seen.boardWidth).toBeGreaterThan(seen.boardRoom);
+    expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
+    await context.close();
+  });
+
+  test('the columns change their order in the page at 640 px, and when a phone is turned', async ({ page }) => {
+    await page.setViewportSize({ width: 440, height: 956 });
+    await show(page, 'status');
+    expect((await layout(page)).titles).toEqual(ON_A_PHONE);
+
+    // Turned on its side: one row, in the order of a wide screen; the page is not loaded again.
+    await page.evaluate(() => { (window as unknown as { loadedOnce: boolean }).loadedOnce = true; });
+    await page.setViewportSize({ width: 956, height: 440 });
+    await expect(page.locator('section.col h2').first()).toHaveText('Sắp làm');
+    let seen = await layout(page);
+    expect(seen.titles).toEqual(IN_A_ROW);
+    expect(new Set(seen.tops).size).toBe(1);
+
+    await page.setViewportSize({ width: 440, height: 956 });
+    await expect(page.locator('section.col h2').first()).toHaveText('Cần bạn');
+    expect((await layout(page)).titles).toEqual(ON_A_PHONE);
+
+    // The last width of a phone and the first of a wide screen: the order and the layout change together.
+    await page.setViewportSize({ width: 640, height: 800 });
+    await expect(page.locator('section.col h2').first()).toHaveText('Cần bạn');
+    seen = await layout(page);
+    expect([seen.titles, new Set(seen.lefts).size, rising(seen.tops)]).toEqual([ON_A_PHONE, 1, true]);
+    await page.setViewportSize({ width: 641, height: 800 });
+    await expect(page.locator('section.col h2').first()).toHaveText('Sắp làm');
+    seen = await layout(page);
+    expect([seen.titles, new Set(seen.tops).size, rising(seen.lefts)]).toEqual([IN_A_ROW, 1, true]);
+    expect(await page.evaluate(() => (window as unknown as { loadedOnce?: boolean }).loadedOnce)).toBe(true);
+  });
+
+  test('the board keeps its place when new data comes', async ({ page }) => {
+    const scrolled = () => page.evaluate(() => [document.getElementById('board')!.scrollLeft, Math.round(window.scrollY)]);
+
+    // Wide: scrolled sideways inside the board.
+    await page.setViewportSize({ width: 1100, height: 800 });
+    current = eightBots(true);
+    await show(page, 'bot');
+    await page.evaluate(() => { document.getElementById('board')!.scrollLeft = 400; });
+    expect(await scrolled()).toEqual([400, 0]);
+    current = snapshotOf([...eightBots(true).bots, bot('Mận', [item('planned', 'Việc vừa thêm')])]);
+    await readNow(page);
+    await expect(page.locator('.card h3', { hasText: 'Việc vừa thêm' })).toHaveCount(1); // drawn again
+    expect(await scrolled()).toEqual([400, 0]);
+
+    // The other view has other columns: it starts at the first one.
+    await page.getByRole('button', { name: 'Theo trạng thái' }).click();
+    await expect(page.locator('section.col')).toHaveCount(5);
+    expect(await scrolled()).toEqual([0, 0]);
+
+    // Phone: scrolled down the page.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator('section.col h2').first()).toHaveText('Cần bạn');
+    await page.evaluate(() => window.scrollTo(0, 700));
+    expect(await scrolled()).toEqual([0, 700]);
+    current = snapshotOf([...eightBots(true).bots, bot('Mận', [item('done', 'Việc vừa xong')])]);
+    await readNow(page);
+    await expect(page.locator('.card h3', { hasText: 'Việc vừa xong' })).toHaveCount(1);
+    expect(await scrolled()).toEqual([0, 700]);
+  });
+
+  test('the keyboard reaches the board and scrolls it sideways', async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    current = eightBots(true);
+    await show(page, 'bot');
+    const board = page.locator('#board');
+
+    // After the view switch, the next stop of the Tab key is the board itself.
+    await page.getByRole('button', { name: 'Theo bot' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(board).toBeFocused();
+    await expect(board).toHaveAccessibleName('Bảng giao ban');
+    // The focus is shown.
+    expect(await board.evaluate((node) => getComputedStyle(node).outlineStyle)).toBe('solid');
+
+    await page.keyboard.down('ArrowRight');
+    await expect.poll(() => board.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
+    await page.keyboard.up('ArrowRight');
+    expect(await page.evaluate(() => window.scrollX)).toBe(0); // the board moved, not the page
   });
 });
