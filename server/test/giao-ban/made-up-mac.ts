@@ -43,7 +43,7 @@ export const FULL = 'may-ban.example.ts.net'
 export const NAMES = `${SHORT},${FULL}`
 
 /** The plain tools the script uses; they are linked into the made-up PATH, which holds nothing else that is real. */
-const TOOLS = ['awk', 'cat', 'curl', 'dirname', 'grep', 'id', 'mkdir', 'mktemp', 'pkill', 'rm', 'sed', 'seq', 'sleep']
+const TOOLS = ['awk', 'cat', 'curl', 'dirname', 'grep', 'id', 'mkdir', 'mktemp', 'pgrep', 'rm', 'sed', 'seq', 'sleep']
 
 /**
  * The made-up commands, written once and linked into the PATH of every Mac:

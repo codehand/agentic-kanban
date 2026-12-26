@@ -129,8 +129,14 @@ ts() {
   local pid=$! start=$SECONDS
   while kill -0 "$pid" 2>/dev/null; do
     if [ $((SECONDS - start)) -gt "$TAILSCALE_WAIT" ]; then
-      pkill -P "$pid" 2>/dev/null || true # `tailscale` can be a small script around the real program
+      # `tailscale` can be a small script around the real program. The script goes
+      # first: one that outlives its program reports the end of it ("Terminated")
+      # into what the caller shows as Tailscale's words.
+      local program
+      program="$(pgrep -P "$pid" 2>/dev/null || true)"
       kill "$pid" 2>/dev/null || true
+      # shellcheck disable=SC2086 # one pid a word
+      [ -z "$program" ] || kill $program 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
       return 124
     fi
