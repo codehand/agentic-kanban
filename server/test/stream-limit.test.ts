@@ -69,6 +69,23 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/**
+ * Take the heartbeat off the clock for one test. The functions the server
+ * gives to setInterval as heartbeats are returned, for the test to call; the
+ * timer itself keeps its real period, which no test reaches. For a test in
+ * which a heartbeat at the wrong moment changes the result: the limit is
+ * checked before every frame, a heartbeat too, so one that comes while a
+ * large event is still unsent disconnects the client.
+ */
+function heartbeatsByHand(): (() => void)[] {
+  const heartbeats: (() => void)[] = []
+  vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void, ms?: number) => {
+    if (ms === HEARTBEAT_MS) heartbeats.push(fn)
+    return realSetInterval(fn, ms)
+  }) as unknown as typeof setInterval)
+  return heartbeats
+}
+
 interface StreamClient {
   socket: Socket
   /** The server's end of this client's connection. */
@@ -143,8 +160,12 @@ describe('a client that never reads', () => {
   })
 
   it('is disconnected at the next heartbeat when it is past the limit and no further event comes', async () => {
+    // On a clock, a heartbeat could come between the oversized event and the
+    // check that the client is still connected after it.
+    const heartbeats = heartbeatsByHand()
     const client = await openStream(false)
     try {
+      expect(heartbeats).toHaveLength(1)
       // Fill the connection's own buffers until data starts to wait on the server…
       for (let i = 0; i < 8000 && client.serverSide.writableLength === 0; i++) {
         emit(16 * KB)
@@ -159,7 +180,8 @@ describe('a client that never reads', () => {
       expect(client.serverSide.writableLength).toBeGreaterThan(MAX_UNSENT_BYTES)
       expect(getClientCount()).toBe(1)
 
-      await waitFor(() => getClientCount() === 0, SHORT_HEARTBEAT_MS * 25)
+      heartbeats[0]()
+      expect(getClientCount()).toBe(0)
       await waitFor(() => client.serverSide.destroyed)
     } finally {
       client.socket.destroy()
@@ -169,16 +191,24 @@ describe('a client that never reads', () => {
 
 describe('clients that keep up stay connected', () => {
   it('a normal client receives far more than the limit, including one event larger than the limit', async () => {
+    // On a clock, a heartbeat could come while the large event is still unsent.
+    const heartbeats = heartbeatsByHand()
     const client = await openStream(true)
     try {
-      // 4 MB in 32 KB events, a few per loop turn.
+      expect(heartbeats).toHaveLength(1)
+      // 4 MB in 32 KB events, a few per loop turn, and a heartbeat among them.
       for (let i = 0; i < 128; i++) {
         emit(32 * KB)
         if (i % 4 === 3) await sleep(2)
+        if (i === 63) heartbeats[0]()
       }
-      // One single event of 1.5 x the limit, then normal traffic again.
+      // One single event of 1.5 x the limit. The client takes it; then
+      // heartbeats, and normal traffic again.
       emit(MAX_UNSENT_BYTES + MAX_UNSENT_BYTES / 2, 'BIG-ONE')
-      await sleep(SHORT_HEARTBEAT_MS * 3)
+      expect(getClientCount()).toBe(1)
+      await waitFor(() => client.serverSide.writableLength === 0)
+      heartbeats[0]()
+      heartbeats[0]()
       for (let i = 0; i < 20; i++) {
         emit(200)
         await turn()
@@ -187,6 +217,7 @@ describe('clients that keep up stay connected', () => {
 
       await waitFor(() => client.received().includes('"key":"LAST-NORMAL"'))
       expect(client.received()).toContain('"key":"BIG-ONE"')
+      expect(client.received().split(':heartbeat').length - 1).toBe(3)
       expect(getClientCount()).toBe(1)
       expect(client.serverSide.destroyed).toBe(false)
     } finally {
