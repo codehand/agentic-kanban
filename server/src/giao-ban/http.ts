@@ -15,6 +15,12 @@
  *     own name as Host and gets nothing;
  *   - no Access-Control-Allow-Origin header is ever sent, and the answers may
  *     not be embedded by another site.
+ *
+ * The owner may open it to the machines of their own tailnet: `tailscale
+ * serve` hands such a request to 127.0.0.1 and keeps its Host header, so the
+ * names of this Mac in the tailnet are then accepted as Host too
+ * (`extraHosts`). A request that came in from the internet through Tailscale
+ * Funnel is refused whatever its Host is.
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -53,18 +59,56 @@ function sendJson(res: ServerResponse, status: number, body: unknown, extra = {}
   send(res, status, 'application/json; charset=utf-8', JSON.stringify(body), extra)
 }
 
+/** A host name: labels of letters, digits and '-', joined by dots; 253 characters at most. */
+const LABEL = '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+const HOST_NAME = new RegExp(`^(?=.{1,253}$)${LABEL}(\\.${LABEL})*$`)
+
+/**
+ * A name whose last label is a number is an IP address to a browser:
+ * '10.0.0.7', '127.1', '0x7f000001'.
+ */
+const NUMBER = /^(\d+|0x[0-9a-f]*)$/
+
+/**
+ * The extra host names of GIAO_BAN_EXTRA_HOSTS: a list with commas, empty by
+ * default. Every entry must be a plain host name. A port, a '*', an IP
+ * address or anything else is an error, not an entry that is left out: the
+ * list decides who gets the board's data.
+ */
+export function parseExtraHosts(value: string | undefined): string[] {
+  if (value === undefined || value.trim() === '') return []
+  return value.split(',').map((entry) => {
+    const name = entry.trim().toLowerCase()
+    if (!HOST_NAME.test(name) || NUMBER.test(name.slice(name.lastIndexOf('.') + 1))) {
+      const shown = entry.trim()
+      throw new Error(
+        `GIAO_BAN_EXTRA_HOSTS: "${shown}" is not a plain host name (no port, no "*", no IP address)`
+      )
+    }
+    return name
+  })
+}
+
 export interface BoardServerOptions {
   /** Port on 127.0.0.1; the Host header of a request must name it. */
   port: number
+  /** Host names that are accepted as well, exactly and without a port (from parseExtraHosts). */
+  extraHosts?: string[]
   /** Directory of the page (giao-ban/). */
   webDir: string
   snapshot: () => BoardSnapshot
 }
 
 export function createBoardHandler(opts: BoardServerOptions): RequestHandler {
-  const hosts = new Set([`127.0.0.1:${opts.port}`, `localhost:${opts.port}`])
+  const own = [`127.0.0.1:${opts.port}`, `localhost:${opts.port}`]
+  const hosts = new Set([...own, ...(opts.extraHosts ?? [])])
 
   return (req: IncomingMessage, res: ServerResponse) => {
+    // `tailscale serve` sets this header on a request that came through Funnel,
+    // and takes it out of what a client sent: with it, the request is from the internet.
+    if (req.headers['tailscale-funnel-request'] !== undefined) {
+      return sendJson(res, 403, { error: 'Forbidden: from the internet' })
+    }
     if (!hosts.has((req.headers.host ?? '').toLowerCase())) {
       return sendJson(res, 403, { error: 'Forbidden host' })
     }
