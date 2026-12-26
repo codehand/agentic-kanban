@@ -159,9 +159,67 @@ and the end-to-end proof (`scripts/e2e-thin-client.sh`) are documented in
 
 ---
 
+## Giao ban board (macOS)
+
+"Giao ban" (the daily stand-up) is a read-only page that shows the work items
+of every Orca bot of one Mac, in Vietnamese: five columns by status (`Sắp làm`,
+`Đang làm`, `Đang đợi`, `Cần bạn`, `Xong 24 giờ`) or one column per bot.
+
+It is a small server of its own (`server/src/giao-ban/`, page in `giao-ban/`),
+apart from the Task Hub above: no database, no token, and none of the hub's
+routes. It never loads `better-sqlite3`, so it also runs on a Node that cannot
+build that module.
+
+- **Read only.** It runs two Orca commands, `orca bot list` and
+  `orca bot item list`, every 30 seconds, and nothing else. It creates,
+  changes, answers and closes nothing.
+- **This Mac only.** It listens on `127.0.0.1` and has no login. A request
+  whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>` is
+  refused, and the page loads nothing from another host.
+- **Honest about its age.** The time of the last good read is always on the
+  page. A bot that could not be read keeps its last items, marked as old, and
+  is named; when nothing can be read (Orca not running yet, for one) the page
+  says so and tries again by itself.
+- **Bots of a paired Orca machine** are read apart from this Mac's bots, so a
+  machine that sleeps only makes its own bots old. Such bots stay on the board
+  as old while their machine is away; a machine that was unpaired for good is
+  forgotten when the board restarts.
+
+Pictures of the page, with made-up data: [`docs/ui/giao-ban/`](docs/ui/giao-ban/).
+
+### Run it
+```bash
+pnpm install        # with a Node that cannot build better-sqlite3: add --ignore-scripts
+pnpm build
+node dist/giao-ban/main.js          # -> http://127.0.0.1:4780
+```
+
+### Keep it running (LaunchAgent)
+```bash
+scripts/giao-ban/launchagent.sh install   # start now, and again at every login
+scripts/giao-ban/launchagent.sh off       # switch it off; it stays off after a restart
+scripts/giao-ban/launchagent.sh remove    # remove it: LaunchAgent and log deleted
+```
+`install` writes `~/Library/LaunchAgents/<label>.plist`, which runs the board
+from this checkout and starts it again when it stops; the log is
+`~/Library/Logs/<label>.log`. Run `install` again to switch the board back on
+after `off`, or after `pnpm build` of a new version. Nothing outside your own
+`~/Library` is touched and no `sudo` is needed. Keep the checkout out of
+`Documents`, `Desktop` and `Downloads`, or macOS asks for access to that folder.
+
+| Var | Default | Purpose |
+|-----|---------|---------|
+| `GIAO_BAN_PORT` | `4780` | Port on `127.0.0.1`. |
+| `GIAO_BAN_ORCA_BIN` | the `orca` inside `/Applications/Orca.app` | The Orca command to read with. |
+| `GIAO_BAN_LABEL` | `com.agentic-kanban.giao-ban` | Label of the LaunchAgent (script only). |
+| `NODE` | first `node` on `PATH` | The Node the LaunchAgent runs (script only). |
+
+---
+
 ## Project layout
-- `server/src/` — TypeScript source (`index.ts` entry, `http/`, `mcp/`, `api/`, `db/`, `auth/`, `domain/`).
+- `server/src/` — TypeScript source (`index.ts` entry, `http/`, `mcp/`, `api/`, `db/`, `auth/`, `domain/`; `giao-ban/` is the Giao ban board).
 - `design-system/` — static web UI assets served by the server.
+- `giao-ban/` — the Giao ban board's page, served by its own server only.
 - `scripts/` — `backup-db.sh`, `e2e-thin-client.sh`, dev/test helpers.
 - `docs/` — `DEPLOY.md`, `CONNECT_MCP.md`, design + phase docs.
 - `.ai/` — the agent workflow engine.

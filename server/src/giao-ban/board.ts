@@ -1,0 +1,307 @@
+/**
+ * board.ts — keeps the Giao ban board's data fresh, and says how old it is.
+ *
+ * Reading is split so that one slow or absent machine cannot hold back another:
+ *
+ *   - one loop reads the list of bots;
+ *   - one loop per machine reads the items of that machine's bots, one bot
+ *     after the other.
+ *
+ * A loop starts its next round only after the previous one has ended, so
+ * reads never overlap within a loop. A read that fails changes nothing: the
+ * bot keeps the items of its last good read and is marked as not read.
+ *
+ * Bots of another machine that disappear from the list while that machine
+ * lists no bot at all are kept (the machine is taken to be away). They are
+ * only dropped when the machine is listed without them, or when the board
+ * restarts.
+ */
+import { SourceError, type BoardSource, type SourceBot, type SourceFailure, type SourceItem } from './source.js'
+
+/** Time between two rounds of a loop. With the page's own poll the board is at most ~45 s behind Orca. */
+export const POLL_MS = 30_000
+
+/** Closed items stay on the board this long. */
+export const DONE_WINDOW_MS = 24 * 60 * 60 * 1000
+
+export const STATUSES = ['planned', 'in_progress', 'waiting', 'needs_you', 'done'] as const
+export type Status = (typeof STATUSES)[number]
+
+export interface BoardItem {
+  id: string
+  title: string
+  status: Status
+  line: string | null
+  project: string | null
+  /** When it was closed (done) or last changed (open), ms since the epoch. */
+  at: number
+}
+
+export interface BoardBot {
+  /** Identity: machine + bot id. */
+  key: string
+  name: string
+  /** Name of the other machine the bot lives on; null for this Mac. */
+  machine: string | null
+  /** Last good read of this bot's items; null when it was never read. */
+  readAt: number | null
+  /** True when `items` is not what the source holds now: the last read failed, or is too long ago. */
+  stale: boolean
+  /** Why the last read failed; null when it did not. */
+  error: SourceFailure | null
+  items: BoardItem[]
+}
+
+export interface BoardSnapshot {
+  /** Clock of the board when this was made; every other time is on the same clock. */
+  now: number
+  pollMs: number
+  /**
+   * never   — the bots have not been read yet (the source may not be running);
+   * ok      — everything was read;
+   * partial — something was not read (those bots are stale, or the bot list is);
+   * old     — nothing could be read: all of it is old.
+   */
+  state: 'never' | 'ok' | 'partial' | 'old'
+  /** Newest good read of any bot's items (of the bot list while there are no bots). */
+  lastGoodAt: number | null
+  /** The bot list: last good read, and why the newest read failed (null when it did not). */
+  roster: { readAt: number | null; error: SourceFailure | null }
+  /** Machines the source says it cannot reach. */
+  away: string[]
+  /** Items left out because their status is not one the board knows (cancelled ones are not counted). */
+  unknownStatus: number
+  bots: BoardBot[]
+}
+
+interface BotState {
+  bot: SourceBot
+  items: SourceItem[]
+  readAt: number | null
+  error: SourceFailure | null
+}
+
+interface Loop {
+  /** Start a round now, or right after the one that is running. */
+  wake(): void
+  stop(): void
+}
+
+export interface Board {
+  start(): void
+  stop(): void
+  snapshot(): BoardSnapshot
+}
+
+function reasonOf(err: unknown): SourceFailure {
+  return err instanceof SourceError ? err.reason : 'failed'
+}
+
+/** '' for this Mac, else how the source addresses the machine. */
+function machineOf(bot: SourceBot): string {
+  return bot.machine?.on ?? ''
+}
+
+function keyOf(bot: SourceBot): string {
+  return JSON.stringify([machineOf(bot), bot.id])
+}
+
+export function createBoard(opts: {
+  source: BoardSource
+  pollMs?: number
+  /**
+   * A bot whose last good read is older than this is shown as old even
+   * without a failed read (the Mac slept, or a read is taking far too long).
+   * Default: three rounds.
+   */
+  staleAfterMs?: number
+  now?: () => number
+  /** Called when a read starts or stops failing (not on every failed round). */
+  onChange?: (what: string, error: unknown) => void
+}): Board {
+  const { source } = opts
+  const pollMs = opts.pollMs ?? POLL_MS
+  const now = opts.now ?? Date.now
+  const staleAfterMs = opts.staleAfterMs ?? 3 * pollMs
+
+  const bots = new Map<string, BotState>() // in the order the source lists them
+  const loops = new Map<string, Loop>() // machine → the loop that reads its bots
+  let rosterLoop: Loop | null = null
+  let rosterReadAt: number | null = null
+  let rosterError: SourceFailure | null = null
+  let away: string[] = []
+  let stopped = true
+
+  /** Run `round` now and then again `pollMs` after each end. `round` must not reject. */
+  function startLoop(round: () => Promise<void>): Loop {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let running = false
+    let again = false
+    let ended = false
+    const run = async () => {
+      running = true
+      do {
+        again = false
+        await round()
+      } while (again && !ended)
+      running = false
+      if (!ended) timer = setTimeout(run, pollMs)
+    }
+    void run()
+    return {
+      wake() {
+        if (running) again = true
+        else if (!ended) {
+          clearTimeout(timer)
+          void run()
+        }
+      },
+      stop() {
+        ended = true
+        clearTimeout(timer)
+      },
+    }
+  }
+
+  function report(what: string, before: SourceFailure | null, err: unknown): void {
+    const after = err === null ? null : reasonOf(err)
+    if (after !== before) opts.onChange?.(what, err)
+  }
+
+  async function readMachine(machine: string): Promise<void> {
+    for (const state of [...bots.values()].filter((s) => machineOf(s.bot) === machine)) {
+      if (stopped) return
+      try {
+        const items = await source.listItems(state.bot, now() - DONE_WINDOW_MS)
+        report(`items of ${state.bot.name}`, state.error, null)
+        state.items = items
+        state.readAt = now()
+        state.error = null
+      } catch (err) {
+        if (stopped) return // the read was cut off by the shutdown, not by a failure
+        report(`items of ${state.bot.name}`, state.error, err)
+        state.error = reasonOf(err)
+      }
+    }
+  }
+
+  async function readRoster(): Promise<void> {
+    let roster
+    try {
+      roster = await source.listBots()
+    } catch (err) {
+      if (stopped) return
+      report('bot list', rosterError, err)
+      rosterError = reasonOf(err)
+      return
+    }
+    if (stopped) return
+    report('bot list', rosterError, null)
+    rosterReadAt = now()
+    rosterError = null
+    away = roster.away
+
+    const listed = new Set<string>()
+    const listedMachines = new Set<string>()
+    const machinesWithNewBots = new Set<string>()
+    for (const bot of roster.bots) {
+      const key = keyOf(bot)
+      listed.add(key)
+      listedMachines.add(machineOf(bot))
+      const state = bots.get(key)
+      if (state) state.bot = bot
+      else {
+        bots.set(key, { bot, items: [], readAt: null, error: null })
+        machinesWithNewBots.add(machineOf(bot))
+      }
+    }
+    for (const [key, state] of bots) {
+      if (listed.has(key)) continue
+      // Gone from this Mac's list: removed. Gone from another machine's list:
+      // removed only if that machine is listed at all, else the machine is away.
+      if (!state.bot.machine || listedMachines.has(machineOf(state.bot))) bots.delete(key)
+    }
+
+    const machines = new Set([...bots.values()].map((state) => machineOf(state.bot)))
+    for (const machine of machines) {
+      const loop = loops.get(machine)
+      if (!loop) loops.set(machine, startLoop(() => readMachine(machine)))
+      else if (machinesWithNewBots.has(machine)) loop.wake() // do not let a new bot wait a whole round
+    }
+    for (const [machine, loop] of loops) {
+      if (machines.has(machine)) continue
+      loop.stop()
+      loops.delete(machine)
+    }
+  }
+
+  function snapshot(): BoardSnapshot {
+    const at = now()
+    let unknownStatus = 0
+    const out = [...bots.entries()].map(([key, state]): BoardBot => {
+      const { bot } = state
+      const items: BoardItem[] = []
+      for (const item of state.items) {
+        const status = STATUSES.find((s) => s === item.status)
+        if (!status) {
+          if (item.status !== 'canceled') unknownStatus++
+          continue
+        }
+        if (status === 'done' && (item.closedAt === null || item.closedAt <= at - DONE_WINDOW_MS)) continue
+        items.push({
+          id: item.id,
+          title: item.title,
+          status,
+          line: item.line,
+          project: item.project,
+          at: status === 'done' ? item.closedAt! : item.updatedAt,
+        })
+      }
+      items.sort((a, b) => b.at - a.at)
+      return {
+        key,
+        name: bot.name,
+        machine: bot.machine?.name ?? null,
+        readAt: state.readAt,
+        stale: state.error !== null || (state.readAt !== null && state.readAt < at - staleAfterMs),
+        error: state.error,
+        items,
+      }
+    })
+
+    const notRead = out.filter((bot) => bot.stale).length
+    const reads = out.flatMap((bot) => (bot.readAt === null ? [] : [bot.readAt]))
+    return {
+      now: at,
+      pollMs,
+      state:
+        rosterReadAt === null
+          ? 'never'
+          : (out.length > 0 ? notRead === out.length : rosterError !== null)
+            ? 'old'
+            : notRead > 0 || rosterError !== null
+              ? 'partial'
+              : 'ok',
+      lastGoodAt: reads.length > 0 ? Math.max(...reads) : rosterReadAt,
+      roster: { readAt: rosterReadAt, error: rosterError },
+      away,
+      unknownStatus,
+      bots: out,
+    }
+  }
+
+  return {
+    start() {
+      if (!stopped) return
+      stopped = false
+      rosterLoop = startLoop(readRoster)
+    },
+    stop() {
+      stopped = true
+      rosterLoop?.stop()
+      for (const loop of loops.values()) loop.stop()
+      loops.clear()
+    },
+    snapshot,
+  }
+}
