@@ -19,6 +19,13 @@
  * is refused with exit code 2, and stays in the list of calls for the test to
  * find.
  *
+ * As the real command (ipn/serve.go and cmd/tailscale/cli/serve_v2.go of
+ * 1.106.6), it writes and takes away under the name the machine has now, and
+ * leaves an entry under another name where it is: a test renames the machine
+ * by giving `self` another value, and the serve config stays as it was. With
+ * the last handler of the present name the port goes too (its TCP entry),
+ * whatever other names still have on it.
+ *
  * tailscale.json:
  *   {
  *     "mode": "ok"         Tailscale runs and is connected
@@ -103,9 +110,9 @@ if (!on && !off && command !== 'status --json' && command !== 'serve status --js
     delete web.Handlers['/']
     if (Object.keys(web.Handlers).length === 0) {
       delete state.serve.Web[`${fqdn}:${port}`]
-      delete state.serve.TCP[port]
+      delete state.serve.TCP?.[port]
       if (Object.keys(state.serve.Web).length === 0) delete state.serve.Web
-      if (Object.keys(state.serve.TCP).length === 0) delete state.serve.TCP
+      if (Object.keys(state.serve.TCP ?? {}).length === 0) delete state.serve.TCP
     }
     writeFileSync(file, JSON.stringify(state))
     say('')
