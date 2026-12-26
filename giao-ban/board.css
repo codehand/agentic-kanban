@@ -316,6 +316,34 @@ body.with-detail { padding-right: var(--detail); }
 .worker-head { margin: 12px 0 2px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .detail .note { margin: 10px 0 0; }
 
+/* ---- the runs of a tool on another machine: one piece of work after the
+ * other, each run with its state, what was asked, its numbers, its steps
+ * while it is at work, and its log ---- */
+.job { padding: 16px 0 18px; border-bottom: 1px solid var(--border); }
+.job:last-child { border-bottom: 0; padding-bottom: 0; }
+.run + .run { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--border); }
+.run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.run-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.run-head .st { white-space: normal; } /* with the reason it ended for, it may need a second line */
+.goal { margin-top: 2px; color: var(--muted); }
+[data-run='queued'], [data-run='cancelled'] { --hue: var(--st_todo); }
+[data-run='running'] { --hue: var(--st_prog); }
+[data-run='waiting'] { --hue: var(--st_human); }
+[data-run='done'] { --hue: var(--st_done); }
+[data-run='failed'] { --hue: var(--st_reject); }
+.nums { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 10px 0 0; }
+.nums div { display: flex; gap: 6px; align-items: baseline; }
+.nums dt { order: 2; color: var(--muted); } /* the number first, then what it counts */
+.nums dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.steps { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px 4px; margin: 14px 0 0; padding: 0; list-style: none; }
+.steps li { padding-top: 6px; border-top: 4px solid var(--border); color: var(--muted); font-size: 13px; line-height: 1.35; }
+.steps .done { border-top-color: var(--st_prog); }
+.steps .now { border-top: 4px dashed var(--st_prog); color: var(--text); font-weight: 600; }
+.runlog { margin-top: 10px; }
+.log.runlog li { padding: 7px 0; border-bottom: 0; }
+.log.runlog li > div { display: block; } /* one sentence: who did it and what, on one line */
+.run > .sub { margin-top: 10px; }
+
 /* ---- phone: the columns below each other; board.js puts them in the page
  * with what needs the owner first ---- */
 @media (max-width: 640px) {
@@ -329,6 +357,7 @@ body.with-detail { padding-right: var(--detail); }
   .detail { left: 0; width: auto; padding: 16px 12px 24px; border-left: 0; }
   .facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .facts dd { margin-bottom: 10px; }
+  .steps { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 /* Buttons high enough for a finger: on a phone, also when it is turned on its side. */
 @media (max-width: 640px), (pointer: coarse) {

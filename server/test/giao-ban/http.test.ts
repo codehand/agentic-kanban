@@ -453,19 +453,23 @@ describe('the page', () => {
       '<button type="button" id="view-status" aria-pressed="true">Theo trạng thái',
       '<button type="button" id="view-bot" aria-pressed="false">Theo bot',
       '<button type="button" id="detail-close" class="close">Đóng ',
+      '<button type="button" role="tab" id="tab-runs" aria-controls="panel-runs" aria-selected="false" tabindex="-1" hidden>',
       '<button type="button" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="true">Lịch sử',
       '<button type="button" role="tab" id="tab-tools" aria-controls="panel-tools" aria-selected="false" tabindex="-1">Công cụ',
     ])
     // The buttons the script adds: a card's title opens it, a long column or text opens and
-    // closes, and a worker's earlier steps are shown.
+    // closes, a worker's earlier steps are shown, and the earlier rounds of a run open and close.
     expect(js.match(/el\('button'[^)]*\)/g)).toEqual([
       "el('button', 'open', item.title)",
       "el('button', 'more')",
       "el('button', 'fold')",
       "el('button', 'earlier', 'Xem các bước trước')",
+      "el('button', 'fold')",
     ])
     // A question to the owner is only shown; it is answered in Orca.
     expect(html + js).not.toMatch(/Giao việc|Làm đi|Để sau|Đã bật|Gửi trả lời|Chọn câu này/)
+    // A run of a tool on another machine is only shown too: nothing approves, rejects, runs or stops one.
+    expect(html + js).not.toMatch(/Duyệt lượt|Trả lại lượt|Chạy lại|Dừng lượt|Huỷ lượt/)
   })
 
   it('makes a link in one place only: for an http or https address, and one that tells the other site nothing', () => {

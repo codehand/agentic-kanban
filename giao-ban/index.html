@@ -40,9 +40,15 @@
   <h2 id="detail-title"></h2>
   <p id="detail-problem" class="detail-problem" role="status"></p>
   <dl id="detail-facts" class="facts"></dl>
+  <!-- The first tab is there only for a card that has runs of a tool on another machine; board.js gives it that tool's name. -->
   <div class="tabs" role="tablist" aria-label="Phần chi tiết">
+    <button type="button" role="tab" id="tab-runs" aria-controls="panel-runs" aria-selected="false" tabindex="-1" hidden></button>
     <button type="button" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="true">Lịch sử</button>
     <button type="button" role="tab" id="tab-tools" aria-controls="panel-tools" aria-selected="false" tabindex="-1">Công cụ</button>
+  </div>
+  <div id="panel-runs" role="tabpanel" aria-labelledby="tab-runs" hidden>
+    <div id="runs-note"></div>
+    <div id="runs-jobs"></div>
   </div>
   <div id="panel-history" role="tabpanel" aria-labelledby="tab-history"></div>
   <div id="panel-tools" role="tabpanel" aria-labelledby="tab-tools" hidden></div>

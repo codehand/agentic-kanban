@@ -4,12 +4,15 @@
 #   scripts/giao-ban/launchagent.sh install     start the board now and at every login
 #   scripts/giao-ban/launchagent.sh phone-on    show it to the machines of your own tailnet too (Tailscale)
 #   scripts/giao-ban/launchagent.sh phone-off   show it to this Mac only again
+#   scripts/giao-ban/launchagent.sh runs-on <address>
+#                                               show the runs of a tool on another machine, read at that address
+#   scripts/giao-ban/launchagent.sh runs-off    stop reading them, and forget the last ones
 #   scripts/giao-ban/launchagent.sh off         stop it, and keep it off after a restart
 #   scripts/giao-ban/launchagent.sh remove      stop it, delete the LaunchAgent and its log
 #
 # `install` also switches a board that is `off` on again, and picks up a new
-# build or a new port. A phone that was switched on stays on. It needs the
-# built board: run `pnpm build` first.
+# build or a new port. A phone that was switched on stays on, and so does the
+# address of `runs-on`. It needs the built board: run `pnpm build` first.
 #
 # The LaunchAgent runs `node dist/giao-ban/main.js` from this checkout, starts
 # it again when it stops, and writes its log to ~/Library/Logs/<label>.log.
@@ -37,6 +40,14 @@
 # Tailscale closes the port. The old entry stays in Tailscale's config, not in
 # use, and the script says so.
 #
+# The runs of a tool on another machine. `runs-on <address>` writes the
+# address into the LaunchAgent as GIAO_BAN_RUNS_URL: the board then asks that
+# address every 30 seconds (one GET, nothing else) and shows the runs on the
+# cards that link to them. The address stands in the LaunchAgent only. The
+# board keeps the last numbers it read in
+#     ~/Library/Application Support/giao-ban/runs-<port>.json
+# for the user alone; `runs-off` and `remove` delete that file.
+#
 # Env (optional):
 #   GIAO_BAN_PORT      port on 127.0.0.1 (default 4780)
 #   GIAO_BAN_LABEL     label of the LaunchAgent (default com.agentic-kanban.giao-ban)
@@ -52,6 +63,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/$LABEL.log"
 DOMAIN="gui/$(id -u)"
+RUNS_KEPT="$HOME/Library/Application Support/giao-ban" # where a board keeps the last numbers of runs (runs.ts)
 NODE_BIN="${NODE:-$(command -v node || true)}"
 
 [ "$(uname)" = "Darwin" ] || { echo "This script is for macOS (launchd)." >&2; exit 1; }
@@ -68,15 +80,64 @@ plist_value() {
   sed -n "s|.*<key>$1</key><string>\(.*\)</string>.*|\1|p" "$PLIST"
 }
 
-# Put the names $1 into the plist as GIAO_BAN_EXTRA_HOSTS; with no names, take them out.
-set_hosts() {
-  grep -v '<key>GIAO_BAN_EXTRA_HOSTS</key>' "$PLIST" > "$TMP/plist"
-  if [ -n "$1" ]; then
-    awk -v line="    <key>GIAO_BAN_EXTRA_HOSTS</key><string>$1</string>" \
-      '{ print } /<key>GIAO_BAN_PORT<\/key>/ { print line }' "$TMP/plist" > "$PLIST"
-  else
-    cat "$TMP/plist" > "$PLIST"
+# Put the file $1 in the place of the plist: whole, or not at all. It is copied to a file
+# beside the plist (on the same disk, and with the mode of the plist when there is one) and
+# moved over it only when it is all there. Whatever goes wrong before that, a full disk too,
+# leaves the old plist as it is; then this says so and fails.
+replace_plist() {
+  local new="$PLIST.new"
+  if { [ ! -f "$PLIST" ] || cp -p "$PLIST" "$new"; } 2>/dev/null &&
+    cat "$1" 2>/dev/null > "$new" &&
+    grep -q '^</plist>$' "$new" 2>/dev/null &&
+    mv "$new" "$PLIST" 2>/dev/null; then
+    return 0
   fi
+  rm -f "$new" 2>/dev/null || true
+  if [ -f "$PLIST" ]; then
+    echo "The LaunchAgent could not be written. It is as it was: $PLIST" >&2
+  else
+    echo "The LaunchAgent could not be written: $PLIST" >&2
+  fi
+  return 1
+}
+
+# Put the value $2 into the plist as the variable $1; with no value, take the variable out.
+# The new plist is made in a file of its own first: the plist is not touched before it is whole.
+set_value() {
+  local made=""
+  if [ -n "$2" ]; then
+    grep -v "<key>$1</key>" "$PLIST" 2>/dev/null |
+      awk -v line="    <key>$1</key><string>$2</string>" \
+        '{ print } /<key>GIAO_BAN_PORT<\/key>/ { print line }' > "$TMP/plist" 2>/dev/null && made=1
+  else
+    grep -v "<key>$1</key>" "$PLIST" > "$TMP/plist" 2>/dev/null && made=1
+  fi
+  if [ -z "$made" ]; then
+    echo "The LaunchAgent could not be written. It is as it was: $PLIST" >&2
+    exit 1
+  fi
+  replace_plist "$TMP/plist" || exit 1
+}
+
+# Put the names $1 into the plist as GIAO_BAN_EXTRA_HOSTS; with no names, take them out.
+set_hosts() { set_value GIAO_BAN_EXTRA_HOSTS "$1"; }
+
+# The address $1 as the board takes it for GIAO_BAN_RUNS_URL (runs-source.ts):
+# a plain http or https address. Fails for anything else. The `--` is needed: without it
+# node takes a word that starts with a dash (`--help`, `-v`) as an option of its own.
+runs_address() {
+  "$NODE_BIN" -e '
+    let url
+    try { url = new URL(process.argv[1].trim()) } catch { process.exit(1) }
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash) process.exit(1)
+    console.log(url.href)
+  ' -- "$1"
+}
+
+# Delete the last numbers of runs that the board on port $1 kept, and their folder when nothing else is in it.
+forget_runs() {
+  rm -f "$RUNS_KEPT/runs-$1.json"
+  rmdir "$RUNS_KEPT" 2>/dev/null || true
 }
 
 loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
@@ -203,7 +264,7 @@ tailscale_json() {
         : "free"
       console.log(is + " " + old.join(","))
     }
-  ' "$@"
+  ' -- "$@"
 }
 
 # NAMES: the two names of this Mac in its tailnet, and SELF, the full one. Without them, WHY says what is in the way.
@@ -340,10 +401,11 @@ install() {
   [ -f "$REPO/dist/giao-ban/main.js" ] || { echo "The board is not built yet: run \`pnpm build\` in $REPO first." >&2; exit 1; }
   [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "GIAO_BAN_PORT must be a number." >&2; exit 1; }
 
-  # The phone stays as it was: on when the plist holds the names.
-  local hosts old_port phone=""
+  # The phone stays as it was: on when the plist holds the names. So does the address of the runs.
+  local hosts old_port phone="" runs
   hosts="$(plist_value GIAO_BAN_EXTRA_HOSTS)"
   old_port="$(plist_value GIAO_BAN_PORT)"
+  runs="$(plist_value GIAO_BAN_RUNS_URL)"
   if [ -n "$hosts" ]; then
     if phone_ready "$PORT" "${old_port:-$PORT}"; then
       phone=1
@@ -362,7 +424,8 @@ install() {
     fi
   fi
 
-  stop
+  # The new plist is made whole in a file of its own and put in the place of the old one
+  # before the board is stopped: when it cannot be written, the board runs on as it was.
   mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
   {
     cat <<PLIST
@@ -381,6 +444,9 @@ install() {
   <dict>
     <key>GIAO_BAN_PORT</key><string>$PORT</string>
 PLIST
+    # As the script wrote them into the plist before: the names for the phone, the address of the runs.
+    [ -z "$hosts" ] || echo "    <key>GIAO_BAN_EXTRA_HOSTS</key><string>$hosts</string>"
+    [ -z "$runs" ] || echo "    <key>GIAO_BAN_RUNS_URL</key><string>$runs</string>"
     if [ -n "${GIAO_BAN_ORCA_BIN:-}" ]; then
       echo "    <key>GIAO_BAN_ORCA_BIN</key><string>$(xml "$GIAO_BAN_ORCA_BIN")</string>"
     fi
@@ -393,8 +459,11 @@ PLIST
 </dict>
 </plist>
 PLIST
-  } > "$PLIST"
-  set_hosts "$hosts"
+  } > "$TMP/plist"
+  replace_plist "$TMP/plist" || exit 1
+  stop
+  # A board that leaves its port leaves the numbers it kept under that port.
+  [ "${old_port:-$PORT}" = "$PORT" ] || forget_runs "$old_port"
 
   start
   echo "The Giao ban board is running: http://127.0.0.1:$PORT"
@@ -445,6 +514,51 @@ phone_off() {
   old_note
 }
 
+runs_on() {
+  [ -f "$PLIST" ] || { echo "The board is not installed yet: run \`$0 install\` first." >&2; exit 1; }
+  need_node
+  local address
+  if ! address="$(runs_address "${1:-}")"; then
+    {
+      echo "Nothing was changed: the address must be a plain http or https address,"
+      echo "without a name, a password, a \"?\" or a \"#\". For example:"
+      echo "    $0 runs-on http://machine/runs.json"
+    } >&2
+    exit 1
+  fi
+  PORT="$(plist_value GIAO_BAN_PORT)"
+  set_value GIAO_BAN_RUNS_URL "$(xml "$address")"
+  # A board that runs must take the address; one that is off takes it with the next install.
+  if loaded; then
+    stop
+    start
+  fi
+  echo "The board reads the runs at that address every 30 seconds, and shows them on the cards that link to them."
+  echo "The address stands in the LaunchAgent only. Stop reading with: $0 runs-off"
+}
+
+runs_off() {
+  local was port running=""
+  was="$(plist_value GIAO_BAN_RUNS_URL)"
+  port="$(plist_value GIAO_BAN_PORT)"
+  PORT="${port:-$PORT}"
+  if [ -n "$was" ]; then
+    set_value GIAO_BAN_RUNS_URL ""
+    # A board that runs must forget the address, and must not write its last numbers again.
+    if loaded; then
+      running=1
+      stop
+    fi
+  fi
+  forget_runs "$PORT"
+  [ -z "$running" ] || start
+  if [ -n "$was" ]; then
+    echo "The board no longer reads the runs of the other machine, and the last numbers it kept are deleted."
+  else
+    echo "The board was not reading runs of another machine."
+  fi
+}
+
 off() {
   local hosts port
   hosts="$(plist_value GIAO_BAN_EXTRA_HOSTS)"
@@ -471,6 +585,7 @@ remove() {
   stop
   enable # a label that is removed must not stay marked as switched off
   rm -f "$PLIST" "$LOG"
+  forget_runs "$PORT"
   echo "The Giao ban board is removed: no LaunchAgent, no log. The checkout itself is untouched."
   [ -z "${CLOSED:-}" ] || echo "Its address in your tailnet is closed too."
   [ -z "$left" ] || left_behind phone-off
@@ -481,7 +596,9 @@ case "${1:-}" in
   install) install ;;
   phone-on) phone_on ;;
   phone-off) phone_off ;;
+  runs-on) runs_on "${2:-}" ;;
+  runs-off) runs_off ;;
   off) off ;;
   remove) remove ;;
-  *) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

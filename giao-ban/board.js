@@ -6,7 +6,10 @@
  * worker's log is always put in the page as text, never as HTML; an http or
  * https address in it becomes a link, and nothing else does. Three marks of
  * Markdown are shown in such a text (bold, code, a link with its words), as
- * elements made here. */
+ * elements made here.
+ *
+ * A card may come with the runs of a tool on another machine. The server
+ * reads those; this page never asks that machine anything. */
 (function () {
   'use strict';
 
@@ -305,6 +308,7 @@
   };
   const PR_REVIEWS = { approved: 'đã được duyệt', changes_requested: 'bị yêu cầu sửa' };
   const READING = 'Đang đọc chi tiết…';
+  const TABS = ['runs', 'history', 'tools']; // as they stand in the page; the first only on a card that has runs
 
   let open = null;     // the card that is open: { bot, id, … } (see showDetail)
   let leaving = false; // 'Đóng' was pressed and the browser has not gone back yet
@@ -398,7 +402,18 @@
     '(?<address>' + ADDRESS + ')',
   ].join('|'), 'g');
   // A full stop after an address is not part of it, nor is the mark that closes a worker's words.
-  const AFTER_ADDRESS = /[.,;:!?)\]}”]+$/;
+  const AFTER_ADDRESS = '.,;:!?)]}”';
+
+  /**
+   * An address without such marks at its end. Walked back from the end: a
+   * long row of them with one more letter after it is then read once, not
+   * once from every mark in it.
+   */
+  function addressIn(found) {
+    let end = found.length;
+    while (end > 0 && AFTER_ADDRESS.includes(found[end - 1])) end -= 1;
+    return found.slice(0, end);
+  }
   // What may name an address inside the words of a link: 'https://…', or a run of the
   // characters of a host name with what follows it; and what such a run must begin with to
   // be one: 'example.org', '10.0.0.7', 'localhost'.
@@ -409,7 +424,7 @@
   function namesAnother(words, url) {
     const place = (u) => u.host.replace(/^www\./, '') + u.pathname.replace(/\/+$/, '') + u.search + u.hash;
     return (words.match(NAMED) || []).some((found) => {
-      const named = found.replace(AFTER_ADDRESS, '').replace(/^[.-]+/, '');
+      const named = addressIn(found).replace(/^[.-]+/, '');
       const web = /^https?:/i.test(named);
       if (!web && !HOST.test(named)) return false; // a word like any other
       const there = webUrl(web ? named : 'https://' + named);
@@ -429,7 +444,7 @@
     };
     // An address by itself: a link that shows where it goes.
     const putAddress = (address, code) => {
-      const url = address.replace(AFTER_ADDRESS, '');
+      const url = addressIn(address);
       put(url, code, !inLink && webUrl(url) && { href: url });
       put(address.slice(url.length), code);
     };
@@ -600,7 +615,7 @@
       const node = el('p');
       node.appendChild(link(url, url.replace(/^https?:\/\//, '')));
       return node;
-    })]);
+    }), ...(detail.runsNeverRead ? [el('p', 'sub', NO_RUNS_YET)] : [])]);
     return rows;
   }
 
@@ -742,9 +757,204 @@
   }
 
   function toolNodes(detail, mine) {
+    if (detail.workers.length === 0 && detail.runs) {
+      const name = detail.runs.name;
+      return [el('p', 'note', 'Việc này không có worker trong Orca. ' + name + ' làm, xem ở phần ' + name + '.')];
+    }
     if (detail.workers.length === 0) return [el('p', 'note', 'Bot tự làm việc này, không có nhật ký công cụ.')];
     const many = detail.workers.length > 1;
     return detail.workers.map((worker, index) => workerSection(worker, index + 1, many, mine)).reverse();
+  }
+
+  // ---- the runs of a tool on another machine ----
+  //
+  // The server gives them with the card: the name of the tool, the machine it
+  // runs on, when the numbers were read there, and the runs as pieces of work.
+  // Every word about the tool comes from that data. Nothing here can be
+  // pressed to approve, reject or start anything. A value the server marks as
+  // 'unknown' is shown as "không rõ".
+
+  const NOT_KNOWN = 'không rõ';
+  const NO_RUNS_YET = 'Chưa đọc được số liệu lượt chạy lần nào: liên kết tới lượt chạy vẫn hiện ở đây.';
+  const RUN_STEPS = [
+    ['plan', 'Kế hoạch'], ['code', 'Viết code'], ['build', 'Build'], ['test', 'Test'],
+    ['judge', 'Chấm'], ['review', 'Soát lỗi'], ['approval', 'Duyệt'], ['merge', 'Gộp'],
+  ];
+  const RUN_STATES = { queued: 'Xếp hàng', running: 'Đang chạy', waiting: 'Chờ duyệt', done: 'Đã xong', failed: 'Hỏng', cancelled: 'Đã huỷ' };
+  const RUN_MERGES = { merged: 'Đã gộp', pending: 'Đã xong, chờ gộp', failed: 'Đã xong, gộp không được' };
+  const RUN_REASONS = {
+    cancelled: 'bị huỷ', expired: 'hết hạn', coding_failed: 'viết code hỏng', unverified: 'có tiêu chí không kiểm được',
+    baseline_moved: 'nhánh gốc đã đổi', merge_conflict: 'xung đột khi gộp', gate_red: 'kiểm tra không đạt', error: 'lỗi',
+  };
+  const RUN_STOPS = { code: 'viết code hỏng', build: 'build hỏng', test: 'test hỏng' };
+  const RUN_NEXTS = { code: 'Tự sửa tiếp', approval: 'Chờ duyệt', end: 'Dừng' };
+
+  /** A number of the server as it is shown; 'unknown' and anything that is no number as "không rõ". */
+  const shownNumber = (value) => (typeof value === 'number' ? String(value) : NOT_KNOWN);
+  const shownCriteria = (value) => (value && typeof value === 'object' ? value.pass + '/' + value.total : NOT_KNOWN);
+
+  /** What a run is doing now: the words, and which colour goes with them. */
+  function runState(run) {
+    const done = run.state === 'done';
+    const words = done && run.merge !== null
+      ? RUN_MERGES[run.merge] || 'Đã xong, gộp: ' + NOT_KNOWN
+      : RUN_STATES[run.state] || 'Trạng thái ' + NOT_KNOWN;
+    // Why it ended as it did; "cancelled" under a cancelled run says nothing new.
+    const why = run.reason === null || (run.reason === 'cancelled' && run.state === 'cancelled')
+      ? '' : ' (' + (RUN_REASONS[run.reason] || NOT_KNOWN + ' lý do') + ')';
+    const hue = done ? (run.merge === 'failed' ? 'failed' : 'done') : RUN_STATES[run.state] ? run.state : 'queued';
+    return { words: words + why, hue };
+  }
+
+  /** One entry of a run's log as a sentence; `strong` is the part a person did. */
+  function runLogWords(entry) {
+    const by = entry.by;
+    if (entry.kind === 'started') return { text: 'Bắt đầu' };
+    if (entry.kind === 'approved') return { strong: by ? by + ' duyệt' : 'Đã duyệt' };
+    if (entry.kind === 'rejected') return { strong: by ? by + ' trả lại' : 'Bị trả lại', text: ' để sửa' };
+    if (entry.kind === 'merged') return { text: 'Đã gộp' };
+    if (entry.kind === 'merge_failed') return { text: 'Gộp không được' };
+    if (entry.kind === 'failed') return { text: 'Hỏng' };
+    if (entry.kind === 'cancelled') return { text: 'Đã huỷ' };
+    if (entry.kind !== 'round') return { text: 'Mục ' + NOT_KNOWN };
+    // A round: what stopped it, how it was judged, what a reviewer raised, and what came next.
+    const said = [];
+    if (entry.stopped !== null && RUN_STOPS[entry.stopped]) said.push(RUN_STOPS[entry.stopped]);
+    if (entry.criteria !== null) said.push('đạt ' + shownCriteria(entry.criteria) + ' tiêu chí');
+    // Nothing raised is said in words: '0 điểm' would read like a mark of zero.
+    if (entry.findings !== null) said.push(entry.findings === 0 ? 'người soát không nêu gì' : 'người soát nêu ' + shownNumber(entry.findings) + ' điểm');
+    if (said.length === 0 && entry.stopped !== null) {
+      const step = RUN_STEPS.find(([id]) => id === entry.stopped);
+      said.push('dừng ở bước ' + (step ? step[1] : NOT_KNOWN));
+    }
+    const next = entry.next === null ? '' : '. ' + (RUN_NEXTS[entry.next] || 'Tiếp theo: ' + NOT_KNOWN);
+    return { text: 'Vòng ' + shownNumber(entry.round) + (said.length > 0 ? ': ' + said.join(', ') : '') + next };
+  }
+
+  function runLogList(entries) {
+    const list = el('ol', 'log runlog');
+    entries.forEach((entry) => {
+      const row = el('li');
+      row.appendChild(typeof entry.at === 'number' ? timeNode(entry.at) : el('span', 'sub', NOT_KNOWN));
+      const words = runLogWords(entry);
+      const line = el('div');
+      if (words.strong) line.appendChild(el('b', '', words.strong));
+      if (words.text) line.appendChild(document.createTextNode(words.text));
+      row.appendChild(line);
+      list.appendChild(row);
+    });
+    return list;
+  }
+
+  /** One run: what it is doing, what was asked, its numbers, its steps while it is at work, and its log. */
+  function runBlock(run, heading, runs) {
+    const box = el('div', 'run');
+    box.dataset.key = 'run:' + run.key;
+    const head = el('div', 'run-head');
+    head.appendChild(el('h3', '', heading));
+    const state = runState(run);
+    const now = el('span', 'st');
+    const dot = el('span', 'dot');
+    dot.dataset.run = state.hue;
+    now.appendChild(dot);
+    now.appendChild(document.createTextNode(state.words));
+    head.appendChild(now);
+    box.appendChild(head);
+    // What was asked, as plain text: no link and no mark is made of it.
+    if (run.title) box.appendChild(el('p', 'goal', run.title));
+
+    const nums = el('dl', 'nums');
+    const num = (label, value) => {
+      const pair = el('div');
+      pair.appendChild(el('dt', '', label));
+      pair.appendChild(el('dd', '', value));
+      nums.appendChild(pair);
+    };
+    num('vòng', shownNumber(run.round));
+    if (run.minutes !== null) num('phút', shownNumber(run.minutes));
+    if (run.costUsd !== null) num('USD', typeof run.costUsd === 'number' ? run.costUsd.toFixed(2).replace('.', ',') : NOT_KNOWN);
+    if (run.criteria !== null) num('tiêu chí đạt', shownCriteria(run.criteria));
+    box.appendChild(nums);
+
+    // The steps, while one of them is at work.
+    const at = RUN_STEPS.findIndex(([id]) => id === run.step);
+    if ((run.state === 'running' || run.state === 'waiting') && at !== -1) {
+      const steps = el('ol', 'steps');
+      steps.setAttribute('aria-label', 'Các bước của ' + heading.toLowerCase());
+      RUN_STEPS.forEach(([, label], index) => {
+        const step = el('li', index < at ? 'done' : index === at ? 'now' : '', label);
+        if (index === at) step.setAttribute('aria-current', 'step');
+        steps.appendChild(step);
+      });
+      box.appendChild(steps);
+    } else if (run.step !== null && at === -1) {
+      box.appendChild(el('p', 'sub', 'Đang ở bước ' + NOT_KNOWN));
+    }
+
+    // The log, newest first. The two newest rounds are shown with what came after them; older ones wait behind a button.
+    const rounds = run.log.map((entry, index) => (entry.kind === 'round' ? index : -1)).filter((index) => index !== -1);
+    const older = rounds.length > 2 ? run.log.slice(rounds[1] + 1) : [];
+    if (run.log.length > 0) box.appendChild(runLogList(older.length > 0 ? run.log.slice(0, rounds[1] + 1) : run.log));
+    if (older.length > 0) {
+      const key = 'rounds:' + run.key;
+      const rest = runLogList(older);
+      const more = el('button', 'fold');
+      more.type = 'button';
+      more.dataset.focus = 'fold:' + key;
+      const sync = () => {
+        const all = unfolded.has(key);
+        rest.hidden = !all;
+        more.textContent = all ? 'Thu gọn' : 'Xem ' + (rounds.length - 2) + ' vòng trước';
+        more.setAttribute('aria-expanded', String(all));
+      };
+      more.addEventListener('click', () => {
+        if (!unfolded.delete(key)) unfolded.add(key);
+        sync();
+      });
+      sync();
+      box.appendChild(more);
+      box.appendChild(rest);
+    }
+
+    if (run.url) {
+      // Where the run can be looked at: an address of its own machine, which opens there only.
+      const there = el('p', 'sub');
+      const to = link(run.url, 'Mở trong ' + runs.name + ' để xem code (chỉ trên ' + runs.where + ')');
+      to.dataset.focus = 'run:' + run.key; // the keyboard stays on it when the run is drawn again with new numbers
+      there.appendChild(to);
+      box.appendChild(there);
+    }
+    return box;
+  }
+
+  /** Whose numbers these are and of when; and when they are not of now, why, and that they are the last ones. */
+  function runsNote(runs) {
+    const whose = 'số liệu của ' + runs.name + ' trên ' + runs.where;
+    const at = 'lúc ' + when(runs.readAt);
+    if (runs.old === null) return el('p', 'note', 'Số liệu của ' + runs.name + ' trên ' + runs.where + ', ' + at);
+    const why = runs.old === 'stale'
+      ? 'Chưa có ' + whose + ' mới hơn'
+      : 'Chưa đọc lại được ' + whose + ' (' + ({
+        timeout: 'hết thời gian chờ',
+        failed: 'không kết nối được',
+        'bad-output': 'câu trả lời không đọc được',
+        unreachable: runs.name + ' không trả lời',
+        refused: runs.name + ' từ chối',
+      }[runs.old] || NOT_KNOWN + ' lý do') + ')';
+    return el('p', 'note warn', why + '. Số liệu lần cuối, ' + at + '.');
+  }
+
+  /** The pieces of work, each with its runs. The line above them (runsNote) is not drawn here. */
+  function runsNodes(runs) {
+    return runs.jobs.map((job) => {
+      const box = el('section', 'job');
+      // The newest run of a piece of work first; its runs are numbered from its first.
+      job.runs.forEach((run, index) => {
+        const lap = job.runs.length > 1 ? ', lượt ' + (job.runs.length - index) : '';
+        box.appendChild(runBlock(run, 'Việc ' + job.number + lap, runs));
+      });
+      return box;
+    });
   }
 
   /** What the detail says about its own data: still reading, not read, old, or gone from the board. */
@@ -779,6 +989,14 @@
     const item = found && found.items.find((entry) => entry.id === mine.id);
     if (item) mine.seen = { item, label: botFaces(snapshot.bots)[found.key].label };
     const detail = mine.answer && mine.answer.detail;
+    const runs = detail ? detail.runs : null;
+    // A card with runs opens on them. That is chosen once, when the card is first read: after
+    // that, and after the reader has picked a tab, the tab stays through every refresh.
+    if (detail && !mine.read) {
+      mine.read = true;
+      if (runs && !mine.picked) mine.tab = 'runs';
+    }
+    if (!runs && mine.tab === 'runs') mine.tab = 'history';
 
     // What the reader is looking at stays where it is when rows come in above it, and so does the focus.
     const focused = box.contains(document.activeElement) ? document.activeElement : null;
@@ -800,7 +1018,7 @@
     if ($('detail-problem').textContent !== problem) $('detail-problem').textContent = problem; // announced only when it changes
     // 'bước gần nhất 2 phút trước' changes with the clock: the rows are drawn again when their words do.
     const facts = detail && [detail.doneMeans, detail.description, detail.question, detail.wait, detail.wakesAt, detail.prs,
-      detail.urls, detail.workers.map((worker) => workerLine(worker, mine.answer.now))];
+      detail.urls, detail.runsNeverRead, detail.workers.map((worker) => workerLine(worker, mine.answer.now))];
     part('facts', facts, () => {
       const rows = detail ? factRows(detail, mine.answer.now) : [];
       $('detail-facts').replaceChildren(...rows.flatMap(([label, nodes]) => {
@@ -821,16 +1039,28 @@
       return [key, got.missed, log && [log.error, log.error ? log.readAt : 0, log.gone, log.model, log.steps, log.more, log.omitted]];
     });
     const heads = detail && detail.workers.map((worker) => [worker.key, worker.agent, worker.startedAt, worker.settledAt]);
-    part('tools', detail ? [heads, logs] : nothing.length, () => {
+    part('tools', detail ? [heads, logs, runs && runs.name] : nothing.length, () => {
       $('panel-tools').replaceChildren(...(detail ? toolNodes(detail, mine) : nothing.map((node) => node.cloneNode(true))));
     });
+    // The line of the numbers holds the time they were read, which is another one every 30 seconds.
+    // The runs under it are a part of their own, drawn again only when a word of theirs changes (a
+    // run at work does change its minutes and its money): while they stay the nodes they are, a
+    // reader keeps what they have selected, and the keyboard its place.
+    part('runsNote', runs && [runs.name, runs.where, runs.readAt, runs.old], () => {
+      $('runs-note').replaceChildren(...(runs ? [runsNote(runs)] : []));
+    });
+    part('runs', runs && [runs.name, runs.where, runs.jobs], () => {
+      $('runs-jobs').replaceChildren(...(runs ? runsNodes(runs) : []));
+    });
 
-    $('tab-history').setAttribute('aria-selected', String(mine.tab === 'history'));
-    $('tab-tools').setAttribute('aria-selected', String(mine.tab === 'tools'));
-    $('tab-history').tabIndex = mine.tab === 'history' ? 0 : -1;
-    $('tab-tools').tabIndex = mine.tab === 'tools' ? 0 : -1;
-    $('panel-history').hidden = mine.tab !== 'history';
-    $('panel-tools').hidden = mine.tab !== 'tools';
+    // The tab of the runs is there only for a card that has some, under the name the tool has in its own data.
+    $('tab-runs').hidden = !runs;
+    $('tab-runs').textContent = runs ? runs.name : '';
+    TABS.forEach((name) => {
+      $('tab-' + name).setAttribute('aria-selected', String(mine.tab === name));
+      $('tab-' + name).tabIndex = mine.tab === name ? 0 : -1;
+      $('panel-' + name).hidden = mine.tab !== name;
+    });
 
     if (anchor) {
       const again = [...box.querySelectorAll('[data-key]')].find((row) => row.dataset.key === anchor.dataset.key);
@@ -908,7 +1138,7 @@
   function showDetail(ref) {
     open = {
       bot: ref.bot, id: ref.id, tab: 'history', answer: null, workers: {}, seen: null,
-      gone: false, missed: false, reading: false, again: false,
+      gone: false, missed: false, reading: false, again: false, read: false, picked: false,
     };
     unfolded.clear();
     parts = {};
@@ -949,8 +1179,11 @@
     history.back();
   }
 
+  /** The reader picks a tab. */
   function setTab(next) {
-    if (!open || open.tab === next) return;
+    if (!open) return;
+    open.picked = true;
+    if (open.tab === next) return;
     open.tab = next;
     drawDetail();
     if (next === 'tools') readDetail();
@@ -970,13 +1203,14 @@
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') closeDetail();
   });
-  ['history', 'tools'].forEach((name, index, names) => {
+  TABS.forEach((name) => {
     const button = $('tab-' + name);
     button.addEventListener('click', () => setTab(name));
-    // The two tabs are one stop of the Tab key; the arrow keys go from one to the other.
+    // The tabs are one stop of the Tab key; the arrow keys go from one to the next that is there.
     button.addEventListener('keydown', (event) => {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      const other = names[1 - index];
+      const there = TABS.filter((tab) => !$('tab-' + tab).hidden);
+      const other = there[(there.indexOf(name) + (event.key === 'ArrowRight' ? 1 : there.length - 1)) % there.length];
       setTab(other);
       $('tab-' + other).focus();
     });

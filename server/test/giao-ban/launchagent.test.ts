@@ -26,7 +26,16 @@
  *  - without Tailscale, or while it does not run, the board installs and runs
  *    as usual; when the entry cannot be taken away the script says so, names
  *    the command that finishes the job, and fails;
- *  - a question of Tailscale is never answered: the script stops and shows it.
+ *  - a question of Tailscale is never answered: the script stops and shows it;
+ *  - `runs-on` writes the address of the runs of a tool on another machine
+ *    into the LaunchAgent, and only a plain http or https one (a word that
+ *    starts with a dash is no address, and is not handed to node as one of
+ *    its own options); `install` keeps it; `runs-off` takes it away; the
+ *    numbers the board kept are deleted by `runs-off` and `remove`, and those
+ *    of another board are not;
+ *  - the LaunchAgent is written whole or not at all: when the new one cannot
+ *    be written, whatever the reason, the old one stays as it is, byte for
+ *    byte and with its mode, and the board runs on.
  *
  * The tests run one after the other, and each walks through several commands
  * on one made-up Mac: every run of the script starts a handful of processes,
@@ -42,8 +51,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -64,7 +75,7 @@ const FULL = 'may-ban.example.ts.net'
 const NAMES = `${SHORT},${FULL}`
 
 /** The plain tools the script uses; they are linked into the made-up PATH, which holds nothing else that is real. */
-const TOOLS = ['awk', 'cat', 'curl', 'dirname', 'grep', 'id', 'mkdir', 'mktemp', 'pgrep', 'rm', 'sed', 'seq', 'sleep']
+const TOOLS = ['awk', 'cat', 'cp', 'curl', 'dirname', 'grep', 'id', 'mkdir', 'mktemp', 'mv', 'pgrep', 'rm', 'rmdir', 'sed', 'seq', 'sleep']
 
 /**
  * The made-up commands, written once and linked into the PATH of every Mac:
@@ -100,6 +111,7 @@ interface Started {
   port: number
   hosts: string | null
   orcaBin: string | null
+  runsUrl: string | null
   cwd: string
 }
 
@@ -188,10 +200,11 @@ class Mac {
     if (there) symlinkSync(join(COMMANDS, 'tailscale'), join(this.bin, 'tailscale'))
   }
 
+  /** `command` may come with what follows it on the command line: 'runs-on http://…'. */
   run(command: string, env: Record<string, string> = {}): Promise<{ code: number | string | null; out: string; err: string }> {
     const all = { HOME: this.home, PATH: this.bin, NODE: process.execPath, GIAO_BAN_LABEL: LABEL, GIAO_BAN_PORT: String(this.port), ...env }
     return new Promise((done) => {
-      execFile('/bin/bash', [this.script, command], { env: all, encoding: 'utf8', timeout: 60_000 }, (error, out, err) =>
+      execFile('/bin/bash', [this.script, ...command.split(' ')], { env: all, encoding: 'utf8', timeout: 60_000 }, (error, out, err) =>
         done({ code: error ? (error.code ?? null) : 0, out, err }),
       )
     })
@@ -208,9 +221,44 @@ class Mac {
     return existsSync(this.plistPath) ? readFileSync(this.plistPath, 'utf8') : null
   }
 
+  /** The mode of the plist, and what else stands in its folder (a file left half-written would be there). */
+  plistMode(mode?: number): number {
+    if (mode !== undefined) chmodSync(this.plistPath, mode)
+    return statSync(this.plistPath).mode & 0o777
+  }
+
+  agentsFolder(mode?: number): string[] {
+    const folder = join(this.home, 'Library/LaunchAgents')
+    if (mode !== undefined) chmodSync(folder, mode)
+    return readdirSync(folder)
+  }
+
+  /**
+   * Put a made-up program in the place of a plain tool of this Mac, or with
+   * no `body` the real one back. `body` is a sh script; `$REAL` in it is the
+   * real tool. It must name every other program by its whole path.
+   */
+  tool(name: string, body?: string): void {
+    const real = ['/usr/bin', '/bin'].map((dir) => join(dir, name)).find((path) => existsSync(path))!
+    rmSync(join(this.bin, name))
+    if (body === undefined) return symlinkSync(real, join(this.bin, name))
+    writeFileSync(join(this.bin, name), `#!/bin/sh\nREAL=${real}\n${body}\n`)
+    chmodSync(join(this.bin, name), 0o755)
+  }
+
   /** The names the LaunchAgent gives the board, or null. */
   plistHosts(): string | null {
     return /<key>GIAO_BAN_EXTRA_HOSTS<\/key><string>(.*)<\/string>/.exec(this.plist() ?? '')?.[1] ?? null
+  }
+
+  /** The numbers of runs that a board on `port` keeps, as a file of this Mac; `write` puts one there, as that board would. */
+  keptRuns(port: number, write = false): string {
+    const file = join(this.home, 'Library/Application Support/giao-ban', `runs-${port}.json`)
+    if (write) {
+      mkdirSync(join(this.home, 'Library/Application Support/giao-ban'), { recursive: true })
+      writeFileSync(file, '{}')
+    }
+    return file
   }
 
   tailscale(): Tailscale {
@@ -299,7 +347,196 @@ describe('without the phone', () => {
   it('prints how it is used when no command is given', async ({ mac }) => {
     const { code, out } = await mac.run('')
     expect(code).toBe(2)
-    for (const command of ['install', 'phone-on', 'phone-off', 'off', 'remove']) expect(out).toContain(`launchagent.sh ${command}`)
+    for (const command of ['install', 'phone-on', 'phone-off', 'runs-on <address>', 'runs-off', 'off', 'remove']) expect(out).toContain(`launchagent.sh ${command}`)
+    expect(out.trimEnd().endsWith('It needs the built board: run `pnpm build` first.')).toBe(true) // the head of the script, whole and no more
+  })
+})
+
+describe('the runs of a tool on another machine', () => {
+  const ADDRESS = 'http://may-xuong.example/runs.json'
+
+  it('runs-on gives the board the address; install keeps it, also on a new port; runs-off takes it away and deletes the numbers it kept', async ({ mac }) => {
+    expect((await mac.run(`runs-on ${ADDRESS}`)).err).toContain('The board is not installed yet')
+    await mac.ok('install')
+    const first = mac.board()!
+    expect(first.runsUrl).toBeNull()
+    expect(mac.plist()).not.toContain('GIAO_BAN_RUNS_URL')
+
+    expect(await mac.ok(`runs-on ${ADDRESS}`)).toContain('reads the runs at that address every 30 seconds')
+    expect(mac.board()).toMatchObject({ port: mac.port, runsUrl: ADDRESS, hosts: null })
+    expect(mac.board()!.pid).not.toBe(first.pid) // started again, with the address
+    // The address is in the LaunchAgent and nowhere else the script writes.
+    expect(mac.plist()).toContain(`<key>GIAO_BAN_RUNS_URL</key><string>${ADDRESS}</string>`)
+    expect(existsSync(mac.logPath) ? readFileSync(mac.logPath, 'utf8') : '').not.toContain('may-xuong')
+
+    // A new version, and then a new port: the address stays, and the numbers kept under the old port go.
+    await mac.ok('install')
+    expect(mac.board()).toMatchObject({ port: mac.port, runsUrl: ADDRESS })
+    const [oldPort, newPort] = [mac.port, await freePort()]
+    const [oldFile, otherBoard] = [mac.keptRuns(oldPort, true), mac.keptRuns(1, true)]
+    mac.port = newPort
+    await mac.ok('install')
+    expect(mac.board()).toMatchObject({ port: newPort, runsUrl: ADDRESS })
+    expect([existsSync(oldFile), existsSync(otherBoard)]).toEqual([false, true])
+
+    // Another address replaces the first.
+    await mac.ok('runs-on https://may-khac.example:8443/so-lieu/runs.json')
+    expect(mac.board()!.runsUrl).toBe('https://may-khac.example:8443/so-lieu/runs.json')
+    expect(mac.plist()!.match(/GIAO_BAN_RUNS_URL/g)).toHaveLength(1)
+
+    const kept = mac.keptRuns(newPort, true)
+    const before = mac.board()!.pid
+    expect(await mac.ok('runs-off')).toContain('no longer reads the runs')
+    expect(mac.board()).toMatchObject({ port: newPort, runsUrl: null })
+    expect(mac.board()!.pid).not.toBe(before)
+    expect(mac.plist()).not.toContain('GIAO_BAN_RUNS_URL')
+    // Its own numbers are deleted; those of another board on this Mac are not.
+    expect([existsSync(kept), existsSync(otherBoard)]).toEqual([false, true])
+    const again = mac.board()!.pid
+    expect(await mac.ok('runs-off')).toContain('was not reading runs')
+    expect(mac.board()!.pid).toBe(again) // nothing to change: not started again
+    expect(mac.calls()).toEqual([]) // and Tailscale has no part in any of it
+  })
+
+  it('runs-on takes a plain http or https address only, says so, and changes nothing else', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok(`runs-on ${ADDRESS}`)
+    const before = [mac.plist(), mac.board()!.pid]
+    const refused = [
+      '',
+      'may-xuong.example/runs.json',
+      'runs.json',
+      'ftp://may-xuong.example/runs.json',
+      'file:///tmp/runs.json',
+      'javascript:alert(1)',
+      'http://ten:mat-khau@may-xuong.example/runs.json',
+      'http://may-xuong.example/runs.json?khoa=1',
+      'http://may-xuong.example/runs.json#doan',
+      // A word that node would take for an option of its own: it is a wrong address like any other.
+      '--help',
+      '-h',
+      '--version',
+      '-v',
+      '--',
+      '-p',
+      '--check',
+      '-',
+      '-e',
+      '--eval=process.exit(0)',
+      '-r',
+    ]
+    for (const address of refused) {
+      const { code, out, err } = await mac.run(`runs-on ${address}`.trim())
+      expect([address, code, out]).toEqual([address, 1, ''])
+      expect(err).toContain('Nothing was changed: the address must be a plain http or https address')
+      expect(err.trim().split('\n')).toHaveLength(3) // the three lines of the script, and no word of node or awk
+      // The plist byte for byte, and the board not started again.
+      expect([address, mac.plist(), mac.board()!.pid]).toEqual([address, ...before])
+    }
+    expect(mac.agentsFolder()).toEqual([`${LABEL}.plist`])
+  })
+
+  it('the LaunchAgent is written whole or not at all: when the new one cannot be written the old one stays, with its mode, and the board runs on', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('phone-on')
+    await mac.ok(`runs-on ${ADDRESS}`)
+    // A plist that the owner closed to others keeps that through every change.
+    expect(mac.plistMode(0o600)).toBe(0o600)
+    await mac.ok('runs-on http://may-khac.example/runs.json')
+    await mac.ok('phone-off')
+    await mac.ok('phone-on')
+    await mac.ok('install')
+    expect(mac.plistMode()).toBe(0o600)
+    expect(mac.board()).toMatchObject({ hosts: NAMES, runsUrl: 'http://may-khac.example/runs.json' })
+
+    const before = [mac.plist(), mac.plistMode(), mac.board()!.pid]
+    const unchanged = async (command: string, why: string) => {
+      const { code, out, err } = await mac.run(command)
+      expect([why, command, code, out]).toEqual([why, command, 1, ''])
+      expect(err).toContain('The LaunchAgent could not be written')
+      expect([why, command, mac.plist(), mac.plistMode(), mac.board()?.pid]).toEqual([why, command, ...before])
+      expect(mac.agentsFolder()).toEqual([`${LABEL}.plist`]) // nothing half-written is left beside it
+    }
+    const half = '/usr/bin/head -c 300' // the first 300 bytes and no more, as on a disk that is full
+
+    // The program that puts a value into the plist breaks off half-way.
+    mac.tool('awk', `${half}; echo "awk: write error" >&2; exit 2`)
+    await unchanged(`runs-on ${ADDRESS}`, 'awk breaks off')
+    await unchanged('phone-on', 'awk breaks off')
+    mac.tool('awk')
+    // The one that takes a value out does.
+    mac.tool('grep', `if [ "$1" = "-v" ]; then ${half} "$3"; exit 2; fi; exec "$REAL" "$@"`)
+    await unchanged('runs-off', 'grep breaks off')
+    mac.tool('grep')
+    // The new plist is made, and cannot be put beside the old one whole: the copy breaks off, with and without saying so.
+    for (const exit of [1, 0]) {
+      mac.tool('cat', `case "$1" in */plist) ${half} "$1"; exit ${exit} ;; esac; exec "$REAL" "$@"`)
+      await unchanged(`runs-on ${ADDRESS}`, `the copy breaks off and ends with ${exit}`)
+      await unchanged('runs-off', `the copy breaks off and ends with ${exit}`)
+      await unchanged('install', `the copy breaks off and ends with ${exit}`)
+    }
+    mac.tool('cat')
+    // Nothing can be written into the folder of the plist at all.
+    mac.agentsFolder(0o555)
+    await unchanged(`runs-on ${ADDRESS}`, 'the folder cannot be written')
+    await unchanged('runs-off', 'the folder cannot be written')
+    await unchanged('phone-on', 'the folder cannot be written')
+    await unchanged('install', 'the folder cannot be written')
+    mac.agentsFolder(0o755)
+
+    // With everything in order again, the same commands work.
+    await mac.ok(`runs-on ${ADDRESS}`)
+    expect(mac.board()).toMatchObject({ hosts: NAMES, runsUrl: ADDRESS })
+    expect(mac.plistMode()).toBe(0o600)
+  })
+
+  it('an address with characters that mean something in a plist reaches the board whole, and stays whole through install', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('runs-on http://may-xuong.example/a&b/<c>/runs.json')
+    const whole = 'http://may-xuong.example/a&b/%3Cc%3E/runs.json'
+    expect(mac.board()!.runsUrl).toBe(whole)
+    expect(mac.plist()).toContain('<string>http://may-xuong.example/a&amp;b/%3Cc%3E/runs.json</string>')
+    await mac.ok('install')
+    await mac.ok('install')
+    expect(mac.board()!.runsUrl).toBe(whole)
+  })
+
+  it('a board that is off takes the address with the next install; off keeps address and numbers, remove deletes the numbers', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('off')
+    await mac.ok(`runs-on ${ADDRESS}`)
+    expect(mac.board()).toBeNull() // not switched on by it
+    await mac.ok('install')
+    expect(mac.board()!.runsUrl).toBe(ADDRESS)
+
+    const [kept, otherBoard] = [mac.keptRuns(mac.port, true), mac.keptRuns(1, true)]
+    await mac.ok('off')
+    expect(existsSync(kept)).toBe(true)
+    await mac.ok('install')
+    expect(mac.board()!.runsUrl).toBe(ADDRESS)
+    await mac.ok('remove')
+    expect([existsSync(kept), existsSync(otherBoard), mac.plist()]).toEqual([false, true, null])
+    // With no board left on this Mac, the folder goes too.
+    rmSync(otherBoard)
+    await mac.ok('install')
+    mac.keptRuns(mac.port, true)
+    await mac.ok('remove')
+    expect(existsSync(join(mac.home, 'Library/Application Support/giao-ban'))).toBe(false)
+  })
+
+  it('the phone and the runs do not touch each other', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('phone-on')
+    await mac.ok(`runs-on ${ADDRESS}`)
+    expect(mac.board()).toMatchObject({ hosts: NAMES, runsUrl: ADDRESS })
+    await mac.ok('install')
+    expect(mac.board()).toMatchObject({ hosts: NAMES, runsUrl: ADDRESS })
+    await mac.ok('phone-off')
+    expect(mac.board()).toMatchObject({ hosts: null, runsUrl: ADDRESS })
+    await mac.ok('phone-on')
+    await mac.ok('runs-off')
+    expect(mac.board()).toMatchObject({ hosts: NAMES, runsUrl: null })
+    expect(mac.tailscale().serve).toEqual(entry(mac.port))
   })
 })
 

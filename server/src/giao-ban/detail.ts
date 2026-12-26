@@ -17,9 +17,13 @@
  *     earlier entries. The steps seen while a card is open are kept here, so
  *     the page can go back through those.
  *   - What nobody asked for during KEEP_MS is forgotten, when the next request comes.
+ *   - When the numbers of runs on another machine are read (runs.ts), a card
+ *     gets those of its own runs with it. An address of the card that belongs
+ *     to such a run is then not given as a link as well.
  */
 import { createHash } from 'node:crypto'
 import type { Board } from './board.js'
+import type { CardRuns, Runs } from './runs.js'
 import {
   SourceError,
   type DetailSource,
@@ -92,6 +96,10 @@ export interface ItemDetail {
   /** Newest first. */
   events: DetailEvent[]
   eventsCut: boolean
+  /** The runs a tool on another machine made for this item; null when it has none, or no such tool is set. */
+  runs: CardRuns | null
+  /** No numbers of runs were ever read, and a link of the item may be a run: it is still shown as a link. */
+  runsNeverRead: boolean
 }
 
 export interface ItemAnswer {
@@ -158,6 +166,8 @@ function openQuestion(detail: SourceDetail): ItemDetail['question'] {
 export function createDetail(opts: {
   board: Pick<Board, 'find'>
   source: DetailSource
+  /** The numbers of runs on another machine. Without it a card has none, and nothing about them is said. */
+  runs?: Pick<Runs, 'forCard'>
   freshMs?: number
   endedFreshMs?: number
   keepMs?: number
@@ -283,6 +293,9 @@ export function createDetail(opts: {
       )
       // Chosen now, not when Orca was read: a time that has passed since then is not given any more.
       const ahead = detail.wakes.filter((at) => at > now())
+      // The runs of this card, picked from the addresses it links to. Such an address is shown with its run only.
+      const card = opts.runs?.forCard(detail.urls) ?? null
+      const isLink = (address: string | null) => address === null || card === null || !card.isRun(address)
       const prs: SourcePr[] = []
       for (const pr of [...detail.prs, ...detail.workers.flatMap((worker) => (worker.pr ? [worker.pr] : []))]) {
         if (!prs.some((seen) => seen.repo === pr.repo && seen.number === pr.number && seen.url === pr.url)) prs.push(pr)
@@ -298,24 +311,33 @@ export function createDetail(opts: {
           wait: detail.wait,
           wakesAt: ahead.length > 0 ? Math.min(...ahead) : null,
           prs,
-          urls: detail.urls,
+          urls: detail.urls.filter(isLink),
           workers,
-          events: [...detail.events].reverse().map((event) => ({
-            key: keyOf(event.id),
-            at: event.at,
-            kind: event.kind,
-            who: { kind: event.actor.kind, name: event.actor.botId === null ? null : (found.names.get(event.actor.botId) ?? null) },
-            from: event.from,
-            to: event.to,
-            text: event.text,
-            asks: event.ask !== null,
-            answers: event.answers !== null,
-            images: event.images,
-            links: event.links,
-            wait: event.wait,
-            fields: event.fields,
-          })),
+          events: [...detail.events].reverse().flatMap((event): DetailEvent[] => {
+            const links = event.links.filter((linkOf) => linkOf.kind !== 'url' || isLink(linkOf.text))
+            // An entry that linked runs and nothing else has nothing left to say.
+            if (event.kind === 'linked' && event.links.length > 0 && links.length === 0) return []
+            return [
+              {
+                key: keyOf(event.id),
+                at: event.at,
+                kind: event.kind,
+                who: { kind: event.actor.kind, name: event.actor.botId === null ? null : (found.names.get(event.actor.botId) ?? null) },
+                from: event.from,
+                to: event.to,
+                text: event.text,
+                asks: event.ask !== null,
+                answers: event.answers !== null,
+                images: event.images,
+                links,
+                wait: event.wait,
+                fields: event.fields,
+              },
+            ]
+          }),
           eventsCut: detail.eventsCut,
+          runs: card?.runs ?? null,
+          runsNeverRead: card?.neverRead ?? false,
         },
       }
     },
