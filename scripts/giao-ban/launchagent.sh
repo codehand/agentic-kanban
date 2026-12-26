@@ -1,16 +1,31 @@
 #!/usr/bin/env bash
 # launchagent.sh — keep the Giao ban board running on this Mac (macOS LaunchAgent).
 #
-#   scripts/giao-ban/launchagent.sh install   start the board now and at every login
-#   scripts/giao-ban/launchagent.sh off       stop it, and keep it off after a restart
-#   scripts/giao-ban/launchagent.sh remove    stop it, delete the LaunchAgent and its log
+#   scripts/giao-ban/launchagent.sh install     start the board now and at every login
+#   scripts/giao-ban/launchagent.sh phone-on    show it to the machines of your own tailnet too (Tailscale)
+#   scripts/giao-ban/launchagent.sh phone-off   show it to this Mac only again
+#   scripts/giao-ban/launchagent.sh off         stop it, and keep it off after a restart
+#   scripts/giao-ban/launchagent.sh remove      stop it, delete the LaunchAgent and its log
 #
 # `install` also switches a board that is `off` on again, and picks up a new
-# build or a new port. It needs the built board: run `pnpm build` first.
+# build or a new port. A phone that was switched on stays on. It needs the
+# built board: run `pnpm build` first.
 #
 # The LaunchAgent runs `node dist/giao-ban/main.js` from this checkout, starts
 # it again when it stops, and writes its log to ~/Library/Logs/<label>.log.
 # Nothing outside the user's own Library is touched; no sudo.
+#
+# The phone. `phone-on` asks Tailscale for the two names of this Mac in your
+# tailnet, writes them into the LaunchAgent (the board then answers to these
+# names too), and runs
+#     tailscale serve --bg --http=80 http://127.0.0.1:<port>
+# so that http://<name of this Mac>/ opens the board on a machine of your own
+# tailnet, and nowhere else. The board itself keeps listening on 127.0.0.1.
+# `phone-off`, `off` and `remove` take that entry of `tailscale serve` away
+# again: left behind, it would open whatever program uses the port next.
+# Only the board's own entry is ever taken away or written: when port 80 of
+# `tailscale serve` is used for something else, the script stops and says so.
+# It never runs `tailscale funnel` and never `tailscale serve reset`.
 #
 # Env (optional):
 #   GIAO_BAN_PORT      port on 127.0.0.1 (default 4780)
@@ -21,22 +36,47 @@ set -euo pipefail
 
 LABEL="${GIAO_BAN_LABEL:-com.agentic-kanban.giao-ban}"
 PORT="${GIAO_BAN_PORT:-4780}"
+SERVE_PORT=80 # of `tailscale serve`: plain http on its own port, so the address is a name and nothing more
+TAILSCALE_WAIT=10 # seconds one tailscale command gets
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/$LABEL.log"
 DOMAIN="gui/$(id -u)"
+NODE_BIN="${NODE:-$(command -v node || true)}"
 
 [ "$(uname)" = "Darwin" ] || { echo "This script is for macOS (launchd)." >&2; exit 1; }
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 
 # Text as the content of a <string> in the plist.
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
+# What this script wrote into the plist for the variable $1; nothing without a plist or without that variable.
+plist_value() {
+  [ -f "$PLIST" ] || return 0
+  sed -n "s|.*<key>$1</key><string>\(.*\)</string>.*|\1|p" "$PLIST"
+}
+
+# Put the names $1 into the plist as GIAO_BAN_EXTRA_HOSTS; with no names, take them out.
+set_hosts() {
+  grep -v '<key>GIAO_BAN_EXTRA_HOSTS</key>' "$PLIST" > "$TMP/plist"
+  if [ -n "$1" ]; then
+    awk -v line="    <key>GIAO_BAN_EXTRA_HOSTS</key><string>$1</string>" \
+      '{ print } /<key>GIAO_BAN_PORT<\/key>/ { print line }' "$TMP/plist" > "$PLIST"
+  else
+    cat "$TMP/plist" > "$PLIST"
+  fi
+}
+
+loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+
 stop() {
-  if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+  if loaded; then
     launchctl bootout "$DOMAIN/$LABEL"
     # bootout returns before the process is gone; wait so the port is free again.
     for _ in $(seq 1 50); do
-      launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break
+      loaded || break
       sleep 0.2
     done
   fi
@@ -50,11 +90,183 @@ enable() {
   fi
 }
 
+# Load the LaunchAgent and wait until the board answers.
+start() {
+  enable
+  launchctl bootstrap "$DOMAIN" "$PLIST"
+  for _ in $(seq 1 50); do
+    if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null; then return; fi
+    sleep 0.2
+  done
+  echo "The LaunchAgent is loaded but the board does not answer on port $PORT. See $LOG" >&2
+  exit 1
+}
+
+need_node() {
+  [ -n "$NODE_BIN" ] && [ -x "$NODE_BIN" ] || { echo "node was not found; put it on PATH or set NODE=/path/to/node." >&2; exit 1; }
+}
+
+# ---- Tailscale ----
+
+have_tailscale() { command -v tailscale >/dev/null 2>&1; }
+
+# Run one tailscale command; what it prints goes to $TMP/out and $TMP/err.
+# It gets no terminal and TAILSCALE_WAIT seconds. A question it asks (to
+# switch a feature on in your account, for one) is therefore never answered:
+# the command is stopped, and the caller shows what it said.
+ts() {
+  tailscale "$@" > "$TMP/out" 2> "$TMP/err" < /dev/null &
+  local pid=$! waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge $((TAILSCALE_WAIT * 20)) ]; then
+      pkill -P "$pid" 2>/dev/null || true # `tailscale` can be a small script around the real program
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+    waited=$((waited + 1))
+    sleep 0.05
+  done
+  wait "$pid"
+}
+
+# Read what Tailscale prints as JSON (on stdin), with node: the board needs node anyway.
+#   names                      from `tailscale status --json`: "short,full", the two names of this
+#                              Mac in its tailnet; fails with the reason when there are none to use
+#   serve <port> <board>...    from `tailscale serve status --json`, about that port of serve:
+#                              "board:<n>"  its / goes to the board, on the one of the board's ports given
+#                              "other"      it is used, and its / does not go to the board
+#                              "free"       it is not used
+tailscale_json() {
+  "$NODE_BIN" -e '
+    const [what, port, ...ports] = process.argv.slice(1)
+    const fail = (why) => { console.error(why); process.exit(1) }
+    let data
+    try { data = JSON.parse(require("fs").readFileSync(0, "utf8")) } catch { fail("Tailscale gave an answer that cannot be read") }
+    if (what === "names") {
+      if (data.BackendState !== "Running") fail(`Tailscale is not connected (its state is ${data.BackendState})`)
+      if ((data.CurrentTailnet || {}).MagicDNSEnabled === false) fail("MagicDNS is off in your tailnet, and the address of the board is a MagicDNS name")
+      const full = String((data.Self || {}).DNSName || "").replace(/\.$/, "").toLowerCase()
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(full)) fail("Tailscale gave no name for this Mac")
+      console.log(full.split(".")[0] + "," + full)
+    } else {
+      const uses = (config) => Boolean((config.TCP || {})[port]) || Object.keys(config.Web || {}).some((name) => name.endsWith(":" + port))
+      const targets = Object.entries(data.Web || {})
+        .filter(([name]) => name.endsWith(":" + port))
+        .map(([, web]) => ((web.Handlers || {})["/"] || {}).Proxy)
+      const board = ports.find((p) => targets.includes("http://127.0.0.1:" + p) || targets.includes("http://localhost:" + p))
+      const used = uses(data) || Object.values(data.Foreground || {}).some(uses)
+      console.log(board ? "board:" + board : used ? "other" : "free")
+    }
+  ' "$@"
+}
+
+# NAMES: the two names of this Mac in its tailnet. Without them, WHY says what is in the way.
+read_names() {
+  NAMES=""
+  if ! have_tailscale; then WHY="there is no \`tailscale\` command on PATH"; return 1; fi
+  if ! ts status --json; then WHY="Tailscale does not answer$(sed -n '1s/^/: /p' "$TMP/err")"; return 1; fi
+  if ! NAMES="$(tailscale_json names < "$TMP/out" 2> "$TMP/why")"; then WHY="$(cat "$TMP/why")"; return 1; fi
+}
+
+# SERVE: what port 80 of `tailscale serve` does now (see tailscale_json); $@ are the board's ports.
+read_serve() {
+  SERVE=""
+  ts serve status --json || return 1
+  SERVE="$(tailscale_json serve "$SERVE_PORT" "$@" < "$TMP/out" 2>/dev/null)"
+}
+
+# Before anything is changed for the phone: NAMES and SERVE, or WHY it cannot be on.
+phone_ready() {
+  BUSY=""
+  read_names || return 1
+  if ! read_serve "$@"; then WHY="Tailscale does not answer$(sed -n '1s/^/: /p' "$TMP/err")"; return 1; fi
+  if [ "$SERVE" = other ]; then
+    BUSY=1
+    WHY="port $SERVE_PORT of \`tailscale serve\` on this Mac is used for something else, and that is left as it is (see \`tailscale serve status\`)"
+    return 1
+  fi
+}
+
+# Open the board to the tailnet, once it runs with NAMES: the serve entry, then the address.
+phone_open() {
+  if [ "$SERVE" != "board:$PORT" ]; then
+    local ok=""
+    ts serve --bg "--http=$SERVE_PORT" "http://127.0.0.1:$PORT" && ok=1
+    cat "$TMP/out" "$TMP/err" > "$TMP/said"
+    if [ -z "$ok" ] || ! read_serve "$PORT" || [ "$SERVE" != "board:$PORT" ]; then
+      {
+        echo "The phone is NOT on: Tailscale did not open the board to your tailnet. It said:"
+        sed 's/^/    /' "$TMP/said"
+        echo "The script answered nothing and opened no link for you. Try again with \`$0 phone-on\`, or give it up with \`$0 phone-off\`."
+      } >&2
+      exit 1
+    fi
+  fi
+  echo "The machines of your own tailnet can open it while Tailscale is on, your phone too:"
+  echo "    http://${NAMES%%,*}/"
+  echo "    http://${NAMES#*,}/"
+  echo "Nobody else can. Switch that off with: $0 phone-off"
+}
+
+# Take the board's entry out of `tailscale serve`, and only that: the / of
+# port 80, when it goes to one of the board's ports ($@). `--set-path=/` is
+# needed: without it Tailscale takes away everything on the port.
+# CLOSED is set when an entry was taken away. Fails, with WHY, when Tailscale
+# cannot be asked or does not do it.
+serve_off() {
+  CLOSED=""
+  if ! have_tailscale; then WHY="there is no \`tailscale\` command on PATH"; return 1; fi
+  need_node
+  WHY="Tailscale does not answer"
+  read_serve "$@" || return 1
+  case "$SERVE" in board:*) ;; *) return 0 ;; esac
+  WHY="Tailscale did not take it away"
+  ts serve "--http=$SERVE_PORT" --set-path=/ off || return 1
+  read_serve "$@" || return 1
+  case "$SERVE" in board:*) return 1 ;; esac
+  CLOSED=1
+}
+
+# The serve entry could not be taken away: say so, name the command ($1) that finishes the job, and fail.
+left_behind() {
+  local again=""
+  [ "$LABEL" = com.agentic-kanban.giao-ban ] || again="GIAO_BAN_LABEL=$LABEL "
+  [ "$PORT" = 4780 ] || again="${again}GIAO_BAN_PORT=$PORT "
+  cat >&2 <<NOTE
+
+NOT DONE: the board's entry in \`tailscale serve\` could not be taken away:
+$WHY$(sed -n '1s/^/: /p' "$TMP/err" 2>/dev/null).
+If the entry is there, port $SERVE_PORT of this Mac in your tailnet still goes to
+127.0.0.1:$PORT, and whatever program listens there can be reached from the
+machines of your tailnet. Once Tailscale answers, finish with:
+    $again$0 $1
+NOTE
+  exit 1
+}
+
+# ---- the commands ----
+
 install() {
-  local node="${NODE:-$(command -v node || true)}"
-  [ -n "$node" ] && [ -x "$node" ] || { echo "node was not found; put it on PATH or set NODE=/path/to/node." >&2; exit 1; }
+  need_node
   [ -f "$REPO/dist/giao-ban/main.js" ] || { echo "The board is not built yet: run \`pnpm build\` in $REPO first." >&2; exit 1; }
   [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "GIAO_BAN_PORT must be a number." >&2; exit 1; }
+
+  # The phone stays as it was: on when the plist holds the names.
+  local hosts old_port phone=""
+  hosts="$(plist_value GIAO_BAN_EXTRA_HOSTS)"
+  old_port="$(plist_value GIAO_BAN_PORT)"
+  if [ -n "$hosts" ]; then
+    if phone_ready "$PORT" "${old_port:-$PORT}"; then
+      phone=1
+      hosts="$NAMES"
+      # An entry that goes to the port the board is about to leave: away with it first.
+      if [ "$SERVE" != free ] && [ "$SERVE" != "board:$PORT" ]; then
+        serve_off "$old_port" || left_behind install
+        SERVE=free
+      fi
+    fi
+  fi
 
   stop
   mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
@@ -67,7 +279,7 @@ install() {
   <key>Label</key><string>$(xml "$LABEL")</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$(xml "$node")</string>
+    <string>$(xml "$NODE_BIN")</string>
     <string>$(xml "$REPO/dist/giao-ban/main.js")</string>
   </array>
   <key>WorkingDirectory</key><string>$(xml "$REPO")</string>
@@ -88,38 +300,91 @@ PLIST
 </plist>
 PLIST
   } > "$PLIST"
+  set_hosts "$hosts"
 
-  enable
-  launchctl bootstrap "$DOMAIN" "$PLIST"
+  start
+  echo "The Giao ban board is running: http://127.0.0.1:$PORT"
+  echo "It starts again at login. Log: $LOG"
+  if [ -n "$phone" ]; then
+    phone_open
+  elif [ -n "$hosts" ]; then
+    echo "The phone part is not on: $WHY" >&2
+    echo "The board runs for this Mac as usual. For the phone, later: $0 phone-on" >&2
+    [ -z "$BUSY" ] || exit 1
+  fi
+}
 
-  for _ in $(seq 1 50); do
-    if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null; then
-      echo "The Giao ban board is running: http://127.0.0.1:$PORT"
-      echo "It starts again at login. Log: $LOG"
-      return
+phone_on() {
+  [ -f "$PLIST" ] || { echo "The board is not installed yet: run \`$0 install\` first." >&2; exit 1; }
+  need_node
+  PORT="$(plist_value GIAO_BAN_PORT)"
+  phone_ready "$PORT" || { echo "The phone was not switched on, and nothing was changed: $WHY" >&2; exit 1; }
+  set_hosts "$NAMES"
+  stop
+  start
+  phone_open
+}
+
+phone_off() {
+  local hosts port
+  hosts="$(plist_value GIAO_BAN_EXTRA_HOSTS)"
+  port="$(plist_value GIAO_BAN_PORT)"
+  PORT="${port:-$PORT}"
+  local left=""
+  # Tailscale is asked also when the plist does not say that the phone was on: an
+  # entry may be left from an `off` or a `remove` that could not take it away.
+  if [ -n "$hosts" ] || have_tailscale; then serve_off "$PORT" || left=1; fi
+  if [ -n "$hosts" ]; then
+    set_hosts ""
+    # A board that runs must forget the names.
+    if loaded; then
+      stop
+      start
     fi
-    sleep 0.2
-  done
-  echo "The LaunchAgent is loaded but the board does not answer on port $PORT. See $LOG" >&2
-  exit 1
+  fi
+  [ -z "$left" ] || left_behind phone-off
+  if [ -n "$hosts${CLOSED:-}" ]; then
+    echo "The phone is off: the board is for this Mac only again."
+  else
+    echo "The phone was not on. The board is for this Mac only."
+  fi
 }
 
 off() {
+  local hosts port
+  hosts="$(plist_value GIAO_BAN_EXTRA_HOSTS)"
+  port="$(plist_value GIAO_BAN_PORT)"
+  PORT="${port:-$PORT}"
+  local left=""
+  # First the way in, then the board. Tailscale is only asked when the phone was on.
+  if [ -n "$hosts" ]; then serve_off "$PORT" || left=1; fi
   stop
   launchctl disable "$DOMAIN/$LABEL"
   echo "The Giao ban board is off and stays off after a restart. Switch it on again with: $0 install"
+  [ -z "${CLOSED:-}" ] || echo "Its address in your tailnet is closed too; \`install\` opens it again."
+  [ -z "$left" ] || left_behind off
 }
 
 remove() {
+  local hosts port
+  hosts="$(plist_value GIAO_BAN_EXTRA_HOSTS)"
+  port="$(plist_value GIAO_BAN_PORT)"
+  PORT="${port:-$PORT}"
+  local left=""
+  if [ -n "$hosts" ]; then serve_off "$PORT" || left=1; fi
   stop
   enable # a label that is removed must not stay marked as switched off
   rm -f "$PLIST" "$LOG"
   echo "The Giao ban board is removed: no LaunchAgent, no log. The checkout itself is untouched."
+  [ -z "${CLOSED:-}" ] || echo "Its address in your tailnet is closed too."
+  [ -z "$left" ] || left_behind phone-off
 }
 
 case "${1:-}" in
   install) install ;;
+  phone-on) phone_on ;;
+  phone-off) phone_off ;;
   off) off ;;
   remove) remove ;;
-  *) sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

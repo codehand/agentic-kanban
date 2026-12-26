@@ -18,10 +18,10 @@ export interface FakeBot {
 export interface Scenario {
   bots: FakeBot[]
   unreachable?: { name: string }[]
-  list?: 'ok' | 'fail' | 'garbage' | 'hang'
+  list?: 'ok' | 'fail' | 'fail-stderr' | 'crash' | 'garbage' | 'hang'
   /** Keyed '<machine>|<bot name>'; machine is '' for this Mac. */
   items?: Record<string, unknown[]>
-  modes?: Record<string, 'fail' | 'garbage' | 'hang' | 'other-bot'>
+  modes?: Record<string, 'fail' | 'fail-stderr' | 'garbage' | 'hang' | 'other-bot'>
   machines?: Record<string, 'fail' | 'hang'>
 }
 

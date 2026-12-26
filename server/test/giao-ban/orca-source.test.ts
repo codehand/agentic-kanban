@@ -10,8 +10,9 @@
  *    cannot hold an open item or one closed inside the window;
  *  - the line of an item (question, else what it waits for) and its project
  *    (only from a repository in its links);
- *  - failures: refused, broken JSON, a command that hangs (killed, with what
- *    it started), a missing command, an answer for another bot.
+ *  - failures: refused (the reason is read from stdout or from stderr),
+ *    broken JSON, a command that hangs (killed, with what it started), a
+ *    missing command, an answer for another bot.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'
@@ -238,11 +239,21 @@ describe('what an item says', () => {
 })
 
 describe('a read that fails', () => {
-  it('refused by Orca: failed, with what Orca said', async () => {
-    start({ bots: [{ id: 'bot-1', name: 'Mai' }], list: 'fail', modes: { '|Mai': 'fail' } })
-    const list = await failure(source.listBots())
-    expect([list.reason, list.message]).toEqual(['failed', 'made-up failure'])
-    expect((await failure(source.listItems(MAI, 0))).reason).toBe('failed')
+  // The real command puts a refusal on stdout (Orca not running, an unknown bot); stderr is read as well.
+  for (const mode of ['fail', 'fail-stderr'] as const) {
+    it(`refused by Orca, the answer on ${mode === 'fail' ? 'stdout' : 'stderr'}: failed, with what Orca said`, async () => {
+      start({ bots: [{ id: 'bot-1', name: 'Mai' }], list: mode, modes: { '|Mai': mode } })
+      const list = await failure(source.listBots())
+      expect([list.reason, list.message]).toEqual(['failed', 'made-up failure'])
+      const items = await failure(source.listItems(MAI, 0))
+      expect([items.reason, items.message]).toEqual(['failed', 'made-up failure'])
+    })
+  }
+
+  it('refused without a readable answer: failed, with the exit code', async () => {
+    start({ bots: [{ id: 'bot-1', name: 'Mai' }], list: 'crash' })
+    const err = await failure(source.listBots())
+    expect([err.reason, err.message]).toEqual(['failed', 'Orca exited with 3'])
   })
 
   it('a bot Orca does not know: failed', async () => {

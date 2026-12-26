@@ -27,7 +27,8 @@
   <p id="problem" class="problem" role="status"></p>
 </div>
 
-<main id="board" class="board" aria-label="Bảng giao ban"></main>
+<!-- tabindex: wider than a phone the board may scroll sideways, and the keyboard must reach it to do so. -->
+<main id="board" class="board" tabindex="0" aria-label="Bảng giao ban"></main>
 
 <noscript><p class="noscript">Bảng cần JavaScript để hiện việc của các bot.</p></noscript>
 </body>

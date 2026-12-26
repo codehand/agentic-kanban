@@ -7,15 +7,17 @@
  * reach the hub's share links or its event stream.
  *
  * Env:
- *   GIAO_BAN_PORT      port on 127.0.0.1 (default 4780)
- *   GIAO_BAN_ORCA_BIN  the orca command (default: the one inside Orca.app)
+ *   GIAO_BAN_PORT         port on 127.0.0.1 (default 4780)
+ *   GIAO_BAN_ORCA_BIN     the orca command (default: the one inside Orca.app)
+ *   GIAO_BAN_EXTRA_HOSTS  host names accepted besides 127.0.0.1 and localhost,
+ *                         with commas (default: none); see http.ts
  *
  * Run:  node dist/giao-ban/main.js     (from the repository root, after pnpm build)
  */
 import { resolve } from 'node:path'
 import { logger } from '../logger.js'
 import { createBoard } from './board.js'
-import { startBoardServer } from './http.js'
+import { parseExtraHosts, startBoardServer } from './http.js'
 import { createOrcaSource } from './orca-source.js'
 
 const port = Number(process.env.GIAO_BAN_PORT ?? 4780)
@@ -33,12 +35,15 @@ const board = createBoard({
 })
 
 try {
+  const extraHosts = parseExtraHosts(process.env.GIAO_BAN_EXTRA_HOSTS)
   const server = await startBoardServer({
     port,
     webDir: resolve(process.cwd(), 'giao-ban'),
     snapshot: board.snapshot,
+    extraHosts,
   })
-  logger.info({ url: `http://127.0.0.1:${port}` }, 'Giao ban board up')
+  const also = extraHosts.length > 0 ? { extraHosts } : {}
+  logger.info({ url: `http://127.0.0.1:${port}`, ...also }, 'Giao ban board up')
   board.start()
 
   const shutdown = () => {

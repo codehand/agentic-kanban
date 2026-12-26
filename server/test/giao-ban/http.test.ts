@@ -4,6 +4,10 @@
  *  - it listens on 127.0.0.1 and on no other address of the machine;
  *  - a request whose Host header is not that address gets no data (a web page
  *    reaching the board through DNS rebinding sends its own domain as Host);
+ *  - host names given as extra (the names of the Mac in the owner's tailnet)
+ *    are accepted exactly, without a port, and nothing near them; a setting
+ *    that is not a list of plain host names is an error;
+ *  - a request that came through Tailscale Funnel gets no data, whatever its Host;
  *  - no cross-origin allowance header, whatever the request sends;
  *  - read only: GET and HEAD, nothing else;
  *  - the page and its two assets are served, and nothing else from the disk;
@@ -19,7 +23,7 @@ import { networkInterfaces } from 'node:os'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { startBoardServer } from '../../src/giao-ban/http.js'
+import { parseExtraHosts, startBoardServer } from '../../src/giao-ban/http.js'
 import type { BoardSnapshot } from '../../src/giao-ban/board.js'
 
 const WEB_DIR = fileURLToPath(new URL('../../../giao-ban', import.meta.url))
@@ -66,10 +70,13 @@ interface Answer {
 }
 
 /** A request to the board with any method and any headers (fetch does not let a caller set Host). */
-function ask(path: string, opts: { method?: string; headers?: Record<string, string> } = {}): Promise<Answer> {
+function ask(
+  path: string,
+  opts: { method?: string; headers?: Record<string, string>; port?: number } = {},
+): Promise<Answer> {
   return new Promise((done, fail) => {
     const req = request(
-      { host: '127.0.0.1', port, path, method: opts.method ?? 'GET', headers: opts.headers },
+      { host: '127.0.0.1', port: opts.port ?? port, path, method: opts.method ?? 'GET', headers: opts.headers },
       (res) => {
         const chunks: Buffer[] = []
         res.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -158,6 +165,164 @@ describe('the Host header', () => {
       expect(answer).toMatch(/^HTTP\/1\.1 403 /)
       expect(answer).not.toContain(SECRET_TITLE)
     }
+  })
+})
+
+// Made-up names: a Mac called 'may-ban' in a tailnet called 'example'.
+const SHORT = 'may-ban'
+const FULL = 'may-ban.example.ts.net'
+const PATHS = ['/api/board', '/', '/board.js', '/healthz']
+
+describe('extra host names', () => {
+  let open: Server
+  let openPort: number
+
+  beforeAll(async () => {
+    open = await startBoardServer({ port: 0, webDir: WEB_DIR, snapshot: () => snapshot, extraHosts: [SHORT, FULL] })
+    openPort = (open.address() as AddressInfo).port
+  })
+
+  afterAll(async () => {
+    open.closeAllConnections()
+    await new Promise<void>((done) => open.close(() => done()))
+  })
+
+  it('without any, the names of the Mac in a tailnet get no data', async () => {
+    for (const host of [SHORT, FULL]) {
+      for (const path of PATHS) {
+        const res = await ask(path, { headers: { Host: host } })
+        expect([host, path, res.status]).toEqual([host, path, 403])
+        expect(res.body).not.toContain(SECRET_TITLE)
+      }
+    }
+  })
+
+  it('serves exactly those names, in any case of letters, and its own address as before', async () => {
+    const hosts = [SHORT, FULL, 'MAY-BAN', 'May-Ban.Example.TS.net', `127.0.0.1:${openPort}`, `localhost:${openPort}`]
+    for (const host of hosts) {
+      const res = await ask('/api/board', { port: openPort, headers: { Host: host } })
+      expect([host, res.status]).toEqual([host, 200])
+      expect(res.body).toContain(SECRET_TITLE)
+    }
+    expect((await ask('/', { port: openPort, headers: { Host: SHORT } })).body).toContain('<title>Giao ban</title>')
+  })
+
+  it('gives no data to those names with a port, to names near them, or to an IP address', async () => {
+    const hosts = [
+      `${SHORT}:80`,
+      `${SHORT}:${openPort}`,
+      `${FULL}:80`,
+      `${FULL}:${openPort}`,
+      `${FULL}.`,
+      `x${SHORT}`,
+      `${SHORT}x`,
+      'may-khac.example.ts.net',
+      'example.ts.net',
+      `${SHORT}.evil.example`,
+      `${FULL}.evil.example`,
+      'evil.example',
+      '100.64.0.7',
+      '100.64.0.7:80',
+      '[fd7a:115c:a1e0::7]',
+      '127.0.0.1',
+      'localhost',
+      `127.0.0.1:${openPort + 1}`,
+    ]
+    for (const host of hosts) {
+      for (const path of PATHS) {
+        const res = await ask(path, { port: openPort, headers: { Host: host } })
+        expect([host, path, res.status]).toEqual([host, path, 403])
+        expect(res.body).not.toContain(SECRET_TITLE)
+        expect(res.body).not.toContain('Giao ban')
+      }
+    }
+  })
+
+  it('stays read only under those names', async () => {
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+      const res = await ask('/api/board', { port: openPort, method, headers: { Host: FULL } })
+      expect([method, res.status, res.headers.allow]).toEqual([method, 405, 'GET, HEAD'])
+    }
+    const head = await ask('/api/board', { port: openPort, method: 'HEAD', headers: { Host: SHORT } })
+    expect([head.status, head.body]).toEqual([200, ''])
+  })
+
+  it('a request that came through Tailscale Funnel gets no data, also under a right name', async () => {
+    const hosts = [SHORT, FULL, `127.0.0.1:${openPort}`, `localhost:${openPort}`]
+    for (const host of hosts) {
+      for (const funnel of [{ 'Tailscale-Funnel-Request': '?1' }, { 'tailscale-funnel-request': '' }]) {
+        for (const path of PATHS) {
+          const res = await ask(path, { port: openPort, headers: { Host: host, ...funnel } })
+          expect([host, path, res.status]).toEqual([host, path, 403])
+          expect(res.body).not.toContain(SECRET_TITLE)
+          expect(res.body).not.toContain('Giao ban')
+        }
+      }
+    }
+    // The same for a board without extra names.
+    const res = await ask('/api/board', { headers: { 'Tailscale-Funnel-Request': '?1' } })
+    expect(res.status).toBe(403)
+    expect(res.body).not.toContain(SECRET_TITLE)
+  })
+})
+
+describe('the setting of the extra host names', () => {
+  it('is empty by default', () => {
+    for (const value of [undefined, '', '   ']) expect(parseExtraHosts(value)).toEqual([])
+  })
+
+  it('is a list of plain host names with commas', () => {
+    expect(parseExtraHosts(SHORT)).toEqual([SHORT])
+    expect(parseExtraHosts(`${SHORT},${FULL}`)).toEqual([SHORT, FULL])
+    expect(parseExtraHosts(' May-Ban , may-ban.EXAMPLE.ts.net ')).toEqual([SHORT, FULL])
+  })
+
+  it('is an error when one entry is not a plain host name, never an entry left out', () => {
+    const wrong = [
+      `${SHORT}:80`, // a port
+      `${FULL}:4780`,
+      '*',
+      '*.example.ts.net', // a pattern
+      'may-*',
+      '100.64.0.7', // an IP address, in every form a browser reads as one
+      '127.1',
+      '2130706433',
+      '0x7f000001',
+      'may-ban.0x7f',
+      '::1',
+      '[::1]',
+      '[fd7a:115c:a1e0::7]',
+      `${FULL}.`, // not a host name
+      `.${FULL}`,
+      'may..ban',
+      'may_ban',
+      'may ban',
+      '-may-ban',
+      'may-ban-',
+      `http://${FULL}`,
+      `${FULL}/`,
+      'máy-bàn',
+      'a'.repeat(64),
+      `${'a'.repeat(63)}.`.repeat(4), // 256 characters
+      `${SHORT},`, // an empty entry
+      `,${SHORT}`,
+      `${SHORT},,${FULL}`,
+      `${SHORT} ${FULL}`,
+      `${SHORT};${FULL}`,
+    ]
+    for (const value of wrong) {
+      expect(() => parseExtraHosts(value), value).toThrow(/^GIAO_BAN_EXTRA_HOSTS: ".*" is not a plain host name/)
+      // One wrong entry spoils a list of right ones.
+      expect(() => parseExtraHosts(`${SHORT},${value},${FULL}`), value).toThrow(/GIAO_BAN_EXTRA_HOSTS/)
+    }
+    expect(() => parseExtraHosts(`${SHORT}, 100.64.0.7`)).toThrow('GIAO_BAN_EXTRA_HOSTS: "100.64.0.7" is not')
+  })
+
+  it('takes the longest names that are still host names', () => {
+    const label = 'a'.repeat(63)
+    const longest = `${label}.${label}.${label}.${'a'.repeat(61)}` // 253 characters
+    expect(parseExtraHosts(longest)).toEqual([longest])
+    expect(() => parseExtraHosts(`${longest}a`)).toThrow(/GIAO_BAN_EXTRA_HOSTS/)
   })
 })
 

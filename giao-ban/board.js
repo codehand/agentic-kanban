@@ -17,8 +17,10 @@
     { id: 'done', label: 'Xong 24 giờ' },
   ];
   const LABELS = Object.fromEntries(STATUSES.map((s) => [s.id, s.label]));
-  // Inside a bot's column: what needs the owner first, what is finished last.
-  const BOT_ORDER = ['needs_you', 'in_progress', 'waiting', 'planned', 'done'];
+  // What needs the owner first, what is finished last: the items inside a
+  // bot's column, and the status columns of a phone, which are below each other.
+  const OWNER_FIRST = ['needs_you', 'in_progress', 'waiting', 'planned', 'done'];
+  const phone = matchMedia('(max-width: 640px)'); // the phone width of board.css
   const REASONS = {
     timeout: 'hết thời gian chờ',
     failed: 'Orca báo lỗi',
@@ -144,7 +146,12 @@
   }
 
   function statusColumns(bots, faces) {
-    return STATUSES.map((status) => {
+    // The columns are put in the page in the order they are seen, so the
+    // keyboard and a screen reader go through them in that order too.
+    const statuses = phone.matches
+      ? STATUSES.slice().sort((a, b) => OWNER_FIRST.indexOf(a.id) - OWNER_FIRST.indexOf(b.id))
+      : STATUSES;
+    return statuses.map((status) => {
       const found = [];
       bots.forEach((bot) => bot.items.forEach((item) => {
         if (item.status === status.id) found.push({ item, bot });
@@ -181,7 +188,7 @@
   function botColumns(bots, faces) {
     return bots.map((bot) => {
       const items = bot.items.slice().sort((a, b) =>
-        BOT_ORDER.indexOf(a.status) - BOT_ORDER.indexOf(b.status) || b.at - a.at);
+        OWNER_FIRST.indexOf(a.status) - OWNER_FIRST.indexOf(b.status) || b.at - a.at);
       return column({
         id: 'bot:' + bot.key,
         mark: avatar(faces[bot.key]),
@@ -245,12 +252,13 @@
     // Rebuild the columns only when what they show has changed. The time of a
     // read is shown for a bot that was not read; for the others only whether
     // they were read at all matters.
-    const next = JSON.stringify([view, snapshot.bots.map((bot) =>
+    const next = JSON.stringify([view, phone.matches, snapshot.bots.map((bot) =>
       [bot.key, bot.name, bot.machine, bot.error, bot.stale ? bot.readAt : bot.readAt !== null, bot.items])]);
     if (next === drawn) return;
     drawn = next;
     const faces = botFaces(snapshot.bots);
     const columns = view === 'bot' ? botColumns(snapshot.bots, faces) : statusColumns(snapshot.bots, faces);
+    // One step, with no layout in between: the board stays where it was scrolled to.
     $('board').replaceChildren(...columns);
   }
 
@@ -258,9 +266,11 @@
     view = next;
     history.replaceState(null, '', next === 'bot' ? '#bot' : location.pathname);
     draw();
+    $('board').scrollLeft = 0; // other columns: start at the first
   }
   $('view-status').addEventListener('click', () => setView('status'));
   $('view-bot').addEventListener('click', () => setView('bot'));
+  phone.addEventListener('change', draw); // a phone turned on its side, a window made narrow
 
   // Ask the server again and again, one request at a time, only while the page is visible.
   let busy = false;
