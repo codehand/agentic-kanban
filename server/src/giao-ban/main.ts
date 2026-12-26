@@ -11,15 +11,21 @@
  *   GIAO_BAN_ORCA_BIN     the orca command (default: the one inside Orca.app)
  *   GIAO_BAN_EXTRA_HOSTS  host names accepted besides 127.0.0.1 and localhost,
  *                         with commas (default: none); see http.ts
+ *   GIAO_BAN_RUNS_URL     the address at which another machine gives the numbers
+ *                         of the runs of a tool (default: none, and then no such
+ *                         request is ever made); see runs-source.ts
  *
  * Run:  node dist/giao-ban/main.js     (from the repository root, after pnpm build)
  */
+import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { logger } from '../logger.js'
 import { createBoard } from './board.js'
 import { createDetail } from './detail.js'
 import { parseExtraHosts, startBoardServer } from './http.js'
 import { createOrcaSource } from './orca-source.js'
+import { createRuns, keepFileOf, keptFrom } from './runs.js'
+import { parseRunsUrl, readRuns } from './runs-source.js'
 
 const port = Number(process.env.GIAO_BAN_PORT ?? 4780)
 
@@ -35,19 +41,34 @@ const board = createBoard({
   },
 })
 
-// What is inside an item is read only while a page asks for it. Of a failed
-// read only its kind is logged: never what Orca said, an item or a worker.
-const detail = createDetail({
-  board,
-  source,
-  onChange: (what, failure) => {
-    if (failure === null) logger.info({ what }, 'read again')
-    else logger.warn({ what, ...failure }, 'not read; the detail keeps the last data')
-  },
-})
-
 try {
   const extraHosts = parseExtraHosts(process.env.GIAO_BAN_EXTRA_HOSTS)
+
+  // The numbers of the runs on another machine, when an address is set. The
+  // address is in no log: only that a read failed, and how.
+  const runsUrl = parseRunsUrl(process.env.GIAO_BAN_RUNS_URL)
+  const runs = runsUrl
+    ? createRuns({
+        read: () => readRuns(runsUrl),
+        keep: { file: keepFileOf(homedir(), port), from: keptFrom(runsUrl) },
+        onChange: (reason) => {
+          if (reason === null) logger.info({ what: 'numbers of runs' }, 'read again')
+          else logger.warn({ what: 'numbers of runs', reason }, 'not read; the cards keep the last numbers')
+        },
+      })
+    : undefined
+
+  // What is inside an item is read only while a page asks for it. Of a failed
+  // read only its kind is logged: never what Orca said, an item or a worker.
+  const detail = createDetail({
+    board,
+    source,
+    runs,
+    onChange: (what, failure) => {
+      if (failure === null) logger.info({ what }, 'read again')
+      else logger.warn({ what, ...failure }, 'not read; the detail keeps the last data')
+    },
+  })
   const server = await startBoardServer({
     port,
     webDir: resolve(process.cwd(), 'giao-ban'),
@@ -58,9 +79,11 @@ try {
   const also = extraHosts.length > 0 ? { extraHosts } : {}
   logger.info({ url: `http://127.0.0.1:${port}`, ...also }, 'Giao ban board up')
   board.start()
+  runs?.start()
 
   const shutdown = () => {
     board.stop()
+    runs?.stop()
     source.stop()
     server.closeAllConnections()
     server.close(() => process.exit(0))

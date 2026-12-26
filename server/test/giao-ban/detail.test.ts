@@ -14,13 +14,18 @@
  *  - a worker's steps: newest first, a page at a time, and what was seen
  *    while the card is open stays, though the source gives the newest part only;
  *  - a worker that has ended is not read again and again;
- *  - what nobody asks for any more is forgotten.
+ *  - what nobody asks for any more is forgotten;
+ *  - the runs of a tool on another machine: a card gets its own, an address
+ *    that belongs to one of them is not given as a link as well, and without
+ *    such runs nothing changes.
  *
  * The source here is made up in memory; orca-detail.test.ts reads the real
  * command line shape. All names are invented.
  */
 import { describe, it, expect, beforeEach } from 'vitest'
 import { createDetail, STEPS_PAGE, type DetailService } from '../../src/giao-ban/detail.js'
+import { createRuns } from '../../src/giao-ban/runs.js'
+import { checkAnswer } from '../../src/giao-ban/runs-source.js'
 import {
   SourceError,
   type DetailSource,
@@ -33,6 +38,7 @@ import {
   type SourceWorkerLog,
   type SourceWorkerState,
 } from '../../src/giao-ban/source.js'
+import { answer as runsAnswer, ms, run, runUrl, taskLink } from './made-up-runs.js'
 
 const OTHER = { name: 'Máy phụ', on: 'May Phu' }
 const MAI: SourceBot = { id: 'bot-1', name: 'Mai', machine: null }
@@ -566,5 +572,87 @@ describe("a worker's steps", () => {
     expect(texts(rest)).toEqual(range(90, 41))
     expect(rest.more).toBe(false)
     expect(src.calls).toEqual(['item |item-a', 'state |ctx_1', 'log |ctx_1'])
+  })
+})
+
+describe('the runs of a tool on another machine', () => {
+  const tasks = (n: number) => ({ kind: 'url' as const, text: taskLink(n) })
+  const other = { kind: 'url' as const, text: 'https://example.org/so-tay/ban-ve' }
+
+  /** The detail with numbers of runs read from a made-up machine: what it answers, or the failure of the read. */
+  async function withRuns(made: Parameters<typeof runsAnswer>[0] | Error): Promise<DetailService> {
+    const runs = createRuns({
+      read: async () => {
+        if (made instanceof Error) throw made
+        return checkAnswer(runsAnswer(made))
+      },
+      pollMs: 3_600_000,
+      now: () => ms(60) + 5_000,
+    })
+    runs.start()
+    await new Promise((done) => setImmediate(done))
+    runs.stop()
+    return createDetail({ board: { find: (botKey, itemId) => (onBoard.has(`${botKey}|${itemId}`) ? { bot: MAI, names: new Map([['bot-1', 'Mai']]) } : null) }, source: src.source, runs, now: () => clock })
+  }
+
+  beforeEach(() => {
+    src.items.set('item-a', detailOf({
+      urls: [taskLink(1), other.text, runUrl(2)],
+      events: [
+        event('made', { to: 'planned', links: [other, tasks(1)] }),
+        event('linked', { links: [tasks(1), { kind: 'url', text: runUrl(2) }] }),
+        event('linked', { links: [tasks(1), { kind: 'timer', text: 'Xem lại' }, { kind: 'url', text: null }] }),
+        event('linked', { links: [{ kind: 'url', text: taskLink(7) }] }),
+        event('commented', { text: `Xem ${taskLink(1)}` }),
+      ],
+    }))
+    src.items.set('item-b', detailOf({ urls: [other.text], events: [event('linked', { links: [other] })] }))
+  })
+
+  it('a card gets its own runs; an address that belongs to one of them is no link under it or in its history', async () => {
+    const withThem = await withRuns([run(3), run(2, { title: 'Lượt hai' }), run(1, { title: 'Lượt một' })])
+    const got = (await withThem.item(KEY.mai, 'item-a'))!.detail!
+    expect(got.runs).toMatchObject({ name: 'lò rèn', where: 'Máy xưởng', readAt: ms(60), old: null })
+    expect(got.runs!.jobs.map((job) => [job.number, job.runs.map((r) => r.title)])).toEqual([[2, ['Lượt hai']], [1, ['Lượt một']]])
+    expect(got.runsNeverRead).toBe(false)
+    expect(got.urls).toEqual([other.text])
+    // Newest first. The entry that linked runs and nothing else is gone; a link to a run that is not this card's stays.
+    expect(got.events.map((e) => [e.kind, e.links])).toEqual([
+      ['commented', []],
+      ['linked', [{ kind: 'url', text: taskLink(7) }]],
+      ['linked', [{ kind: 'timer', text: 'Xem lại' }, { kind: 'url', text: null }]],
+      ['made', [other]],
+    ])
+    // What a bot wrote is its own text: an address in a note is not taken out.
+    expect(got.events[0]!.text).toBe(`Xem ${taskLink(1)}`)
+    // Nothing of a run that is not this card's; and a card without runs is as it always was.
+    expect(JSON.stringify(got)).not.toContain('Today the demo')
+    const plain = (await withThem.item(KEY.lan, 'item-b'))!.detail!
+    expect([plain.runs, plain.runsNeverRead, plain.urls, plain.events.map((e) => e.links)]).toEqual([null, false, [other.text], [[other]]])
+  })
+
+  it('never read: the links stay as they are, and the card is told that no numbers were read', async () => {
+    const never = await withRuns(new SourceError('timeout', 'made-up'))
+    const got = (await never.item(KEY.mai, 'item-a'))!.detail!
+    expect([got.runs, got.runsNeverRead]).toEqual([null, true])
+    expect(got.urls).toEqual([taskLink(1), other.text, runUrl(2)])
+    expect(got.events).toHaveLength(5)
+    expect(got.events[3]!.links).toEqual([tasks(1), { kind: 'url', text: runUrl(2) }])
+    // A card with no address that could be a run is told nothing.
+    expect((await never.item(KEY.lan, 'item-b'))!.detail!.runsNeverRead).toBe(false)
+  })
+
+  it('no such tool is set: no runs, nothing said, every link as it is', async () => {
+    const got = (await detail.item(KEY.mai, 'item-a'))!.detail!
+    expect([got.runs, got.runsNeverRead]).toEqual([null, false])
+    expect(got.urls).toEqual([taskLink(1), other.text, runUrl(2)])
+    expect(got.events).toHaveLength(5)
+  })
+
+  it('an item that is not on the board gets nothing, runs or not', async () => {
+    const withThem = await withRuns([run(1)])
+    src.items.set('item-x', detailOf({ urls: [taskLink(1)] }))
+    expect(await withThem.item(KEY.mai, 'item-x')).toBeNull()
+    expect(src.calls).toEqual([])
   })
 })

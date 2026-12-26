@@ -173,7 +173,8 @@ build that module.
 - **Read only.** It runs two Orca commands, `orca bot list` and
   `orca bot item list`, every 30 seconds, and three more only while a card is
   open ([below](#what-is-inside-a-card)). It creates, changes, answers and
-  closes nothing.
+  closes nothing. If you say so, it also reads the runs of a tool from one
+  address of another machine ([below](#the-runs-of-a-tool-on-another-machine)).
 - **This Mac only**, unless you open it to your own tailnet for your phone
   ([below](#on-your-phone-tailscale)). It listens on `127.0.0.1` and has no
   login. A request whose `Host` header is not `127.0.0.1:<port>` or
@@ -247,6 +248,112 @@ tab, the place and what was opened.
   Everything else stays as it is written: lists, headings and tables, a mark
   that is not closed, and `[words](…)` to anything that is not a web address.
 
+### The runs of a tool on another machine
+A bot may hand work to a tool on another machine of yours that does it in
+runs: plan, code, build, test, judge, review, approval, merge. When that
+machine gives the numbers of its runs at an address
+([the contract](#what-the-other-machine-gives-version-1) is below), a card that
+links to such runs shows them. Nothing of this is on unless you give the board
+the address:
+```bash
+scripts/giao-ban/launchagent.sh runs-on http://<machine>/runs.json   # an http or https address
+scripts/giao-ban/launchagent.sh runs-off                             # stop, and forget the last numbers
+```
+or `GIAO_BAN_RUNS_URL` for a board started by hand. Without an address the
+board asks no other machine anything and looks as it did before.
+
+- **Which run belongs to which card.** A run belongs to a card when a link of
+  the card's item in Orca holds the run's `id` or the `id` of its task, as a
+  whole UUID (a piece of one, or one inside a longer word, does not count).
+  Such a link is then shown with the run, not again under `Liên kết` or in
+  `Lịch sử`. Two runs of one task are one `Việc`; they are numbered by when
+  they started, the newest first.
+- **What a card shows.** A first tab with the tool's name, open when the card
+  is opened. Each run with its state, the first line of what was asked, and
+  its own numbers: rounds, minutes (to its end, else to the time the numbers
+  were read), money, criteria that passed. A run at work shows its steps; a
+  log follows, newest first, with all but the two newest rounds folded. The
+  link to the run says on which machine it opens. Every word about the tool
+  comes from its own data; a value the board does not know is shown as
+  `không rõ`.
+- **Only to look at.** Nothing approves, sends back, starts or stops a run.
+- **How it is read.** By the board's server, never by the page: one `GET` to
+  the address, 30 seconds after the answer before (the other machine renews
+  its numbers that often). It gets 10 seconds, 1 MB counted while it is read,
+  and no redirect is followed. What comes back is treated as a stranger's
+  data: an answer that is not JSON, not version 1 or not in the shape is a
+  failed read; every field is picked by name and checked; free text is cut,
+  masked like every other text, and never becomes a link, a mark or HTML; an
+  address must be `http` or `https`.
+- **Numbers that are not of now.** When the read fails, when the other machine
+  names a problem, or when its own read is more than 2 minutes ago, the card
+  keeps the last numbers and says `Số liệu lần cuối, lúc …`, with the reason.
+  An answer in which that machine has never read its tool replaces nothing.
+  While no numbers were ever read, links to runs stay ordinary links and the
+  card says so.
+- **After a restart.** The last answer with numbers is kept in
+  `~/Library/Application Support/giao-ban/runs-<port>.json`, for you alone
+  (`0600`), written whole and then put in place. It holds only what the check
+  let through and goes through the check again when it is read. `runs-off` and
+  `remove` delete it.
+- **What does not change.** `GET` and `HEAD` only, `127.0.0.1` only, the same
+  content security policy (the page can still call only its own server), the
+  phone, the allow-list, and the Orca commands. The address stands in the
+  LaunchAgent only: it is in no answer and in no log.
+
+#### What the other machine gives (version 1)
+`GET <address>`, JSON in UTF-8, under 1 MB. The numbers below are made up.
+```json
+{
+  "version": 1,
+  "name": "name of the tool",
+  "where": "name of the machine",
+  "readAt": "2026-01-02T03:04:05Z",
+  "problem": null,
+  "runs": [{
+    "id": "11111111-1111-4111-8111-111111111111",
+    "task": "22222222-2222-4222-8222-222222222222",
+    "title": "Today the demo prints the total twice",
+    "state": "done",
+    "merge": "merged",
+    "step": null,
+    "round": 2,
+    "startedAt": "2026-01-02T02:40:00Z",
+    "finishedAt": "2026-01-02T02:58:00Z",
+    "costUsd": 1.25,
+    "criteria": {"pass": 3, "total": 3},
+    "reason": null,
+    "url": "http://localhost:1234/executions/11111111-1111-4111-8111-111111111111",
+    "log": [
+      {"at": "2026-01-02T02:59:00Z", "kind": "merged"},
+      {"at": "2026-01-02T02:58:00Z", "kind": "approved", "by": "ana"},
+      {"at": "2026-01-02T02:55:00Z", "kind": "round", "round": 2, "stopped": null, "criteria": {"pass": 3, "total": 3}, "findings": 0, "next": "approval"},
+      {"at": "2026-01-02T02:47:00Z", "kind": "round", "round": 1, "stopped": "review", "criteria": {"pass": 3, "total": 3}, "findings": 2, "next": "code"},
+      {"at": "2026-01-02T02:40:00Z", "kind": "started"}
+    ]
+  }]
+}
+```
+- `readAt`: when that machine last read its tool; `null` when it never has
+  (then `runs` is empty). `problem`: `null`, `unreachable` or `refused`; with
+  one, `runs` and `readAt` are of the last good read.
+- `runs`: the newest first. `title`: the first line of what was asked.
+- `state`: `queued`, `running`, `waiting`, `done`, `failed`, `cancelled`.
+  `merge`: `null`, `pending`, `merged`, `failed`. `step`, the one at work:
+  `plan`, `code`, `build`, `test`, `judge`, `review`, `approval`, `merge`, or
+  `null`. A run in the queue may have `startedAt` `null` and `round` 0.
+- `round`: how often code was written. `criteria`: the last judging, or `null`.
+  `costUsd`: `null` when there is none to show.
+- `reason`: `null` or one of `cancelled`, `expired`, `coding_failed`,
+  `unverified`, `baseline_moved`, `merge_conflict`, `gate_red`, `error`.
+- `log`, newest first. `kind`: `started`, `round`, `approved`, `rejected`,
+  `merged`, `merge_failed`, `failed`, `cancelled`. For a `round`: `at` is when
+  it ended, `stopped` the step that stopped it (`code`, `build`, `test`,
+  `judge`, `review`) or `null`, `findings` what a reviewer raised or `null`,
+  `next` one of `code`, `approval`, `end`.
+- Times are UTC with a `Z`. A field the board does not know is left out; a
+  field that is taken away or changes its meaning needs a new `version`.
+
 ### Run it
 ```bash
 pnpm install        # with a Node that cannot build better-sqlite3: add --ignore-scripts
@@ -258,7 +365,7 @@ node dist/giao-ban/main.js          # -> http://127.0.0.1:4780
 ```bash
 scripts/giao-ban/launchagent.sh install   # start now, and again at every login
 scripts/giao-ban/launchagent.sh off       # switch it off; it stays off after a restart
-scripts/giao-ban/launchagent.sh remove    # remove it: LaunchAgent and log deleted
+scripts/giao-ban/launchagent.sh remove    # remove it: LaunchAgent, log and kept numbers of runs deleted
 ```
 `install` writes `~/Library/LaunchAgents/<label>.plist`, which runs the board
 from this checkout and starts it again when it stops; the log is
@@ -330,6 +437,7 @@ in the tailnet from `tailscale status --json` (a short and a full one, say
 | `GIAO_BAN_PORT` | `4780` | Port on `127.0.0.1`. |
 | `GIAO_BAN_ORCA_BIN` | the `orca` inside `/Applications/Orca.app` | The Orca command to read with. |
 | `GIAO_BAN_EXTRA_HOSTS` | none | Host names the board answers to besides `127.0.0.1` and `localhost`: plain names with commas, no port. `phone-on` sets it. A value that is not such a list stops the board at start. |
+| `GIAO_BAN_RUNS_URL` | none | The address at which another machine gives [the runs of a tool](#the-runs-of-a-tool-on-another-machine): `http` or `https`, without a name, a password, a `?` or a `#`. `runs-on` sets it. Anything else stops the board at start. |
 | `GIAO_BAN_LABEL` | `com.agentic-kanban.giao-ban` | Label of the LaunchAgent (script only). |
 | `NODE` | first `node` on `PATH` | The Node the LaunchAgent runs (script only). |
 

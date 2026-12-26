@@ -34,6 +34,15 @@
  * same sizes, light and dark, with axe. The server's own detail code
  * (detail.ts) answers, on a made-up source.
  *
+ * The runs of a tool on another machine (the third part): a card that links
+ * to such runs has a first tab with the tool's name and opens on it; each
+ * run with its state, what was asked, its own numbers, its steps while it is
+ * at work and its log, older rounds folded; pieces of work numbered by when
+ * they started; numbers that are not of now say so, and so does a card whose
+ * numbers were never read; what the board does not know is "không rõ"; what
+ * was asked is text and nothing more; the reader's tab stays. The server's
+ * own code (runs.ts) picks the runs of a card, from a made-up other machine.
+ *
  * All names and titles are invented.
  *
  * Run, in the browser engine of Chrome and in that of an iPhone:
@@ -49,6 +58,9 @@ import { fileURLToPath } from 'node:url';
 import { startBoardServer } from '../../server/src/giao-ban/http';
 import type { BoardBot, BoardItem, BoardSnapshot } from '../../server/src/giao-ban/board';
 import { createDetail, type DetailService } from '../../server/src/giao-ban/detail';
+import { createRuns, type Runs } from '../../server/src/giao-ban/runs';
+import { checkAnswer } from '../../server/src/giao-ban/runs-source';
+import { madeUpRuns, runUrl, taskLink, type Row } from '../../server/test/giao-ban/made-up-runs';
 import {
   SourceError,
   type DetailSource,
@@ -217,11 +229,45 @@ function makeDetail(): DetailService {
       },
     },
     source,
+    runs: runs ?? undefined,
     freshMs: 0, // every request of the page reads the made-up source: a test changes it and sees the page follow
     endedFreshMs: 0,
   });
 }
 let detail: DetailService;
+
+// ---- the runs of a tool on another machine: a made-up one, read by the server's own code ----
+
+/** The made-up day of the runs: its minute 60 is now, and that is when the made-up machine read its tool. */
+const made = madeUpRuns(NOW - 60 * MINUTE);
+/** What the made-up machine answers, or the failure of the read. */
+let machine: Row | Error;
+/** The numbers the board holds; null while no such machine is set, as on a board without that setting. */
+let runs: Runs | null;
+/** The clock of the board for these numbers; null for the real one. */
+let runsClock: number | null;
+
+/**
+ * The board reads the made-up machine now, as it would every 30 s: `next` is
+ * what the machine answers from here on. The first call is the setting itself.
+ */
+async function readMachine(next: Row | Error): Promise<void> {
+  machine = next;
+  if (!runs) {
+    runs = createRuns({
+      read: async () => {
+        if (machine instanceof Error) throw machine;
+        return checkAnswer(machine);
+      },
+      pollMs: 3_600_000,
+      now: () => runsClock ?? Date.now(),
+    });
+    detail = makeDetail();
+  }
+  runs.stop();
+  runs.start();
+  await new Promise((done) => setImmediate(done));
+}
 
 async function startServer(port = 0): Promise<void> {
   server = await startBoardServer({
@@ -246,6 +292,9 @@ test.beforeEach(() => {
   logs = new Map();
   states = new Map();
   reads = [];
+  runs?.stop();
+  runs = null;
+  runsClock = null;
   detail = makeDetail();
 });
 
@@ -806,6 +855,50 @@ function withFilterWork(): void {
   logs.set('w-cu', { steps: stepsOf(1, 4), omitted: false, live: false });
 }
 
+/** A long run that is done and merged: six rounds, 73 minutes, sent back once. Made-up task 1. */
+function longRun(): Row {
+  const { at, round, run } = made;
+  return run(1, {
+    title: 'Today the search finds no author whose name has a mark above a letter',
+    round: 6,
+    startedAt: at(-15),
+    finishedAt: at(58),
+    costUsd: 8.4,
+    criteria: { pass: 4, total: 4 },
+    log: [
+      { at: at(59), kind: 'merged' },
+      { at: at(58), kind: 'approved', by: 'ana' },
+      round(6, 55, { criteria: { pass: 4, total: 4 }, findings: 1, next: 'approval' }),
+      { at: at(47), kind: 'rejected', by: 'ana' },
+      round(5, 41, { criteria: { pass: 4, total: 4 }, next: 'approval' }),
+      round(4, 31, { criteria: { pass: 4, total: 4 } }),
+      round(3, 22, { criteria: { pass: 3, total: 4 }, stopped: 'judge', findings: null }),
+      round(2, 12, { criteria: null, stopped: 'test', findings: null }),
+      round(1, 2, { criteria: { pass: 4, total: 4 }, findings: 3 }),
+      { at: at(-15), kind: 'started' },
+    ],
+  });
+}
+
+/** The runs of the card SEARCH: one at work (task 2), the long one (task 1) and an earlier try of it that was given up. */
+async function withRunsOfSearch(): Promise<void> {
+  const { at, run, running, answer } = made;
+  inside.set(SEARCH, insideOf({
+    doneMeans: 'Xong khi tìm được sách theo tên tác giả, có dấu hay không dấu.',
+    urls: [taskLink(1), 'https://example.org/thu-vien/ban-ve', taskLink(2)],
+    events: [
+      happened('made', { to: 'planned', actor: { kind: 'bot', botId: 'Sen' } }),
+      happened('linked', { actor: { kind: 'bot', botId: 'Sen' }, links: [{ kind: 'url', text: taskLink(1) }, { kind: 'url', text: taskLink(2) }] }),
+      happened('status', { actor: { kind: 'bot', botId: 'Sen' }, from: 'planned', to: 'in_progress', text: 'lò rèn đang chạy việc 2' }),
+    ],
+  }));
+  await readMachine(answer([
+    running(3, 'code', 59, { task: made.run(2).task, title: 'Today the list of authors is sorted without regard to marks' }),
+    longRun(),
+    run(4, { task: made.run(1).task, title: 'Today the search finds no author whose name has a mark above a letter', state: 'cancelled', merge: null, reason: 'expired', round: 1, startedAt: at(-40), finishedAt: at(-30), costUsd: 0.4, criteria: null, url: runUrl(4), log: [{ at: at(-30), kind: 'cancelled' }, { at: at(-40), kind: 'started' }] }),
+  ]));
+}
+
 const cardOf = (page: Page, title: string) => page.locator('.card', { has: page.getByRole('button', { name: title, exact: true }) });
 const panel = (page: Page) => page.locator('#detail');
 const historyRows = (page: Page) => page.locator('#panel-history .log > li');
@@ -1347,6 +1440,7 @@ test.describe('Giao ban board: what is inside a card', () => {
     const named = [
       '[https://example.org/ngan-hang](https://example.net/khac)',
       '[example.org](https://example.net/khac)',
+      '[example.org/khac](https://example.net/khac)', // the same path on another host is another address
       '[xem 10.0.0.7:8080 nhé](https://example.net/khac)',
       '[ngân-hàng.example](https://example.net/khac)',
       '[README.md](https://example.org/kho/README.md)', // a file name reads like an address too
@@ -1376,10 +1470,12 @@ test.describe('Giao ban board: what is inside a card', () => {
       ],
       plain: true,
     });
+    await historyRows(page).nth(1).getByRole('button', { name: 'Xem thêm' }).click(); // it is long
     expect(await shownIn(historyRows(page).nth(1).locator('.body'))).toEqual({
       text: [
         'https://example.org/ngan-hang (https://example.net/khac)',
         'example.org (https://example.net/khac)',
+        'example.org/khac (https://example.net/khac)',
         'xem 10.0.0.7:8080 nhé (https://example.net/khac)',
         'ngân-hàng.example (https://example.net/khac)',
         'README.md (https://example.org/kho/README.md)',
@@ -1390,6 +1486,7 @@ test.describe('Giao ban board: what is inside a card', () => {
       bold: [],
       code: [],
       links: [
+        ['https://example.net/khac', 'https://example.net/khac'],
         ['https://example.net/khac', 'https://example.net/khac'],
         ['https://example.net/khac', 'https://example.net/khac'],
         ['https://example.net/khac', 'https://example.net/khac'],
@@ -1459,6 +1556,30 @@ test.describe('Giao ban board: what is inside a card', () => {
       links: [['bản vẽ', 'https://example.org/ve']],
       plain: true,
     });
+  });
+
+  test('a long row of marks after an address is read once: thirty such notes open as fast as any', async ({ page }) => {
+    // As long as a note can be. Read from every mark in the row, one of these takes more than half a second.
+    const marks = ')'.repeat(19_900);
+    const inside20k = `https://example.org/a${marks}b`; // one address to its last letter
+    const before20k = `Xem https://example.org/a${marks}`; // an address, and marks that are not part of it
+    const others = ['.', '”', ']', '!?;:,'].map((mark) => `https://example.org/a${mark.repeat(19_900 / mark.length)}b`);
+    inside.set(FILTER, insideOf({
+      events: [inside20k, before20k, ...others, ...Array.from({ length: 24 }, () => inside20k)].map((text) => happened('commented', { text })).reverse(),
+    }));
+    await page.goto(baseUrl);
+    const started = Date.now();
+    await cardOf(page, FILTER).getByRole('button').click();
+    await expect(historyRows(page)).toHaveCount(30);
+    expect(Date.now() - started).toBeLessThan(5000);
+
+    // And they are read as any other: the address to its last letter is one link, the marks after an address are text.
+    const [whole, cut] = [historyRows(page).nth(0), historyRows(page).nth(1)];
+    await whole.getByRole('button', { name: 'Xem thêm' }).click();
+    expect(await whole.getByRole('link').evaluateAll((links) => links.map((link) => [link.textContent!.length, link.textContent!.slice(0, 22), link.textContent!.slice(-2)]))).toEqual([[inside20k.length, 'https://example.org/a)', ')b']]);
+    await cut.getByRole('button', { name: 'Xem thêm' }).click();
+    await expect(cut.getByRole('link')).toHaveText(['https://example.org/a']);
+    expect(await cut.locator('.body').evaluate((body) => body.textContent!.length)).toBe(before20k.length);
   });
 
   test('refreshes itself, and keeps the tab, the place it was scrolled to, and what was opened or loaded', async ({ page }) => {
@@ -1760,6 +1881,7 @@ test.describe('Giao ban board: what is inside a card', () => {
         const page = await context.newPage();
         current = eightBots(true);
         withFilterWork();
+        await withRunsOfSearch();
         inside.set(COVER, insideOf({
           asks: true,
           wait: { text: 'Đợi bạn chọn ảnh', at: NOW - 30 * MINUTE },
@@ -1803,7 +1925,7 @@ test.describe('Giao ban board: what is inside a card', () => {
           expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(scrolledTo);
 
           if (touch) {
-            const targets = ['#detail-close', '.tabs button', '#panel-tools .earlier'];
+            const targets = ['#detail-close', '.tabs button:not([hidden])', '#panel-tools .earlier']; // the tab of runs is not there on this card
             for (const px of (await Promise.all(targets.map((selector) => heights(page, selector)))).flat()) {
               expect(px).toBeGreaterThanOrEqual(44);
             }
@@ -1822,6 +1944,22 @@ test.describe('Giao ban board: what is inside a card', () => {
           await expect(fact(page, 'Cần bạn trả lời').locator('.options li')).toHaveCount(2);
           expect(await panel(page).evaluate((box) => box.scrollWidth <= box.clientWidth)).toBe(true);
           expect(await violations(page)).toEqual([]);
+
+          // The runs of a tool on another machine, at this size: one at work with its steps, one done with its log.
+          await page.getByRole('button', { name: 'Đóng' }).click(); // on a phone the detail covers the cards
+          await expect(panel(page)).toBeHidden();
+          await openCard(page, SEARCH);
+          await expect(page.getByRole('tab', { name: 'lò rèn' })).toHaveAttribute('aria-selected', 'true');
+          await expect(page.locator('#panel-runs .run')).toHaveCount(3);
+          await page.locator('#panel-runs .fold').click();
+          expect(await panel(page).evaluate((box) => box.scrollWidth <= box.clientWidth)).toBe(true);
+          expect(await violations(page)).toEqual([]);
+          // The eight steps in one row, on a phone in two.
+          const stepTops = await page.locator('#panel-runs .steps').first().locator('li').evaluateAll((steps) => steps.map((step) => Math.round(step.getBoundingClientRect().top)));
+          expect(new Set(stepTops).size).toBe(phone ? 2 : 1);
+          if (touch) {
+            for (const px of await heights(page, '.tabs button:not([hidden]), #panel-runs .fold')) expect(px).toBeGreaterThanOrEqual(44);
+          }
         } finally {
           await context.close();
         }
@@ -1841,6 +1979,8 @@ test.describe('Giao ban board: what is inside a card', () => {
       { name: 'detail-phone-dark-tools', width: 390, height: 844, scheme: 'dark', card: FILTER, tab: 'Công cụ' },
       { name: 'detail-desktop-light-markdown', width: 1440, height: 900, scheme: 'light', card: SEARCH, tab: 'Lịch sử' },
       { name: 'detail-phone-dark-markdown', width: 390, height: 844, scheme: 'dark', card: SEARCH, tab: 'Công cụ' },
+      { name: 'detail-desktop-light-runs', width: 1440, height: 900, scheme: 'light', card: SEARCH, tab: 'lò rèn' },
+      { name: 'detail-phone-dark-runs', width: 390, height: 844, scheme: 'dark', card: SEARCH, tab: 'lò rèn' },
     ] as const;
     for (const shot of shots) {
       const context = await browser.newContext({ viewport: { width: shot.width, height: shot.height }, colorScheme: shot.scheme, deviceScaleFactor: 2 });
@@ -1888,6 +2028,8 @@ test.describe('Giao ban board: what is inside a card', () => {
           { key: 's3', at: NOW - 61 * MINUTE, kind: 'say', tool: null, state: null, text: said.split('\n').slice(0, 2).join('\n') },
         ],
       });
+      // The same card with runs of a made-up tool on a made-up machine, for the two pictures of that part.
+      if (shot.tab === 'lò rèn') await withRunsOfSearch();
       await page.goto(baseUrl);
       await openCard(page, shot.card);
       await page.getByRole('tab', { name: shot.tab }).click();
@@ -1916,3 +2058,452 @@ test.describe('Giao ban board: what is inside a card', () => {
     expect((await places(page)).detail).toEqual({ left: 0, top: 0, right: 440, bottom: 956 });
   });
 });
+
+// ---- the runs of a tool on another machine ----
+
+const runsPanel = (page: Page) => page.locator('#panel-runs');
+const runBlocks = (page: Page) => page.locator('#panel-runs .run');
+/** The numbers of a run as they are read: the number, then what it counts. */
+const numsOf = (run: Locator) =>
+  run.locator('.nums div').evaluateAll((pairs) => pairs.map((pair) => `${pair.querySelector('dd')!.textContent} ${pair.querySelector('dt')!.textContent}`));
+/** The lines of a run's log that are in sight: its time and what it says. */
+const logOf = (run: Locator) => run.locator('.runlog:visible li').evaluateAll((rows) => rows.map((row) => `${row.firstElementChild!.textContent} ${row.lastElementChild!.textContent}`));
+const tabNames = (page: Page) => page.locator('.tabs [role=tab]:visible').allTextContents();
+
+test.describe('Giao ban board: the runs of a tool on another machine', () => {
+  test('a card with runs has a first tab with the name of the tool and opens on it; its links to the runs are not shown again', async ({ page }) => {
+    await withRunsOfSearch();
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+
+    expect(await tabNames(page)).toEqual(['lò rèn', 'Lịch sử', 'Công cụ']);
+    await expect(page.getByRole('tab', { name: 'lò rèn' })).toHaveAttribute('aria-selected', 'true');
+    await expect(runsPanel(page)).toBeVisible();
+    await expect(page.locator('#panel-history')).toBeHidden();
+    await expect(runsPanel(page).locator('.note')).toHaveText(`Số liệu của lò rèn trên Máy xưởng, lúc ${hhmm(NOW)}`);
+    await expect(runsPanel(page).locator('.note')).not.toHaveClass(/warn/);
+    // The newest piece of work first; one task with two runs is one piece of work, its newest run first.
+    await expect(runBlocks(page).locator('h3')).toHaveText(['Việc 2', 'Việc 1, lượt 2', 'Việc 1, lượt 1']);
+    await expect(runsPanel(page).locator('section.job')).toHaveCount(2);
+
+    // The links that name the runs are under neither 'Liên kết' nor 'Lịch sử'; the other link is.
+    await expect(fact(page, 'Liên kết').getByRole('link')).toHaveText(['example.org/thu-vien/ban-ve']);
+    await page.getByRole('tab', { name: 'Lịch sử' }).click();
+    await expect(historyRows(page).locator('.what')).toHaveText(['Sen chuyển sang Đang làm', 'Sen tạo việc']);
+    expect(await panel(page).getByRole('link').evaluateAll((links) => links.filter((link) => /tasks|executions/.test(link.getAttribute('href')!)).length)).toBe(0);
+    // No worker in Orca did this work: 'Công cụ' says where to look.
+    await page.getByRole('tab', { name: 'Công cụ' }).click();
+    await expect(page.locator('#panel-tools')).toHaveText('Việc này không có worker trong Orca. lò rèn làm, xem ở phần lò rèn.');
+
+    // A card without runs is as it always was: two tabs, and it opens on its history.
+    await openCard(page, FILTER);
+    expect(await tabNames(page)).toEqual(['Lịch sử', 'Công cụ']);
+    await expect(page.getByRole('tab', { name: 'Lịch sử' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#tab-runs')).toBeHidden();
+    await expect(runsPanel(page)).toBeHidden();
+    await expect(runsPanel(page)).toBeEmpty();
+    await page.getByRole('tab', { name: 'Công cụ' }).click();
+    await expect(page.locator('#panel-tools')).toHaveText('Bot tự làm việc này, không có nhật ký công cụ.');
+    // And back on the card with runs, it opens on them again.
+    await openCard(page, SEARCH);
+    await expect(page.getByRole('tab', { name: 'lò rèn' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('each run: its state, what was asked, its own numbers, its steps while it is at work, and its log with the older rounds folded', async ({ page }) => {
+    await withRunsOfSearch();
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+    const [atWork, long, givenUp] = [runBlocks(page).nth(0), runBlocks(page).nth(1), runBlocks(page).nth(2)];
+
+    // At work: the steps, the one that runs marked, and no number it does not have yet.
+    await expect(atWork.locator('.st')).toHaveText('Đang chạy');
+    await expect(atWork.locator('.st .dot')).toHaveAttribute('data-run', 'running');
+    await expect(atWork.locator('.goal')).toHaveText('Today the list of authors is sorted without regard to marks');
+    expect(await numsOf(atWork)).toEqual(['1 vòng', '1 phút', '0,03 USD']);
+    await expect(atWork.locator('.steps li')).toHaveText(['Kế hoạch', 'Viết code', 'Build', 'Test', 'Chấm', 'Soát lỗi', 'Duyệt', 'Gộp']);
+    await expect(atWork.getByRole('list', { name: 'Các bước của việc 2' })).toBeVisible();
+    expect(await atWork.locator('.steps li').evaluateAll((steps) => steps.map((step) => `${step.className}${step.getAttribute('aria-current') ?? ''}`))).toEqual(['done', 'nowstep', '', '', '', '', '', '']);
+    expect(await logOf(atWork)).toEqual([`${hhmm(made.ms(59))} Bắt đầu`]);
+
+    // Done and merged: the numbers of this run alone, and its log, newest first.
+    await expect(long.locator('.st')).toHaveText('Đã gộp');
+    await expect(long.locator('.st .dot')).toHaveAttribute('data-run', 'done');
+    expect(await numsOf(long)).toEqual(['6 vòng', '73 phút', '8,40 USD', '4/4 tiêu chí đạt']);
+    await expect(long.locator('.steps')).toHaveCount(0);
+    expect(await logOf(long)).toEqual([
+      `${hhmm(made.ms(59))} Đã gộp`,
+      `${hhmm(made.ms(58))} ana duyệt`,
+      `${hhmm(made.ms(55))} Vòng 6: đạt 4/4 tiêu chí, người soát nêu 1 điểm. Chờ duyệt`,
+      `${hhmm(made.ms(47))} ana trả lại để sửa`,
+      `${hhmm(made.ms(41))} Vòng 5: đạt 4/4 tiêu chí, người soát nêu 2 điểm. Chờ duyệt`,
+    ]);
+    // What a person did stands out.
+    await expect(long.locator('.runlog b')).toHaveText(['ana duyệt', 'ana trả lại']);
+    // And stands on one line with the rest of its sentence.
+    expect(await long.locator('.runlog li').nth(3).evaluate((row) => {
+      const [name, rest] = [row.querySelector('b')!.getBoundingClientRect(), row.lastElementChild!.getBoundingClientRect()];
+      return Math.round(rest.height) <= Math.round(name.height) + 4;
+    })).toBe(true);
+    // The four rounds before those two wait behind a button.
+    const more = long.getByRole('button', { name: 'Xem 4 vòng trước' });
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await more.click();
+    await expect(long.getByRole('button', { name: 'Thu gọn' })).toHaveAttribute('aria-expanded', 'true');
+    expect((await logOf(long)).slice(5)).toEqual([
+      `${hhmm(made.ms(31))} Vòng 4: đạt 4/4 tiêu chí, người soát nêu 2 điểm. Tự sửa tiếp`,
+      `${hhmm(made.ms(22))} Vòng 3: đạt 3/4 tiêu chí. Tự sửa tiếp`,
+      `${hhmm(made.ms(12))} Vòng 2: test hỏng. Tự sửa tiếp`,
+      `${hhmm(made.ms(2))} Vòng 1: đạt 4/4 tiêu chí, người soát nêu 3 điểm. Tự sửa tiếp`,
+      `${hhmm(made.ms(-15))} Bắt đầu`,
+    ]);
+    // Where it can be looked at: a link that says on which machine it opens.
+    const there = long.getByRole('link', { name: 'Mở trong lò rèn để xem code (chỉ trên Máy xưởng)' });
+    await expect(there).toHaveAttribute('href', runUrl(1));
+    await expect(there).toHaveAttribute('rel', 'noopener noreferrer');
+
+    // Given up: why, and no money or criteria it never had... but its own minutes and money.
+    await expect(givenUp.locator('.st')).toHaveText('Đã huỷ (hết hạn)');
+    expect(await numsOf(givenUp)).toEqual(['1 vòng', '10 phút', '0,40 USD']);
+    expect(await logOf(givenUp)).toEqual([`${hhmm(made.ms(-30))} Đã huỷ`, `${hhmm(made.ms(-40))} Bắt đầu`]);
+    await expect(givenUp.getByRole('button')).toHaveCount(0);
+
+    // Only to look at: nothing in the part approves, sends back, runs or stops anything.
+    await expect(runsPanel(page).getByRole('button')).toHaveText(['Thu gọn']);
+    expect(await runsPanel(page).locator('input, textarea, select, form, [contenteditable]').count()).toBe(0);
+
+    // A refresh keeps the older rounds open.
+    await readNow(page);
+    await page.waitForTimeout(200);
+    await expect(long.getByRole('button', { name: 'Thu gọn' })).toBeVisible();
+  });
+
+  test('every state a run can be in, and every line a log can hold', async ({ page }) => {
+    const { at, run, running, queued, round, answer } = made;
+    const states: [Row, string, string, string[]][] = [
+      [queued(1), 'Xếp hàng', 'queued', ['0 vòng']],
+      [running(2, 'plan', 50), 'Đang chạy', 'running', ['1 vòng', '10 phút', '0,03 USD']],
+      [run(3, { state: 'waiting', merge: null, step: 'approval', finishedAt: null, costUsd: 1234.5 }), 'Chờ duyệt', 'waiting', ['2 vòng', '20 phút', '1234,50 USD', '3/3 tiêu chí đạt']],
+      [run(4, { merge: null }), 'Đã xong', 'done', ['2 vòng', '18 phút', '1,25 USD', '3/3 tiêu chí đạt']],
+      [run(5, { merge: 'pending', step: 'merge' }), 'Đã xong, chờ gộp', 'done', ['2 vòng', '18 phút', '1,25 USD', '3/3 tiêu chí đạt']],
+      [run(6, { merge: 'merged', costUsd: 0 }), 'Đã gộp', 'done', ['2 vòng', '18 phút', '0,00 USD', '3/3 tiêu chí đạt']],
+      [run(7, { merge: 'failed', reason: 'merge_conflict' }), 'Đã xong, gộp không được (xung đột khi gộp)', 'failed', ['2 vòng', '18 phút', '1,25 USD', '3/3 tiêu chí đạt']],
+      [run(8, { state: 'failed', merge: null, reason: 'gate_red', criteria: { pass: 1, total: 3 }, costUsd: null }), 'Hỏng (kiểm tra không đạt)', 'failed', ['2 vòng', '18 phút', '1/3 tiêu chí đạt']],
+      [run(9, { state: 'failed', merge: null, reason: 'unverified', criteria: null }), 'Hỏng (có tiêu chí không kiểm được)', 'failed', ['2 vòng', '18 phút', '1,25 USD']],
+      [run(10, { state: 'cancelled', merge: null, reason: 'cancelled' }), 'Đã huỷ', 'cancelled', ['2 vòng', '18 phút', '1,25 USD', '3/3 tiêu chí đạt']],
+    ];
+    const moreReasons: [string, string][] = [['expired', 'hết hạn'], ['coding_failed', 'viết code hỏng'], ['baseline_moved', 'nhánh gốc đã đổi'], ['error', 'lỗi'], ['cancelled', 'bị huỷ']];
+    const lines: [Row, string][] = [
+      [{ kind: 'started' }, 'Bắt đầu'],
+      [{ kind: 'approved', by: 'ana' }, 'ana duyệt'],
+      [{ kind: 'approved' }, 'Đã duyệt'],
+      [{ kind: 'rejected', by: 'ana' }, 'ana trả lại để sửa'],
+      [{ kind: 'rejected' }, 'Bị trả lại để sửa'],
+      [{ kind: 'merged' }, 'Đã gộp'],
+      [{ kind: 'merge_failed' }, 'Gộp không được'],
+      [{ kind: 'failed' }, 'Hỏng'],
+      [{ kind: 'cancelled' }, 'Đã huỷ'],
+      [round(1, 0), 'Vòng 1: đạt 3/3 tiêu chí, người soát nêu 2 điểm. Tự sửa tiếp'],
+      [round(2, 0, { stopped: null, findings: 0, next: 'approval' }), 'Vòng 2: đạt 3/3 tiêu chí, người soát nêu 0 điểm. Chờ duyệt'],
+      // The reviewer still has points, and there are no rounds left: it waits for a person.
+      [round(3, 0, { findings: 1, next: 'approval' }), 'Vòng 3: đạt 3/3 tiêu chí, người soát nêu 1 điểm. Chờ duyệt'],
+      // It broke while the code was written: nothing was judged or reviewed.
+      [round(4, 0, { stopped: 'code', criteria: null, findings: null, next: 'end' }), 'Vòng 4: viết code hỏng. Dừng'],
+      [round(5, 0, { stopped: 'build', criteria: null, findings: null }), 'Vòng 5: build hỏng. Tự sửa tiếp'],
+      [round(6, 0, { stopped: 'test', criteria: null, findings: null }), 'Vòng 6: test hỏng. Tự sửa tiếp'],
+      // A criterion that cannot be checked: the run ends there.
+      [round(7, 0, { stopped: 'judge', criteria: { pass: 2, total: 3 }, findings: null, next: 'end' }), 'Vòng 7: đạt 2/3 tiêu chí. Dừng'],
+      [round(8, 0, { stopped: 'judge', criteria: null, findings: null, next: 'end' }), 'Vòng 8: dừng ở bước Chấm. Dừng'],
+      [round(9, 0, { stopped: null, criteria: null, findings: null, next: null }), 'Vòng 9'],
+    ];
+    const cards = [...states.map(([row]) => row), ...moreReasons.map(([reason], n) => run(20 + n, { state: 'failed', merge: null, reason })), run(30, { log: lines.map(([entry]) => ({ ...entry, at: at(30) })) })];
+    inside.set(SEARCH, insideOf({ urls: cards.map((row) => runUrl(Number(String(row.id).slice(0, 8)))) }));
+    await readMachine(answer(cards));
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+    await expect(runBlocks(page)).toHaveCount(cards.length);
+
+    /** The run of made-up task `n`, by the piece of work it is: all start at the same minute, so they keep the order given. */
+    const block = (index: number) => runBlocks(page).nth(index);
+    for (const [index, [, words, hue, nums]] of states.entries()) {
+      // The run in the queue has not started: it is numbered last, and so stands first.
+      const at = index === 0 ? 0 : index;
+      await expect(block(at).locator('.st'), words).toHaveText(words);
+      await expect(block(at).locator('.st .dot')).toHaveAttribute('data-run', hue);
+      expect(await numsOf(block(at)), words).toEqual(nums);
+    }
+    await expect(block(0).locator('h3')).toHaveText(`Việc ${cards.length}`);
+    // Steps only while a step is at work: the run at work and the one that waits for a person.
+    await expect(runsPanel(page).locator('.steps')).toHaveCount(2);
+    await expect(block(2).locator('.steps .now')).toHaveText('Duyệt');
+    await expect(block(2).locator('.steps .done')).toHaveCount(6);
+    await expect(block(1).locator('.steps .now')).toHaveText('Kế hoạch');
+    for (const [n, [, words]] of moreReasons.entries()) await expect(block(states.length + n).locator('.st')).toHaveText(`Hỏng (${words})`);
+
+    const last = block(cards.length - 1);
+    await last.getByRole('button', { name: /^Xem \d+ vòng trước$/ }).click();
+    expect(await logOf(last)).toEqual(lines.map(([, words]) => `${hhmm(made.ms(30))} ${words}`));
+  });
+
+  test('what the board does not know is shown as "không rõ", and breaks nothing beside it', async ({ page }) => {
+    const { at, run, round, answer } = made;
+    const strange = run(2, {
+      state: 'paused', merge: 'squashed', step: 'deploy', round: '2', startedAt: 'sớm', costUsd: '1.25', criteria: { pass: 9, total: 3 }, reason: 'vì thế',
+      log: [
+        { at: at(50), kind: 'deployed' },
+        { at: 'sớm', kind: 'merged' },
+        round(3, 45, { round: 1.5, stopped: 'lint', criteria: 'tốt', findings: -1, next: 'again' }),
+        round(2, 40, { stopped: 'lint', criteria: null, findings: null, next: null }),
+        'not an entry',
+      ],
+    });
+    const cards = [
+      run(3, { state: 'done', merge: 'squashed' }),
+      run(4, { state: 'running', merge: null, step: 'deploy', finishedAt: null }),
+      strange,
+      { id: 'không phải id', title: 'Lượt không có id' },
+      'not a run',
+      run(1),
+    ];
+    inside.set(SEARCH, insideOf({ urls: [1, 2, 3, 4].map(runUrl) }));
+    await readMachine(answer(cards, { problem: 'on fire' }));
+    const problems: string[] = [];
+    page.on('pageerror', (error) => problems.push(String(error)));
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+
+    await expect(runBlocks(page).locator('h3')).toHaveText(['Việc 4', 'Việc 3', 'Việc 2', 'Việc 1']);
+    const [odd, merged, steps, good] = [runBlocks(page).nth(0), runBlocks(page).nth(1), runBlocks(page).nth(2), runBlocks(page).nth(3)];
+    // The run that is strange all over: it has not started as far as the board can tell, so it is numbered last.
+    await expect(odd.locator('.st')).toHaveText('Trạng thái không rõ (không rõ lý do)');
+    expect(await numsOf(odd)).toEqual(['không rõ vòng', 'không rõ phút', 'không rõ USD', 'không rõ tiêu chí đạt']);
+    await expect(odd.locator('.steps')).toHaveCount(0);
+    await expect(odd.locator('.sub').first()).toHaveText('Đang ở bước không rõ');
+    expect(await logOf(odd)).toEqual([
+      `${hhmm(made.ms(50))} Mục không rõ`,
+      'không rõ Đã gộp',
+      `${hhmm(made.ms(45))} Vòng không rõ: đạt không rõ tiêu chí, người soát nêu không rõ điểm. Tiếp theo: không rõ`,
+      `${hhmm(made.ms(40))} Vòng 2: dừng ở bước không rõ`,
+    ]);
+    await expect(steps.locator('.st')).toHaveText('Đang chạy');
+    await expect(steps.locator('.sub').first()).toHaveText('Đang ở bước không rõ');
+    await expect(merged.locator('.st')).toHaveText('Đã xong, gộp: không rõ');
+    // The run beside them is whole, and the two that are no runs are simply not there.
+    await expect(good.locator('.st')).toHaveText('Đã gộp');
+    expect(await numsOf(good)).toEqual(['2 vòng', '18 phút', '1,25 USD', '3/3 tiêu chí đạt']);
+    await expect(panel(page)).not.toContainText('Lượt không có id');
+    // A problem of a kind the board does not know: the numbers are the last ones, for a reason that is not known.
+    await expect(runsPanel(page).locator('.note')).toHaveText(`Chưa đọc lại được số liệu của lò rèn trên Máy xưởng (không rõ lý do). Số liệu lần cuối, lúc ${hhmm(NOW)}.`);
+    expect(problems).toEqual([]);
+  });
+
+  test('what was asked, who approved and the names of the tool and its machine are text: no link, no mark, never HTML', async ({ page }) => {
+    const { at, run, answer } = made;
+    const hostile = '<img src=x onerror="window.pwned=21"><b>đậm</b>';
+    const title = 'Today `demo sum` prints **the total** twice, see [the note](https://example.org/note) and http://localhost:3000/x in docs/sum.md';
+    inside.set(SEARCH, insideOf({ urls: [1, 2, 3, 4, 5].map(taskLink) }));
+    await readMachine(answer(
+      [
+        run(1, { title, log: [{ at: at(58), kind: 'approved', by: hostile }, { at: at(57), kind: 'rejected', by: '[ana](https://example.org/ana) **ana**' }] }),
+        run(2, { title: hostile }),
+        run(3, { url: 'javascript:window.pwned=22' }),
+        run(4, { url: 'data:text/html,<script>window.pwned=23</script>' }),
+        run(5, { title: null }),
+      ],
+      { name: `lò <i>rèn</i>`, where: hostile },
+    ));
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+
+    await expect(page.locator('#tab-runs')).toHaveText('lò <i>rèn</i>');
+    await expect(runsPanel(page).locator('.note')).toHaveText(`Số liệu của lò <i>rèn</i> trên ${hostile}, lúc ${hhmm(NOW)}`);
+    // All five started at the same minute: they stand in the order the machine gives them.
+    const plain = 'Today the demo prints the total twice';
+    const goals = runsPanel(page).locator('.goal');
+    await expect(goals).toHaveText([title, hostile, plain, plain]); // a run without what was asked has no such line
+    // The line is the text as it was written: backticks, stars, brackets and addresses, none of them turned into anything.
+    expect(await goals.evaluateAll((lines) => lines.map((line) => line.children.length))).toEqual([0, 0, 0, 0]);
+    const first = runBlocks(page).nth(0);
+    await expect(first.locator('.runlog b')).toHaveText([`${hostile} duyệt`, '[ana](https://example.org/ana) **ana** trả lại']);
+    // The only elements made of this data are the links to the runs that have a web address.
+    expect(await runsPanel(page).locator('img, script, i, strong, code, iframe, object').count()).toBe(0);
+    expect(await runsPanel(page).locator('b').evaluateAll((bold) => bold.every((part) => part.children.length === 0))).toBe(true);
+    const links = await runsPanel(page).locator('a').evaluateAll((all) => all.map((link) => [link.textContent, link.getAttribute('href'), link.getAttribute('rel'), link.getAttribute('target')]));
+    expect(links).toEqual([1, 2, 5].map((n) => [`Mở trong lò <i>rèn</i> để xem code (chỉ trên ${hostile})`, runUrl(n), 'noopener noreferrer', '_blank']));
+    expect(await page.evaluate(() => (window as unknown as { pwned?: number }).pwned)).toBeUndefined();
+    expect(dialogs).toEqual([]);
+  });
+
+  test('numbers that are not of now say so, why, and of when they are', async ({ page }) => {
+    const { at, run, answer } = made;
+    inside.set(SEARCH, insideOf({ urls: [taskLink(1)] }));
+    await readMachine(answer([run(1)]));
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+    const note = runsPanel(page).locator('.note');
+    const whose = 'số liệu của lò rèn trên Máy xưởng';
+    await expect(note).toHaveText(`Số liệu của lò rèn trên Máy xưởng, lúc ${hhmm(NOW)}`);
+
+    // The board cannot read the other machine: the numbers stay, and are called the last ones.
+    const failures: [Error, string][] = [
+      [new SourceError('timeout', 'made-up'), 'hết thời gian chờ'],
+      [new SourceError('failed', 'made-up'), 'không kết nối được'],
+      [new SourceError('bad-output', 'made-up'), 'câu trả lời không đọc được'],
+    ];
+    for (const [error, why] of failures) {
+      await readMachine(error);
+      await readNow(page);
+      await expect(note).toHaveText(`Chưa đọc lại được ${whose} (${why}). Số liệu lần cuối, lúc ${hhmm(NOW)}.`);
+      await expect(note).toHaveClass(/warn/);
+      await expect(runBlocks(page)).toHaveCount(1);
+      expect(await numsOf(runBlocks(page).first())).toEqual(['2 vòng', '18 phút', '1,25 USD', '3/3 tiêu chí đạt']);
+    }
+    // The other machine answers, and says that it cannot read its tool: its numbers are of its last good read.
+    for (const [problem, why] of [['unreachable', 'lò rèn không trả lời'], ['refused', 'lò rèn từ chối']] as const) {
+      await readMachine(answer([run(1)], { readAt: at(20), problem }));
+      await readNow(page);
+      await expect(note).toHaveText(`Chưa đọc lại được ${whose} (${why}). Số liệu lần cuối, lúc ${hhmm(made.ms(20))}.`);
+    }
+    // It answers without a word of a problem, but with numbers it read long ago.
+    await readMachine(answer([run(1)], { readAt: at(57) }));
+    await readNow(page);
+    await expect(note).toHaveText(`Chưa có ${whose} mới hơn. Số liệu lần cuối, lúc ${hhmm(made.ms(57))}.`);
+    await expect(note).toHaveClass(/warn/);
+    // Read again, of now: the plain line is back.
+    await readMachine(answer([run(1)]));
+    await readNow(page);
+    await expect(note).toHaveText(`Số liệu của lò rèn trên Máy xưởng, lúc ${hhmm(NOW)}`);
+    await expect(note).not.toHaveClass(/warn/);
+    // Numbers that were of now grow old by themselves, without a read: two minutes is the limit.
+    runsClock = NOW + 2 * MINUTE + 1000;
+    await readNow(page);
+    await expect(note).toHaveText(`Chưa có ${whose} mới hơn. Số liệu lần cuối, lúc ${hhmm(NOW)}.`);
+  });
+
+  test('numbers that were never read: the links stay links, and the card says that no numbers were read', async ({ page }) => {
+    inside.set(SEARCH, insideOf({
+      urls: [taskLink(1), 'https://example.org/thu-vien/ban-ve'],
+      events: [happened('linked', { actor: { kind: 'bot', botId: 'Sen' }, links: [{ kind: 'url', text: taskLink(1) }] })],
+    }));
+    inside.set(FILTER, insideOf({ urls: ['https://example.org/so-tay/ban-ve'] }));
+    await readMachine(new SourceError('timeout', 'made-up'));
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+    expect(await tabNames(page)).toEqual(['Lịch sử', 'Công cụ']);
+    await expect(fact(page, 'Liên kết').getByRole('link')).toHaveText(['localhost:1234/tasks/00000001-2222-4222-8222-222222222222', 'example.org/thu-vien/ban-ve']);
+    await expect(fact(page, 'Liên kết').locator('.sub')).toHaveText('Chưa đọc được số liệu lượt chạy lần nào: liên kết tới lượt chạy vẫn hiện ở đây.');
+    await expect(historyRows(page).locator('.what')).toHaveText(['Sen gắn một liên kết']);
+    // A card none of whose links could be a run is told nothing.
+    await openCard(page, FILTER);
+    await expect(fact(page, 'Liên kết').locator('.sub')).toHaveCount(0);
+
+    // The other machine has never read its tool: it answers, with no numbers. The same.
+    await readMachine(made.answer([], { readAt: null, problem: 'unreachable' }));
+    await openCard(page, SEARCH);
+    expect(await tabNames(page)).toEqual(['Lịch sử', 'Công cụ']);
+    await expect(fact(page, 'Liên kết').locator('.sub')).toHaveCount(1);
+
+    // Then the numbers come: the part is there and the line and the links to runs are gone. The reader stays where they are.
+    await readMachine(made.answer([made.run(1)]));
+    await readNow(page);
+    await expect.poll(() => tabNames(page)).toEqual(['lò rèn', 'Lịch sử', 'Công cụ']);
+    await expect(page.getByRole('tab', { name: 'Lịch sử' })).toHaveAttribute('aria-selected', 'true');
+    await expect(fact(page, 'Liên kết').getByRole('link')).toHaveText(['example.org/thu-vien/ban-ve']);
+    await expect(fact(page, 'Liên kết').locator('.sub')).toHaveCount(0);
+    await expect(page.locator('#panel-history')).toHaveText('Chưa có gì trong lịch sử.');
+  });
+
+  test('the tab a reader picked stays through every refresh; the keyboard goes through the tabs that are there', async ({ page, browserName }) => {
+    const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
+    await withRunsOfSearch();
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+    const [runsTab, historyTab, toolsTab] = ['lò rèn', 'Lịch sử', 'Công cụ'].map((name) => page.getByRole('tab', { name }));
+    await expect(runsTab).toHaveAttribute('aria-selected', 'true');
+
+    // On the runs: new numbers come, and the tab and what was opened stay.
+    await runBlocks(page).nth(1).getByRole('button', { name: 'Xem 4 vòng trước' }).click();
+    await readMachine(made.answer([made.running(3, 'test', 59, { task: made.run(2).task, round: 2 }), longRun()]));
+    await readNow(page);
+    await expect(runBlocks(page).first().locator('.steps .now')).toHaveText('Test');
+    await expect(runsTab).toHaveAttribute('aria-selected', 'true');
+    await expect(runBlocks(page).nth(1).getByRole('button', { name: 'Thu gọn' })).toBeVisible();
+
+    // The reader goes to the history: it stays there, whatever the numbers do.
+    await historyTab.click();
+    await readMachine(made.answer([made.running(3, 'judge', 59, { task: made.run(2).task, round: 3 }), longRun()]));
+    await readNow(page);
+    await page.getByRole('tab', { name: 'lò rèn' }).waitFor();
+    await page.waitForTimeout(300);
+    await expect(historyTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#panel-history')).toBeVisible();
+    await expect(runsPanel(page)).toBeHidden();
+
+    // The keyboard: the tabs are one stop, and the arrows go round the three of them.
+    await historyTab.focus();
+    for (const [key, to] of [['ArrowRight', toolsTab], ['ArrowRight', runsTab], ['ArrowRight', historyTab], ['ArrowLeft', runsTab], ['ArrowLeft', toolsTab]] as const) {
+      await page.keyboard.press(key);
+      await expect(to).toBeFocused();
+      await expect(to).toHaveAttribute('aria-selected', 'true');
+    }
+    await page.keyboard.press('ArrowRight');
+    await expect(runsTab).toBeFocused();
+    expect(await page.locator('.tabs [role=tab]').evaluateAll((tabs) => tabs.map((one) => (one as HTMLElement).tabIndex))).toEqual([0, -1, -1]);
+    // From the tab into its part: the link of the run at work, then the button of the older rounds of the next.
+    await page.keyboard.press(tab);
+    await expect(runBlocks(page).nth(0).getByRole('link')).toBeFocused();
+    await page.keyboard.press(tab);
+    await expect(runBlocks(page).nth(1).getByRole('button', { name: 'Thu gọn' })).toBeFocused();
+
+    // The card loses its runs while the reader is on them (the links were taken away): the history is shown, with two tabs.
+    await runsTab.click();
+    inside.set(SEARCH, insideOf({ urls: ['https://example.org/thu-vien/ban-ve'] }));
+    await readNow(page);
+    await expect.poll(() => tabNames(page)).toEqual(['Lịch sử', 'Công cụ']);
+    await expect(historyTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#panel-history')).toBeVisible();
+    await historyTab.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(toolsTab).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(historyTab).toBeFocused();
+  });
+
+  test('a reader who picks a tab before the card is read keeps it', async ({ page }) => {
+    await withRunsOfSearch();
+    const slow = makeDetail();
+    detail = { item: async (...args) => { await new Promise((done) => setTimeout(done, 800)); return slow.item(...args); }, worker: (...args) => slow.worker(...args) };
+    await page.goto(baseUrl);
+    await cardOf(page, SEARCH).getByRole('button').click();
+    await expect(page.locator('#detail-problem')).toHaveText('Đang đọc chi tiết…');
+    await page.getByRole('tab', { name: 'Công cụ' }).click();
+    await expect(page.getByRole('tab', { name: 'lò rèn' })).toBeVisible(); // read: the part is there
+    await expect(page.getByRole('tab', { name: 'Công cụ' })).toHaveAttribute('aria-selected', 'true');
+    await expect(runsPanel(page)).toBeHidden();
+  });
+
+  test('the page asks its own server and nobody else, runs or not', async ({ page }) => {
+    await withRunsOfSearch();
+    const requests: string[] = [];
+    const problems: string[] = [];
+    page.on('request', (request) => requests.push(`${request.method()} ${new URL(request.url()).origin}${new URL(request.url()).pathname}`));
+    page.on('console', (message) => {
+      if (message.location().url.endsWith('/favicon.ico')) return;
+      if (message.type() === 'error' || message.type() === 'warning') problems.push(message.text());
+    });
+    page.on('pageerror', (error) => problems.push(String(error)));
+    await page.goto(baseUrl);
+    await openCard(page, SEARCH);
+    await runBlocks(page).nth(1).getByRole('button', { name: 'Xem 4 vòng trước' }).click();
+    await readNow(page);
+    await page.getByRole('tab', { name: 'Công cụ' }).click();
+    await page.getByRole('tab', { name: 'lò rèn' }).click();
+    await page.waitForTimeout(300);
+    const allowed = new Set(['/', '/board.css', '/board.js', '/api/board', '/api/item', '/favicon.ico'].map((p) => `GET ${baseUrl}${p}`));
+    expect(requests.filter((request) => !allowed.has(request))).toEqual([]);
+    expect(requests).toContain(`GET ${baseUrl}/api/item`);
+    expect(problems).toEqual([]);
+  });
+});
+
