@@ -205,7 +205,7 @@ function parseItem(row: unknown): SourceItem & { changedAt: number } {
     title: mask(row.title),
     status: row.status,
     line: text(questionLine(row.question) ?? waitLine(row.wait)),
-    project: projectFromLinks(row.links),
+    project: text(projectFromLinks(row.links)),
     updatedAt: row.updatedAt,
     closedAt: row.closedAt,
     // The list is ordered by one of these two; the newer one is a safe bound for both.
@@ -245,14 +245,22 @@ function text(value: unknown, max = MAX_TEXT): string | null {
   return masked.length > max ? `${masked.slice(0, max)}…` : masked
 }
 
-/** A word of Orca's own (a status, a kind, a state): never free text. */
-function word(value: unknown): string | null {
-  return typeof value === 'string' && /^[a-z][a-z_]{0,30}$/.test(value) ? value : null
+/**
+ * A short value of Orca's own that is sent as it is: it must fit `shape`, so
+ * it is never free text, and must not be in the shape of a token either.
+ */
+function plain(value: unknown, shape: RegExp): string | null {
+  return typeof value === 'string' && shape.test(value) && mask(value) === value ? value : null
 }
 
-/** A name of a program or a model ('claude', 'claude-opus-5'). */
+/** A word of Orca's own (a status, a kind, a state). */
+function word(value: unknown): string | null {
+  return plain(value, /^[a-z][a-z_]{0,30}$/)
+}
+
+/** A name of a program or a model: one word, with digits, dots and dashes. */
 function label(value: unknown): string | null {
-  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,60}$/.test(value) ? value : null
+  return plain(value, /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,60}$/)
 }
 
 function time(value: unknown): number | null {
@@ -358,7 +366,7 @@ function parseEvent(row: unknown): SourceEvent {
     links: parseEventLinks(data),
     wait: kind === 'wait_ended' ? { name: text(data.name, 200), ending: word(ending.kind) } : null,
     fields: Object.entries(fields).flatMap(([name, change]) =>
-      /^[A-Za-z]{1,30}$/.test(name) && isObject(change) ? [{ name, to: text(change.to) }] : [],
+      plain(name, /^[A-Za-z]{1,30}$/) !== null && isObject(change) ? [{ name, to: text(change.to) }] : [],
     ),
   }
 }
@@ -474,7 +482,7 @@ function parseLog(result: Json): SourceWorkerLog {
       const key = stepKey(message.id as string, index)
       const at = message.timestamp as number
       if (block.type === 'tool-call') {
-        const tool = typeof block.name === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,80}$/.test(block.name) ? block.name : null
+        const tool = plain(block.name, /^[A-Za-z][A-Za-z0-9_.:-]{0,80}$/)
         steps.push({ key, at, kind: 'tool', tool, state: word(block.state), text: toolText(block.name, block.input) })
       } else if (block.type === 'text') {
         const said = text(block.text, 4000)

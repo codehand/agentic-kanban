@@ -498,7 +498,7 @@
   /** What one entry of the history says: the sentence, and the text that goes with it. */
   function eventRow(event) {
     const row = el('li');
-    row.dataset.key = 'event:' + event.id;
+    row.dataset.key = 'event:' + event.key;
     row.appendChild(timeNode(event.at));
     const body = el('div');
     const line = el('p', 'what');
@@ -527,9 +527,9 @@
       line.textContent = who + ' cập nhật việc';
     }
     body.appendChild(line);
-    if (event.text) body.appendChild(textBlock(event.text, 'event:' + event.id));
+    if (event.text) body.appendChild(textBlock(event.text, 'event:' + event.key));
     event.fields.forEach((field) => {
-      if (field.to) body.appendChild(textBlock(field.to, 'event:' + event.id + ':' + field.name));
+      if (field.to) body.appendChild(textBlock(field.to, 'event:' + event.key + ':' + field.name));
     });
     event.links.forEach((linkOf) => {
       if (linkOf.kind !== 'url' || !linkOf.text) return;

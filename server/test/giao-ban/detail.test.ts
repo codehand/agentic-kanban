@@ -233,17 +233,23 @@ describe('what the page gets', () => {
     ]
     src.items.set('item-a', detailOf({ events: history }))
     const answer = (await detail.item(KEY.mai, 'item-a'))!
-    expect(answer.detail!.events.map((e) => [e.id, e.who])).toEqual([
-      [history[4]!.id, { kind: 'orca', name: null }],
-      [history[3]!.id, { kind: 'bot', name: null }], // a bot the board does not list
-      [history[2]!.id, { kind: 'owner', name: null }],
-      [history[1]!.id, { kind: 'bot', name: 'Sen' }],
-      [history[0]!.id, { kind: 'bot', name: 'Mai' }],
+    expect(answer.detail!.events.map((e) => [e.at, e.who])).toEqual([
+      [history[4]!.at, { kind: 'orca', name: null }],
+      [history[3]!.at, { kind: 'bot', name: null }], // a bot the board does not list
+      [history[2]!.at, { kind: 'owner', name: null }],
+      [history[1]!.at, { kind: 'bot', name: 'Sen' }],
+      [history[0]!.at, { kind: 'bot', name: 'Mai' }],
     ])
-    expect(JSON.stringify(answer)).not.toMatch(/bot-\d|botId|actor/)
+    // Each entry has a key of the server's, the same at the next read; Orca's own ids stay behind.
+    const keys = answer.detail!.events.map((e) => e.key)
+    expect(keys.every((key) => /^[0-9a-f]{16}$/.test(key))).toBe(true)
+    expect(new Set(keys).size).toBe(5)
+    expect(JSON.stringify(answer)).not.toMatch(/bot-\d|botId|actor|"id"|"e\d+"/)
     expect(answer.now).toBe(clock)
     expect(answer.readAt).toBe(clock)
     expect(answer.error).toBeNull()
+    clock += 10_000
+    expect((await detail.item(KEY.mai, 'item-a'))!.detail!.events.map((e) => e.key)).toEqual(keys)
   })
 
   it('the question that is open: the newest one without an answer, with its options', async () => {

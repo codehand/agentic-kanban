@@ -489,6 +489,11 @@ describe('what is taken out of a worker', () => {
     expect(await src.showWorker(null, 'ctx_done')).toEqual({ model: 'mo-hinh-dat-truoc', live: false, idleMs: null })
     // Words that are not the ones Orca uses say nothing, rather than being passed on.
     expect(await src.showWorker(null, 'ctx_odd')).toEqual({ model: null, live: null, idleMs: null })
+    // Nor is a name with a space in it, or one in the shape of a token.
+    for (const model of ['mo hinh co dau cach', token('mohinh'), `mo-hinh/${token('mohinh')}`]) {
+      fake.set({ bots: BOTS, workers: { '|ctx_live': { live: true, show: { settings: { runtime: { model } } } } } })
+      expect((await src.showWorker(null, 'ctx_live')).model).toBeNull()
+    }
   })
 })
 
@@ -556,6 +561,7 @@ describe("what is taken out of a worker's log", () => {
             message('assistant', toolUse('Bash', { command: 'x', description: `Gọi máy chủ với Bearer ${secret}` })),
             message('assistant', toolUse('Read', { file_path: `/kho/${secret}` })),
             message('assistant', toolUse(`Tên lạ ${secret}`, { description: 'x' })),
+            message('assistant', toolUse(secret, { description: 'x' }, 'xong', secret)),
             message('assistant', words('   ')),
           ],
         },
@@ -567,7 +573,9 @@ describe("what is taken out of a worker's log", () => {
       ['Bash', `Gọi máy chủ với Bearer ${MASK}`],
       ['Read', MASK],
       [null, null],
+      [null, null], // a name and a state in the shape of a token: both left out
     ])
+    expect(read.steps.at(-1)!.state).toBeNull()
     expect(read.live).toBe(false)
     expect(JSON.stringify(read)).not.toContain(secret)
   })

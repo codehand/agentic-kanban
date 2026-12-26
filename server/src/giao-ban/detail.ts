@@ -5,9 +5,9 @@
  * comes in, so only while a page shows one.
  *
  *   - Only an item that is on the board now is read, and of workers only
- *     those in that item's own links. The page names a worker and a step by
- *     keys made here; Orca's handles never leave the server and are never
- *     taken from a request.
+ *     those in that item's own links. The page names a worker, a step and
+ *     a history entry by keys made here; Orca's handles never leave the
+ *     server and are never taken from a request.
  *   - Equal requests share one read: a read that is running is joined, and an
  *     answer younger than FRESH_MS is given again as it is. Three pages on
  *     one card cost what one costs.
@@ -62,7 +62,8 @@ export interface DetailWorker {
 }
 
 export interface DetailEvent {
-  id: string
+  /** Tells the entries apart for the page; made here, like the keys of workers and steps. */
+  key: string
   at: number
   kind: string
   who: { kind: string; name: string | null }
@@ -297,7 +298,7 @@ export function createDetail(opts: {
           urls: detail.urls,
           workers,
           events: [...detail.events].reverse().map((event) => ({
-            id: event.id,
+            key: keyOf(event.id),
             at: event.at,
             kind: event.kind,
             who: { kind: event.actor.kind, name: event.actor.botId === null ? null : (found.names.get(event.actor.botId) ?? null) },
