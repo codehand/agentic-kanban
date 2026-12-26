@@ -248,16 +248,23 @@ export function createOrcaSource(opts: { bin?: string; timeoutMs?: number } = {}
       })
       child.on('close', (code) => {
         done()
-        // A refused command exits non-zero and puts its JSON answer on stderr.
-        let answer: unknown
-        try {
-          answer = JSON.parse(Buffer.concat(code === 0 ? out : err).toString('utf8'))
-        } catch {
-          answer = undefined
+        const read = (chunks: Buffer[]): unknown => {
+          try {
+            return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+          } catch {
+            return undefined
+          }
         }
+        /** What a refusal says. */
+        const reason = (answer: unknown): string | undefined =>
+          isObject(answer) && isObject(answer.error) && typeof answer.error.message === 'string'
+            ? answer.error.message
+            : undefined
+        // A refused command exits non-zero. Its JSON answer is on stdout (Orca
+        // is not running, a bot it does not know) or on stderr.
+        const answer = read(out)
         if (code !== 0 || (isObject(answer) && answer.ok === false)) {
-          const error = isObject(answer) && isObject(answer.error) ? answer.error.message : undefined
-          return reject(new SourceError('failed', typeof error === 'string' ? error : `Orca exited with ${code}`))
+          return reject(new SourceError('failed', reason(answer) ?? reason(read(err)) ?? `Orca exited with ${code}`))
         }
         if (!isObject(answer) || answer.ok !== true || !isObject(answer.result)) return reject(badOutput('answer'))
         resolve(answer.result)

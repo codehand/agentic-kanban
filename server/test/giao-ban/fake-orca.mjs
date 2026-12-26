@@ -7,7 +7,8 @@
  * between two reads. Every call is appended to `calls.jsonl`.
  *
  * It answers the two commands the board runs, in the shape the real command
- * has (JSON answer on stdout, or on stderr with exit code 1 when refused):
+ * has: a JSON answer on stdout, also when the command is refused and exits
+ * with code 1. The mode "fail-stderr" puts a refusal on stderr instead.
  *
  *   bot list --json
  *   bot item list --bot <name> --all --limit <n> --json [--environment <m>] [--cursor <c>]
@@ -16,9 +17,9 @@
  *   {
  *     "bots": [{ "id", "name", "server"?: { "name", "on" } }],
  *     "unreachable": [{ "name" }],
- *     "list": "ok" | "fail" | "garbage" | "hang",       how `bot list` behaves
+ *     "list": "ok" | "fail" | "fail-stderr" | "crash" | "garbage" | "hang",   how `bot list` behaves
  *     "items": { "<machine>|<bot name>": [item, ...] },  machine is '' for this Mac
- *     "modes": { "<machine>|<bot name>": "fail" | "garbage" | "hang" | "other-bot" },
+ *     "modes": { "<machine>|<bot name>": "fail" | "fail-stderr" | "garbage" | "hang" | "other-bot" },
  *     "machines": { "<machine>": "fail" | "hang" }       every read of that machine
  *   }
  */
@@ -47,15 +48,19 @@ function answer(result) {
   process.stdout.write(JSON.stringify({ id: 'fake', ok: true, result, _meta: {} }, null, 2), () => process.exit(0))
 }
 
-function refuse(message) {
-  const body = { id: 'local', ok: false, error: { code: 'invalid_argument', message } }
-  process.stderr.write(JSON.stringify(body, null, 2), () => process.exit(1))
+function refuse(message, stream = process.stdout) {
+  const body = { id: 'local', ok: false, error: { code: 'invalid_argument', message }, _meta: { runtimeId: null } }
+  stream.write(JSON.stringify(body, null, 2), () => process.exit(1))
 }
 
 /** Act out a failure mode; false when there is none and the read goes on. */
 function behave(mode) {
-  if (mode === 'fail') {
-    refuse('made-up failure')
+  if (mode === 'fail' || mode === 'fail-stderr') {
+    refuse('made-up failure', mode === 'fail' ? process.stdout : process.stderr)
+    return true
+  }
+  if (mode === 'crash') {
+    process.stderr.write('made-up crash, not JSON\n', () => process.exit(3))
     return true
   }
   if (mode === 'garbage') {
