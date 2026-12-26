@@ -1,15 +1,31 @@
 /**
  * orca-source.ts — read the bots and their items from the Orca command line.
  *
- * Only two commands are ever run, both of them reads:
+ * Only these commands are ever run, all of them reads. For the board:
  *
  *   orca bot list --json
  *   orca bot item list --bot <name> --all --limit 100 --json
  *        [--environment <machine>] [--cursor <c>]
  *
+ * and, only while somebody has a card open, for what is inside that item:
+ *
+ *   orca bot item show <item> --json [--after <entry>] [--environment <machine>]
+ *   orca orchestration worker-show --dispatch <worker> --json [--environment <machine>]
+ *   orca orchestration worker-read --dispatch <worker> --source transcript --limit 50 --json
+ *        [--environment <machine>]
+ *
  * Arguments go straight to the program (no shell), so names with spaces or
  * quotes are safe. Every command has a time limit; a command that passes it is
  * killed together with anything it started. Orca's data files are never read.
+ *
+ * The board has no login, so nothing Orca answers is passed on as it is:
+ * every field that leaves this file is picked by name (an allow-list), and
+ * free text goes through mask.ts. Of a worker's log only its own steps are
+ * read: the name of a tool with its short description (for Read, Edit and
+ * Write the base name of the file), and what the worker said. The command
+ * text and every other tool input, tool results, the worker's thinking, its
+ * assignment and mail, paths, and the ids of chats and worktrees are never
+ * taken out of the answer.
  *
  * The item list comes newest change first, with the bot's totals per status.
  * Reading stops as soon as every open item has been seen and the rows are
@@ -17,19 +33,48 @@
  * items is not read again on every poll.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mask } from './mask.js'
 import {
   SourceError,
   type BoardSource,
+  type DetailSource,
+  type SourceAsk,
   type SourceBot,
+  type SourceDetail,
+  type SourceEvent,
   type SourceItem,
   type SourceMachine,
+  type SourcePr,
   type SourceRoster,
+  type SourceStep,
+  type SourceWorker,
+  type SourceWorkerLog,
+  type SourceWorkerState,
 } from './source.js'
 
 export const DEFAULT_ORCA_BIN = '/Applications/Orca.app/Contents/Resources/bin/orca'
 
 /** Time limit of one command. A read of this Mac takes about 0.05 s, one of a paired machine under 1 s. */
 export const COMMAND_TIMEOUT_MS = 10_000
+
+/**
+ * Time limit of one command for the detail of a card. Such a read takes
+ * 0.03 to 0.3 s; somebody is looking at the page while it runs.
+ */
+export const DETAIL_TIMEOUT_MS = 4_000
+
+/** Commands for details that run at one time, per machine. The board's own reads are not counted. */
+export const DETAIL_AT_ONCE = 2
+
+/** A history comes 50 entries per page, oldest first. One longer than this many pages is cut. */
+const MAX_EVENT_PAGES = 20
+
+/** Entries of a worker's log asked per read; Orca gives the newest 50 at most. */
+const LOG_ROWS = 50
+
+/** Free text longer than this is cut. */
+const MAX_TEXT = 20_000
 
 /** Rows asked per page; Orca gives at most 100. */
 const PAGE_ROWS = 100
@@ -42,7 +87,7 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 
 const OPEN_STATUSES = ['planned', 'in_progress', 'waiting', 'needs_you']
 
-export interface OrcaSource extends BoardSource {
+export interface OrcaSource extends BoardSource, DetailSource {
   /** Kill the commands that are still running (for shutdown). */
   stop(): void
 }
@@ -157,9 +202,9 @@ function parseItem(row: unknown): SourceItem & { changedAt: number } {
   const lastActivityAt = typeof row.lastActivityAt === 'number' ? row.lastActivityAt : 0
   return {
     id: row.uid,
-    title: row.title,
+    title: mask(row.title),
     status: row.status,
-    line: questionLine(row.question) ?? waitLine(row.wait),
+    line: text(questionLine(row.question) ?? waitLine(row.wait)),
     project: projectFromLinks(row.links),
     updatedAt: row.updatedAt,
     closedAt: row.closedAt,
@@ -190,10 +235,287 @@ function parseRoster(result: Json): SourceRoster {
   return { bots, away }
 }
 
-export function createOrcaSource(opts: { bin?: string; timeoutMs?: number } = {}): OrcaSource {
+
+// ---- what is inside one item ----
+
+/** Free text for the page: masked, then cut at `max`. null when there is none. */
+function text(value: unknown, max = MAX_TEXT): string | null {
+  if (typeof value !== 'string' || value.trim() === '') return null
+  const masked = mask(value.trim())
+  return masked.length > max ? `${masked.slice(0, max)}…` : masked
+}
+
+/** A word of Orca's own (a status, a kind, a state): never free text. */
+function word(value: unknown): string | null {
+  return typeof value === 'string' && /^[a-z][a-z_]{0,30}$/.test(value) ? value : null
+}
+
+/** A name of a program or a model ('claude', 'claude-opus-5'). */
+function label(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,60}$/.test(value) ? value : null
+}
+
+function time(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** An address the page may link to: http or https and nothing else, without a login in it. */
+function webUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2000) return null
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  url.username = ''
+  url.password = ''
+  return mask(url.href)
+}
+
+/**
+ * A handle of Orca's (an item, a worker, a history entry) that may be given
+ * back to a command as one argument: it cannot be taken for a flag.
+ */
+function handle(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value) ? value : null
+}
+
+function parsePr(pr: unknown, ref?: unknown): SourcePr | null {
+  const facts = isObject(pr) ? pr : {}
+  const named = [facts.ref, ref].flatMap((name) => {
+    const match = typeof name === 'string' ? /^([^/\s#]+\/[^/\s#]+)#(\d{1,9})$/.exec(name) : null
+    return match ? [match] : []
+  })[0]
+  if (!isObject(pr) && !named) return null
+  return {
+    repo: named ? text(named[1], 200) : null,
+    number: time(facts.number) ?? (named ? Number(named[2]) : null),
+    url: webUrl(facts.url),
+    title: text(facts.title, 300),
+    state: word(facts.state),
+    checks: word(facts.checks),
+    review: word(facts.review),
+  }
+}
+
+function parseAsk(ask: unknown): SourceEvent['ask'] {
+  if (!isObject(ask)) return null
+  const questions = (Array.isArray(ask.questions) ? ask.questions : []).flatMap((question: unknown): SourceAsk[] => {
+    const prompt = isObject(question) ? text(question.prompt, 2000) : null
+    if (!isObject(question) || prompt === null) return []
+    const options = (Array.isArray(question.options) ? question.options : []).flatMap((option: unknown) => {
+      const name = isObject(option) ? text(option.label, 500) : null
+      return isObject(option) && name !== null ? [{ label: name, detail: text(option.detail, 2000) }] : []
+    })
+    const pick = question.recommended
+    return [
+      {
+        prompt,
+        options,
+        recommended: typeof pick === 'number' && Number.isInteger(pick) && pick >= 0 && pick < options.length ? pick : null,
+      },
+    ]
+  })
+  return { context: text(ask.context), questions }
+}
+
+/** What an entry says was linked: 'dispatch:<worker>', 'pr:owner/repo#12', 'url:https://…', 'automation:<id>'. */
+function parseEventLinks(data: Json): SourceEvent['links'] {
+  const timers = new Map<string, string | null>()
+  for (const timer of Array.isArray(data.automations) ? data.automations : []) {
+    if (isObject(timer) && typeof timer.id === 'string') timers.set(timer.id, text(timer.name, 200))
+  }
+  return (Array.isArray(data.links) ? data.links : []).map((link: unknown): SourceEvent['links'][number] => {
+    const [, kind, rest] = (typeof link === 'string' ? /^([a-z]+):([\s\S]*)$/.exec(link) : null) ?? []
+    if (kind === 'dispatch') return { kind: 'worker', text: null } // which worker is not for the page
+    if (kind === 'pr') return { kind: 'pr', text: text(rest, 200) }
+    if (kind === 'url') return { kind: 'url', text: webUrl(rest) }
+    if (kind === 'automation') return { kind: 'timer', text: timers.get(rest!) ?? null }
+    return { kind: 'other', text: null }
+  })
+}
+
+function parseEvent(row: unknown): SourceEvent {
+  if (!isObject(row) || handle(row.id) === null || typeof row.at !== 'number') throw badOutput('history')
+  const data = isObject(row.data) ? row.data : {}
+  const actor = isObject(row.actor) ? row.actor : {}
+  const kind = word(row.kind) ?? 'other'
+  const ending = isObject(data.ending) ? data.ending : {}
+  const fields = isObject(data.fields) ? data.fields : {}
+  return {
+    id: handle(row.id)!,
+    at: row.at,
+    kind,
+    actor: { kind: word(actor.kind) ?? 'other', botId: typeof actor.botId === 'string' ? actor.botId : null },
+    from: word(data.from),
+    to: kind === 'made' ? word(data.status) : word(data.to),
+    text: kind === 'commented' ? text(data.text) : kind === 'status' ? text(data.note) : null,
+    ask: kind === 'commented' ? parseAsk(data.ask) : null,
+    answers: kind === 'commented' ? handle(data.answers) : null,
+    images: Array.isArray(data.images) ? data.images.length : 0, // how many; never the files or where they are
+    links: parseEventLinks(data),
+    wait: kind === 'wait_ended' ? { name: text(data.name, 200), ending: word(ending.kind) } : null,
+    fields: Object.entries(fields).flatMap(([name, change]) =>
+      /^[A-Za-z]{1,30}$/.test(name) && isObject(change) ? [{ name, to: text(change.to) }] : [],
+    ),
+  }
+}
+
+/** The item's links, each kind into its own list. A link of a kind that is not known is left out. */
+function parseLinks(links: unknown): Pick<SourceDetail, 'prs' | 'urls' | 'workers' | 'wakesAt'> {
+  const out: Pick<SourceDetail, 'prs' | 'urls' | 'workers' | 'wakesAt'> = { prs: [], urls: [], workers: [], wakesAt: null }
+  for (const link of Array.isArray(links) ? links : []) {
+    if (!isObject(link)) continue
+    if (link.kind === 'pr') {
+      const pr = parsePr(link.pr, link.ref)
+      if (pr) out.prs.push(pr)
+    } else if (link.kind === 'url') {
+      const url = webUrl(link.ref)
+      if (url && !out.urls.includes(url)) out.urls.push(url)
+    } else if (link.kind === 'dispatch') {
+      const ref = handle(link.ref)
+      if (ref === null) continue
+      const worker: SourceWorker = {
+        ref,
+        ctx: handle(link.latest) ?? ref,
+        agent: label(link.agent),
+        state: word(link.state),
+        startedAt: time(link.startedAt),
+        settledAt: time(link.settledAt),
+        pr: parsePr(link.pr),
+      }
+      out.workers.push(worker)
+    } else if (link.kind === 'automation' && link.active === true) {
+      const at = time(link.wakesAt)
+      if (at !== null && (out.wakesAt === null || at < out.wakesAt)) out.wakesAt = at
+    }
+  }
+  return out
+}
+
+function parseDetail(item: unknown, events: SourceEvent[], eventsCut: boolean): SourceDetail {
+  if (!isObject(item)) throw badOutput('item')
+  const wait = isObject(item.wait) ? text(item.wait.text) : null
+  return {
+    doneMeans: text(item.doneMeans),
+    description: text(item.description),
+    asks: isObject(item.question),
+    questionLine: text(questionLine(item.question)),
+    wait: wait === null ? null : { text: wait, at: time((item.wait as Json).at) },
+    ...parseLinks(item.links),
+    events,
+    eventsCut,
+  }
+}
+
+const AGO_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }
+
+/** Orca says when a worker's last step was in words: 'just now', '3m ago', '2h ago'. */
+function idleMs(value: unknown): number | null {
+  if (value === 'just now') return 0
+  const match = typeof value === 'string' ? /^(\d{1,6})([smhd]) ago$/.exec(value) : null
+  return match ? Number(match[1]) * AGO_MS[match[2]!]! : null
+}
+
+function liveness(value: unknown): boolean | null {
+  return value === 'live' ? true : value === 'exited' ? false : null
+}
+
+function parseWorkerState(result: Json): SourceWorkerState {
+  const settings = isObject(result.settings) ? result.settings : {}
+  const runtime = isObject(settings.runtime) ? settings.runtime : {}
+  const configured = isObject(settings.configured) ? settings.configured : {}
+  return {
+    model: label(runtime.model) ?? label(configured.model),
+    live: liveness(result.liveness),
+    idleMs: idleMs(result.lastActivity),
+  }
+}
+
+/** Tools whose input has a short description, written by the worker for a reader. */
+const DESCRIBED_TOOLS = new Set(['Bash'])
+/** Tools that work on one file: its base name is shown, never its path or content. */
+const FILE_TOOLS = new Set(['Read', 'Edit', 'Write'])
+
+/**
+ * What a step of a tool says besides its name. Of the tool's input exactly one
+ * field is ever looked at, and only for a tool listed above: any other tool
+ * has its name and nothing else.
+ */
+function toolText(name: unknown, input: unknown): string | null {
+  if (typeof name !== 'string' || !isObject(input)) return null
+  if (DESCRIBED_TOOLS.has(name)) return text(input.description, 300)
+  if (FILE_TOOLS.has(name) && typeof input.file_path === 'string') {
+    return text(input.file_path.split(/[\\/]/).pop(), 120)
+  }
+  return null
+}
+
+/** A key for a step, for the page to tell steps apart: says nothing about the log entry it is made from. */
+function stepKey(messageId: string, block: number): string {
+  return createHash('sha256').update(`${messageId}\n${block}`).digest('hex').slice(0, 16)
+}
+
+function parseLog(result: Json): SourceWorkerLog {
+  const transcript = isObject(result.transcript) ? result.transcript : null
+  if (!transcript || !Array.isArray(transcript.messages)) throw badOutput('worker log')
+  const steps: SourceStep[] = []
+  for (const message of transcript.messages) {
+    // Only what the worker itself did and said ('assistant'). Its thinking
+    // ('reasoning'), its assignment and mail ('user') and anything else are
+    // skipped whole.
+    if (!isObject(message) || message.role !== 'assistant') continue
+    if (typeof message.id !== 'string' || typeof message.timestamp !== 'number') throw badOutput('worker log')
+    const blocks: unknown[] = Array.isArray(message.blocks) ? message.blocks : []
+    blocks.forEach((block, index) => {
+      if (!isObject(block)) return
+      const key = stepKey(message.id as string, index)
+      const at = message.timestamp as number
+      if (block.type === 'tool-call') {
+        const tool = typeof block.name === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,80}$/.test(block.name) ? block.name : null
+        steps.push({ key, at, kind: 'tool', tool, state: word(block.state), text: toolText(block.name, block.input) })
+      } else if (block.type === 'text') {
+        const said = text(block.text, 4000)
+        if (said !== null) steps.push({ key, at, kind: 'say', tool: null, state: null, text: said })
+      }
+      // A tool's result ('tool-result') and every other kind of block: never read.
+    })
+  }
+  return {
+    steps,
+    omitted: transcript.limited === true,
+    live: liveness(isObject(result.status) ? result.status.liveness : undefined),
+  }
+}
+
+/** Let at most `max` of the tasks given to it run at one time; the others wait their turn. */
+function gate(max: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let running = 0
+  const waiting: (() => void)[] = []
+  return async (task) => {
+    if (running < max) running++
+    else await new Promise<void>((turn) => waiting.push(turn)) // the place is handed over, not given back
+    try {
+      return await task()
+    } finally {
+      const next = waiting.shift()
+      if (next) next()
+      else running--
+    }
+  }
+}
+
+export function createOrcaSource(
+  opts: { bin?: string; timeoutMs?: number; detailTimeoutMs?: number; detailAtOnce?: number } = {},
+): OrcaSource {
   const bin = opts.bin ?? DEFAULT_ORCA_BIN
   const timeoutMs = opts.timeoutMs ?? COMMAND_TIMEOUT_MS
+  const detailTimeoutMs = opts.detailTimeoutMs ?? DETAIL_TIMEOUT_MS
   const running = new Set<ChildProcess>()
+  const gates = new Map<string, ReturnType<typeof gate>>() // machine → the gate of its detail commands
+  let stopped = false
 
   // Orca's own variables (set in a terminal that Orca opened) would make the
   // command answer for that terminal's context instead of this Mac's Orca.
@@ -210,8 +532,9 @@ export function createOrcaSource(opts: { bin?: string; timeoutMs?: number } = {}
   }
 
   /** Run one Orca command and return the `result` of its JSON answer. */
-  function run(args: string[]): Promise<Json> {
+  function run(args: string[], limitMs = timeoutMs): Promise<Json> {
     return new Promise((resolve, reject) => {
+      if (stopped) return reject(new SourceError('failed', 'the board is stopping'))
       const child = spawn(bin, args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
       running.add(child)
       const out: Buffer[] = []
@@ -231,8 +554,8 @@ export function createOrcaSource(opts: { bin?: string; timeoutMs?: number } = {}
         reject(error)
       }
       const timer = setTimeout(
-        () => giveUp(new SourceError('timeout', `no answer from Orca within ${timeoutMs} ms`)),
-        timeoutMs,
+        () => giveUp(new SourceError('timeout', `no answer from Orca within ${limitMs} ms`)),
+        limitMs,
       )
       const collect = (into: Buffer[]) => (chunk: Buffer) => {
         size += chunk.length
@@ -255,21 +578,36 @@ export function createOrcaSource(opts: { bin?: string; timeoutMs?: number } = {}
             return undefined
           }
         }
-        /** What a refusal says. */
-        const reason = (answer: unknown): string | undefined =>
+        /** What a refusal says, and Orca's word for it ('not_found'). */
+        const refusal = (answer: unknown): { message: string; code: string | null } | undefined =>
           isObject(answer) && isObject(answer.error) && typeof answer.error.message === 'string'
-            ? answer.error.message
+            ? { message: answer.error.message, code: word(answer.error.code) }
             : undefined
         // A refused command exits non-zero. Its JSON answer is on stdout (Orca
         // is not running, a bot it does not know) or on stderr.
         const answer = read(out)
         if (code !== 0 || (isObject(answer) && answer.ok === false)) {
-          return reject(new SourceError('failed', reason(answer) ?? reason(read(err)) ?? `Orca exited with ${code}`))
+          const said = refusal(answer) ?? refusal(read(err))
+          return reject(new SourceError('failed', said?.message ?? `Orca exited with ${code}`, said?.code ?? null))
         }
         if (!isObject(answer) || answer.ok !== true || !isObject(answer.result)) return reject(badOutput('answer'))
         resolve(answer.result)
       })
     })
+  }
+
+  /** One command for the detail of a card: a few at a time per machine, with the short time limit. */
+  function detail(machine: SourceMachine | null, args: string[]): Promise<Json> {
+    const on = machine?.on ?? ''
+    let turn = gates.get(on)
+    if (!turn) gates.set(on, (turn = gate(opts.detailAtOnce ?? DETAIL_AT_ONCE)))
+    return turn(() => run(machine ? [...args, '--environment', machine.on] : args, detailTimeoutMs))
+  }
+
+  /** A handle on its way into a command: one that Orca cannot have given is refused here. */
+  function known(value: string): string {
+    if (handle(value) === null) throw new SourceError('failed', 'not a handle of Orca')
+    return value
   }
 
   return {
@@ -313,7 +651,38 @@ export function createOrcaSource(opts: { bin?: string; timeoutMs?: number } = {}
       throw new SourceError('failed', `the item list did not end after ${MAX_PAGES} pages`)
     },
 
+    async showItem(bot, itemId) {
+      const events: SourceEvent[] = []
+      let after: string | null = null
+      for (let page = 0; ; page++) {
+        const result = await detail(bot.machine, [
+          'bot', 'item', 'show', known(itemId), '--json', ...(after === null ? [] : ['--after', after]),
+        ])
+        if (!isObject(result.item) || result.item.uid !== itemId || !Array.isArray(result.events)) {
+          throw badOutput('item')
+        }
+        for (const row of result.events) events.push(parseEvent(row))
+        // The next page starts after the entry Orca names; without one this was the last.
+        after = typeof result.nextCursor === 'string' && result.nextCursor !== '' ? known(result.nextCursor) : null
+        if (after === null || page + 1 >= MAX_EVENT_PAGES) return parseDetail(result.item, events, after !== null)
+      }
+    },
+
+    async showWorker(machine, ctx) {
+      return parseWorkerState(await detail(machine, ['orchestration', 'worker-show', '--dispatch', known(ctx), '--json']))
+    },
+
+    async readWorker(machine, ctx) {
+      return parseLog(
+        await detail(machine, [
+          'orchestration', 'worker-read', '--dispatch', known(ctx),
+          '--source', 'transcript', '--limit', String(LOG_ROWS), '--json',
+        ]),
+      )
+    },
+
     stop() {
+      stopped = true
       for (const child of running) kill(child)
     },
   }

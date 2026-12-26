@@ -6,12 +6,19 @@
  * `scenario.json` that says what Orca holds; the test can rewrite that file
  * between two reads. Every call is appended to `calls.jsonl`.
  *
- * It answers the two commands the board runs, in the shape the real command
- * has: a JSON answer on stdout, also when the command is refused and exits
- * with code 1. The mode "fail-stderr" puts a refusal on stderr instead.
+ * It answers the commands the board runs, in the shape the real command has:
+ * a JSON answer on stdout, also when the command is refused and exits with
+ * code 1. The mode "fail-stderr" puts a refusal on stderr instead.
  *
  *   bot list --json
  *   bot item list --bot <name> --all --limit <n> --json [--environment <m>] [--cursor <c>]
+ *   bot item show <uid> --json [--after <entry>] [--environment <m>]
+ *   orchestration worker-show --dispatch <ctx> --json [--environment <m>]
+ *   orchestration worker-read --dispatch <ctx> --source transcript --limit <n> --json [--environment <m>]
+ *
+ * Like the real one, `item show` gives the history 50 entries a page, oldest
+ * first, and `worker-read` only the newest entries of a log, with a cursor
+ * that does not lead back to earlier ones.
  *
  * scenario.json:
  *   {
@@ -20,8 +27,21 @@
  *     "list": "ok" | "fail" | "fail-stderr" | "crash" | "garbage" | "hang",   how `bot list` behaves
  *     "items": { "<machine>|<bot name>": [item, ...] },  machine is '' for this Mac
  *     "modes": { "<machine>|<bot name>": "fail" | "fail-stderr" | "garbage" | "hang" | "other-bot" },
- *     "machines": { "<machine>": "fail" | "hang" }       every read of that machine
+ *     "machines": { "<machine>": "fail" | "hang" },      every read of that machine
+ *     "events": { "<machine>|<uid>": [entry, ...] },     the history of an item, oldest first
+ *     "shows": { "<machine>|<uid>": "fail" | "garbage" | "hang" | "gone" | "other-item" },
+ *     "workers": { "<machine>|<ctx>": {
+ *       "show": { ... },                                 the answer of worker-show
+ *       "messages": [message, ...],                      its log, oldest first
+ *       "live": true | false,
+ *       "mode": "fail" | "garbage" | "hang" | "gone"
+ *     } },
+ *     "slowMs": 300,                                     every read of an item or a worker takes this long
+ *     "says": "<text>"                                   what a refusal says, instead of 'made-up failure'
  *   }
+ *
+ * Reads of an item or a worker also leave a line in `spans.jsonl` when they
+ * end: when they started and ended, to see how many ran at one time.
  */
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -48,15 +68,15 @@ function answer(result) {
   process.stdout.write(JSON.stringify({ id: 'fake', ok: true, result, _meta: {} }, null, 2), () => process.exit(0))
 }
 
-function refuse(message, stream = process.stdout) {
-  const body = { id: 'local', ok: false, error: { code: 'invalid_argument', message }, _meta: { runtimeId: null } }
+function refuse(message, stream = process.stdout, code = 'invalid_argument') {
+  const body = { id: 'local', ok: false, error: { code, message }, _meta: { runtimeId: null } }
   stream.write(JSON.stringify(body, null, 2), () => process.exit(1))
 }
 
 /** Act out a failure mode; false when there is none and the read goes on. */
 function behave(mode) {
   if (mode === 'fail' || mode === 'fail-stderr') {
-    refuse('made-up failure', mode === 'fail' ? process.stdout : process.stderr)
+    refuse(scenario.says ?? 'made-up failure', mode === 'fail' ? process.stdout : process.stderr)
     return true
   }
   if (mode === 'crash') {
@@ -100,11 +120,89 @@ function listItems() {
   })
 }
 
+/** A read for the detail of a card: note when it ran, and take as long as the scenario says. */
+function detailRead(read) {
+  const start = Date.now()
+  process.on('exit', () => appendFileSync(join(dir, 'spans.jsonl'), JSON.stringify({ start, end: Date.now() }) + '\n'))
+  setTimeout(read, scenario.slowMs ?? 0)
+}
+
+const PAGE_OF_HISTORY = 50
+
+function showItem(uid) {
+  const machine = flag('--environment') ?? ''
+  const key = `${machine}|${uid}`
+  const mode = scenario.shows?.[key]
+  if (behave(scenario.machines?.[machine]) || behave(mode)) return
+  const mine = Object.entries(scenario.items ?? {}).flatMap(([owner, items]) => (owner.startsWith(`${machine}|`) ? items : []))
+  const item = mine.find((candidate) => candidate.uid === uid)
+  if (!item || mode === 'gone') return refuse(`No item ${uid}`, process.stdout, 'not_found')
+
+  const number = (id) => Number(String(id).slice(1))
+  const after = flag('--after')
+  if (after !== undefined && !/^e\d+$/.test(after)) return refuse(`Not an entry: ${after}`)
+  const later = (scenario.events?.[key] ?? []).filter((entry) => after === undefined || number(entry.id) > number(after))
+  const page = later.slice(0, PAGE_OF_HISTORY)
+  answer({
+    item: mode === 'other-item' ? { ...item, uid: 'another-item' } : item,
+    events: page,
+    ...(later.length > page.length ? { nextCursor: page[page.length - 1].id } : {}),
+  })
+}
+
+/** The worker of `--dispatch` on the machine of `--environment`; refused the way Orca refuses one it does not know. */
+function worker(what) {
+  const machine = flag('--environment') ?? ''
+  const ctx = flag('--dispatch')
+  const found = scenario.workers?.[`${machine}|${ctx}`]
+  if (behave(scenario.machines?.[machine]) || behave(found?.mode)) return null
+  if (!found || found.mode === 'gone') {
+    refuse(`${what} ${ctx} is not known here.`, process.stdout, 'dispatch_not_found')
+    return null
+  }
+  return found
+}
+
+function showWorker() {
+  const found = worker('Dispatch')
+  if (found) answer({ dispatchId: flag('--dispatch'), liveness: found.live ? 'live' : 'exited', ...found.show })
+}
+
+function readWorker() {
+  const found = worker('Worker output for Dispatch')
+  if (!found) return
+  if (flag('--source') !== 'transcript') return refuse('fake orca: the board reads the transcript only')
+  if (flag('--cursor') !== undefined) return refuse('The worker output source changed.', process.stdout, 'source_changed')
+  const all = found.messages ?? []
+  const messages = all.slice(-Math.min(Number(flag('--limit') ?? 50), 50)) // the newest, and never more than 50
+  answer({
+    dispatchId: flag('--dispatch'),
+    source: 'transcript',
+    provider: 'claude',
+    transcript: {
+      messages,
+      nextCursor: 'made-up-cursor',
+      limited: messages.length < all.length,
+      returnedMessageCount: messages.length,
+    },
+    cursor: 'made-up-cursor',
+    status: { worker: found.live ? 'ready' : 'succeeded', liveness: found.live ? 'live' : 'exited' },
+    warnings: [],
+    ...found.read,
+  })
+}
+
 const command = args.slice(0, args.findIndex((arg) => arg.startsWith('--'))).join(' ')
 if (command === 'bot list') {
   if (!behave(scenario.list)) answer({ bots: scenario.bots, unreachable: scenario.unreachable ?? [] })
 } else if (command === 'bot item list') {
   listItems()
+} else if (args.length > 3 && command === `bot item show ${args[3]}`) {
+  detailRead(() => showItem(args[3]))
+} else if (command === 'orchestration worker-show') {
+  detailRead(showWorker)
+} else if (command === 'orchestration worker-read') {
+  detailRead(readWorker)
 } else {
   refuse(`fake orca: not a read the board may run: ${args.join(' ')}`)
 }

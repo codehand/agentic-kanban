@@ -1,8 +1,10 @@
-/* Giao ban board — draws what GET /api/board returns.
+/* Giao ban board — draws what GET /api/board returns and, for the card that
+ * is open, what GET /api/item and GET /api/worker return.
  *
- * Read only: the one request this page ever makes is that GET, to its own
- * server. Text that comes from an item, a bot or a machine is always put in
- * the page with textContent, never as HTML. */
+ * Read only: those three GETs, to its own server, are the only requests this
+ * page ever makes. Text that comes from an item, a bot, a machine or a
+ * worker's log is always put in the page as text, never as HTML; an http or
+ * https address in it becomes a link, and nothing else does. */
 (function () {
   'use strict';
 
@@ -80,15 +82,25 @@
     return node;
   }
 
-  /** One work item. `foot` is the last row: who and where, or the status. */
-  function card(item, old, foot) {
-    const node = el('article', old ? 'card old' : 'card');
+  /**
+   * One work item. `foot` is the last row: who and where, or the status. Its
+   * title is a button that opens what is inside the item; the whole card can
+   * be clicked for it (board.css).
+   */
+  function card(item, bot, foot) {
+    const node = el('article', bot.stale ? 'card old' : 'card');
     node.dataset.item = item.id;
-    node.appendChild(el('h3', '', item.title));
+    node.dataset.bot = bot.key;
+    const title = el('h3');
+    const opener = el('button', 'open', item.title);
+    opener.type = 'button';
+    opener.setAttribute('aria-haspopup', 'dialog');
+    title.appendChild(opener);
+    node.appendChild(title);
     if (item.line) node.appendChild(el('p', 'line', item.line));
     const who = el('p', 'who');
     foot.forEach((part) => who.appendChild(part));
-    if (old) who.appendChild(el('span', 'old-word', 'dữ liệu cũ'));
+    if (bot.stale) who.appendChild(el('span', 'old-word', 'dữ liệu cũ'));
     node.appendChild(who);
     return node;
   }
@@ -166,7 +178,7 @@
         count: found.length,
         note: found.length === 0 ? { text: 'Không có việc' } : null,
         cards: found.map(({ item, bot }) => ({
-          node: card(item, bot.stale, [avatar(faces[bot.key]), withProject(faces[bot.key].label, item)]),
+          node: card(item, bot, [avatar(faces[bot.key]), withProject(faces[bot.key].label, item)]),
           keep: status.id === 'needs_you',
         })),
       });
@@ -201,7 +213,7 @@
           const dot = el('span', 'dot');
           dot.dataset.status = item.status;
           return {
-            node: card(item, bot.stale, [dot, withProject(LABELS[item.status], item)]),
+            node: card(item, bot, [dot, withProject(LABELS[item.status], item)]),
             keep: item.status === 'needs_you',
           };
         }),
@@ -248,29 +260,590 @@
     $('read-at').textContent = snapshot && snapshot.lastGoodAt !== null ? clock(snapshot.lastGoodAt) : 'chưa có';
     if ($('problem').textContent !== problem) $('problem').textContent = problem; // announced only when it changes
 
-    if (!snapshot) return;
+    if (!snapshot) return drawDetail();
     // Rebuild the columns only when what they show has changed. The time of a
     // read is shown for a bot that was not read; for the others only whether
     // they were read at all matters.
     const next = JSON.stringify([view, phone.matches, snapshot.bots.map((bot) =>
       [bot.key, bot.name, bot.machine, bot.error, bot.stale ? bot.readAt : bot.readAt !== null, bot.items])]);
-    if (next === drawn) return;
-    drawn = next;
-    const faces = botFaces(snapshot.bots);
-    const columns = view === 'bot' ? botColumns(snapshot.bots, faces) : statusColumns(snapshot.bots, faces);
-    // One step, with no layout in between: the board stays where it was scrolled to.
-    $('board').replaceChildren(...columns);
+    if (next !== drawn) {
+      drawn = next;
+      const faces = botFaces(snapshot.bots);
+      const columns = view === 'bot' ? botColumns(snapshot.bots, faces) : statusColumns(snapshot.bots, faces);
+      // The card the keyboard is on is built again with the others: the focus goes to its new one.
+      const focused = document.activeElement && document.activeElement.closest('#board .card');
+      // One step, with no layout in between: the board stays where it was scrolled to.
+      $('board').replaceChildren(...columns);
+      const again = focused && cardOf({ bot: focused.dataset.bot, id: focused.dataset.item });
+      if (again) again.querySelector('.open').focus({ preventScroll: true });
+      markOpenCard();
+    }
+    drawDetail();
   }
 
   function setView(next) {
     view = next;
-    history.replaceState(null, '', next === 'bot' ? '#bot' : location.pathname);
+    history.replaceState(history.state, '', next === 'bot' ? '#bot' : location.pathname);
     draw();
     $('board').scrollLeft = 0; // other columns: start at the first
   }
   $('view-status').addEventListener('click', () => setView('status'));
   $('view-bot').addEventListener('click', () => setView('bot'));
   phone.addEventListener('change', draw); // a phone turned on its side, a window made narrow
+
+  // ---- what is inside one item: the card that is open ----
+
+  const DETAIL_WAIT_MS = 12000; // the server gives up on a read of Orca well before this
+  const LONG_TEXT = 320;        // a text longer than this, or with more lines than LONG_LINES, is folded
+  const LONG_LINES = 6;
+  const FIELDS = { title: 'tiêu đề', doneMeans: 'điều kiện xong', description: 'mô tả' };
+  const PR_STATES = { open: 'đang mở', merged: 'đã gộp', closed: 'đã đóng', draft: 'bản nháp' };
+  const PR_CHECKS = {
+    success: 'kiểm tra tự động đạt', failure: 'kiểm tra tự động hỏng', pending: 'đang kiểm tra tự động',
+  };
+  const PR_REVIEWS = { approved: 'đã được duyệt', changes_requested: 'bị yêu cầu sửa' };
+
+  let open = null;     // the card that is open: { bot, id, … } (see showDetail)
+  let leaving = false; // 'Đóng' was pressed and the browser has not gone back yet
+  const unfolded = new Set(); // long texts opened with 'Xem thêm'
+  let parts = {};      // what each part of the detail shows now
+
+  /** `{ bot, id }` out of a history entry of the browser; null when it holds no card. */
+  function refOf(state) {
+    const ref = state && state.detail;
+    return ref && typeof ref.bot === 'string' && typeof ref.id === 'string' ? { bot: ref.bot, id: ref.id } : null;
+  }
+
+  /** The card of an item on the board as it is drawn now, or null. */
+  function cardOf(ref) {
+    return [...document.querySelectorAll('#board .card')]
+      .find((node) => node.dataset.bot === ref.bot && node.dataset.item === ref.id) || null;
+  }
+
+  function markOpenCard() {
+    document.querySelectorAll('#board .card').forEach((node) => {
+      const current = !!open && node.dataset.bot === open.bot && node.dataset.item === open.id;
+      node.classList.toggle('current', current);
+      node.querySelector('.open').setAttribute('aria-expanded', String(current));
+    });
+  }
+
+  /** '15:21' for a time of today, '25/12 15:21' for another day. */
+  function when(ms) {
+    const d = new Date(ms);
+    const time = two(d.getHours()) + ':' + two(d.getMinutes());
+    return d.toDateString() === new Date().toDateString() ? time : two(d.getDate()) + '/' + two(d.getMonth() + 1) + ' ' + time;
+  }
+
+  function timeNode(ms) {
+    const node = el('time', '', when(ms));
+    node.dateTime = new Date(ms).toISOString();
+    return node;
+  }
+
+  /** How long before `now` something was, in words. */
+  function ago(ms, now) {
+    const minutes = Math.max(0, Math.round((now - ms) / 60000));
+    if (minutes < 1) return 'vừa xong';
+    if (minutes < 60) return minutes + ' phút trước';
+    const hours = Math.round(minutes / 60);
+    return hours < 48 ? hours + ' giờ trước' : Math.round(hours / 24) + ' ngày trước';
+  }
+
+  /** A link to an http or https address. Anything else stays text. */
+  function link(address, text) {
+    let url = null;
+    try { url = new URL(address); } catch (_) { /* not an address */ }
+    if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return el('span', '', text);
+    const node = el('a', '', text);
+    node.href = url.href;
+    node.rel = 'noopener noreferrer';
+    node.target = '_blank';
+    return node;
+  }
+
+  /** Put `text` into `node` as text; the http and https addresses in it become links. */
+  function fillText(node, text) {
+    const address = /https?:\/\/[^\s<>"'`]+/g;
+    let from = 0;
+    for (let found = address.exec(text); found; found = address.exec(text)) {
+      const url = found[0].replace(/[.,;:!?)\]}]+$/, ''); // a full stop after an address is not part of it
+      node.appendChild(document.createTextNode(text.slice(from, found.index)));
+      node.appendChild(link(url, url));
+      from = found.index + url.length;
+      address.lastIndex = from;
+    }
+    node.appendChild(document.createTextNode(text.slice(from)));
+  }
+
+  /**
+   * A text of an item or a log. A long one shows its beginning, with 'Xem
+   * thêm' for the rest; `key` remembers that it was opened.
+   */
+  function textBlock(text, key, className) {
+    const box = el('div', className || 'text');
+    const body = el('p', 'body');
+    box.appendChild(body);
+    if (text.length <= LONG_TEXT && text.split('\n').length <= LONG_LINES) {
+      fillText(body, text);
+      return box;
+    }
+    const start = text.split('\n').slice(0, LONG_LINES).join('\n').slice(0, LONG_TEXT).trimEnd() + '…';
+    const more = el('button', 'fold');
+    more.type = 'button';
+    more.dataset.focus = 'fold:' + key;
+    const sync = () => {
+      const all = unfolded.has(key);
+      body.replaceChildren();
+      if (all) fillText(body, text);
+      else body.textContent = start; // an address may be cut here: no links in the folded text
+      more.textContent = all ? 'Thu gọn' : 'Xem thêm';
+      more.setAttribute('aria-expanded', String(all));
+    };
+    more.addEventListener('click', () => {
+      if (!unfolded.delete(key)) unfolded.add(key);
+      sync();
+    });
+    sync();
+    box.appendChild(more);
+    return box;
+  }
+
+  /** A status with its coloured square, as on the cards. */
+  function statusWord(status) {
+    const node = el('span', 'st');
+    const dot = el('span', 'dot');
+    dot.dataset.status = status;
+    node.appendChild(dot);
+    node.appendChild(document.createTextNode(LABELS[status] || (status === 'canceled' ? 'Đã huỷ' : 'trạng thái khác')));
+    return node;
+  }
+
+  /** What a worker is doing, in one line. `now` is the clock of the answer it came with. */
+  function workerLine(worker, now) {
+    if (worker.settledAt !== null) {
+      const how = { completed: 'Đã xong', stopped: 'Đã dừng', failed: 'Bị lỗi' }[worker.state] || 'Đã kết thúc';
+      return how + ' lúc ' + when(worker.settledAt);
+    }
+    if (worker.live === false) return 'Không còn chạy';
+    if (worker.lastStepAt !== null) return 'Đang chạy, bước gần nhất ' + ago(worker.lastStepAt, now);
+    return worker.startedAt !== null ? 'Đang chạy từ ' + when(worker.startedAt) : 'Đang chạy';
+  }
+
+  function prLine(pr) {
+    const node = el('p');
+    const name = 'Pull request' + (pr.number !== null ? ' ' + pr.number : '');
+    node.appendChild(pr.url ? link(pr.url, name) : el('span', '', name));
+    const facts = [pr.repo, PR_STATES[pr.state], PR_CHECKS[pr.checks], PR_REVIEWS[pr.review]].filter(Boolean);
+    if (facts.length > 0) node.appendChild(document.createTextNode(', ' + facts.join(', ')));
+    if (pr.title) node.appendChild(el('span', 'sub', pr.title));
+    return node;
+  }
+
+  function questionNodes(question) {
+    const nodes = [];
+    if (question.context) nodes.push(textBlock(question.context, 'question'));
+    question.questions.forEach((ask) => {
+      nodes.push(el('p', 'ask', ask.prompt));
+      if (ask.options.length === 0) return;
+      const list = el('ul', 'options');
+      ask.options.forEach((option, index) => {
+        const row = el('li');
+        row.appendChild(el('b', '', option.label));
+        if (index === ask.recommended) row.appendChild(el('span', 'pick', ' (bot đề xuất)'));
+        if (option.detail) row.appendChild(el('span', 'sub', option.detail));
+        list.appendChild(row);
+      });
+      nodes.push(list);
+    });
+    nodes.push(el('p', 'sub', 'Trả lời trong Orca.'));
+    return nodes;
+  }
+
+  /** The rows under the title: what 'done' means, the question, the wait, the workers, the links. */
+  function factRows(detail, now) {
+    const rows = [];
+    const row = (label, nodes) => { if (nodes.length > 0) rows.push([label, nodes]); };
+    if (detail.doneMeans) row('Xong khi', [textBlock(detail.doneMeans, 'doneMeans')]);
+    if (detail.description) row('Mô tả', [textBlock(detail.description, 'description')]);
+    if (detail.question) row('Cần bạn trả lời', questionNodes(detail.question));
+    const waits = [];
+    if (detail.wait) {
+      waits.push(textBlock(detail.wait.text, 'wait'));
+      if (detail.wait.at !== null) waits.push(el('p', 'sub', 'Đợi từ ' + when(detail.wait.at)));
+    }
+    if (detail.wakesAt !== null) waits.push(el('p', 'sub', 'Bot tự xem lại lúc ' + when(detail.wakesAt)));
+    row('Đang đợi', waits);
+    // The newest worker first; the number says in which order they were started.
+    row('Worker', detail.workers.map((worker, index) => {
+      const number = detail.workers.length > 1 ? 'Worker ' + (index + 1) + ': ' : '';
+      return el('p', '', number + workerLine(worker, now));
+    }).reverse());
+    row('Liên kết', [...detail.prs.map(prLine), ...detail.urls.map((url) => {
+      const node = el('p');
+      node.appendChild(link(url, url.replace(/^https?:\/\//, '')));
+      return node;
+    })]);
+    return rows;
+  }
+
+  /** Who did something, as the owner reads it. */
+  function whoWord(who) {
+    if (who.kind === 'owner') return 'Bạn';
+    if (who.kind === 'orca') return 'Orca';
+    return who.name || (who.kind === 'bot' ? 'Một bot' : 'Ai đó');
+  }
+
+  /** What one entry of the history says: the sentence, and the text that goes with it. */
+  function eventRow(event) {
+    const row = el('li');
+    row.dataset.key = 'event:' + event.id;
+    row.appendChild(timeNode(event.at));
+    const body = el('div');
+    const line = el('p', 'what');
+    const who = whoWord(event.who);
+    const linked = event.links.map((linkOf) => {
+      if (linkOf.kind === 'worker') return 'giao cho một worker';
+      if (linkOf.kind === 'pr') return 'gắn pull request' + (linkOf.text ? ' ' + linkOf.text : '');
+      if (linkOf.kind === 'timer') return 'đặt hẹn giờ' + (linkOf.text ? ' “' + linkOf.text + '”' : '');
+      return 'gắn một liên kết';
+    });
+    if (event.kind === 'made') {
+      line.textContent = who + ' tạo việc' + (linked.length > 0 ? ', ' + linked.join(', ') : '');
+    } else if (event.kind === 'status' && event.to) {
+      line.appendChild(document.createTextNode(who + (event.from === event.to ? ' vẫn để ' : ' chuyển sang ')));
+      line.appendChild(statusWord(event.to));
+    } else if (event.kind === 'commented') {
+      line.textContent = who + (event.asks ? ' hỏi bạn' : event.answers ? ' trả lời' : ' ghi chú');
+    } else if (event.kind === 'linked' && linked.length > 0) {
+      line.textContent = who + ' ' + linked.join(', ');
+    } else if (event.kind === 'wait_ended' && event.wait) {
+      const how = { deadline: 'Hết giờ hẹn', cancelled: 'Huỷ hẹn giờ' }[event.wait.ending] || 'Hẹn giờ kết thúc';
+      line.textContent = how + (event.wait.name ? ' “' + event.wait.name + '”' : '');
+    } else if (event.kind === 'edited' && event.fields.length > 0) {
+      line.textContent = who + ' sửa ' + event.fields.map((field) => FIELDS[field.name] || 'nội dung').join(', ');
+    } else {
+      line.textContent = who + ' cập nhật việc';
+    }
+    body.appendChild(line);
+    if (event.text) body.appendChild(textBlock(event.text, 'event:' + event.id));
+    event.fields.forEach((field) => {
+      if (field.to) body.appendChild(textBlock(field.to, 'event:' + event.id + ':' + field.name));
+    });
+    event.links.forEach((linkOf) => {
+      if (linkOf.kind !== 'url' || !linkOf.text) return;
+      const address = el('p', 'body');
+      address.appendChild(link(linkOf.text, linkOf.text.replace(/^https?:\/\//, '')));
+      body.appendChild(address);
+    });
+    // Pictures are not shown: only how many there are.
+    if (event.images > 0) body.appendChild(el('p', 'sub', 'Kèm ' + event.images + ' ảnh (xem trong Orca)'));
+    row.appendChild(body);
+    return row;
+  }
+
+  function historyNodes(detail) {
+    const nodes = [];
+    if (detail.eventsCut) {
+      nodes.push(el('p', 'note warn', 'Lịch sử quá dài: các mục mới nhất chưa hiện ở đây. Xem đầy đủ trong Orca.'));
+    }
+    if (detail.events.length === 0) nodes.push(el('p', 'note', 'Chưa có gì trong lịch sử.'));
+    const list = el('ol', 'log');
+    detail.events.forEach((event) => list.appendChild(eventRow(event)));
+    nodes.push(list);
+    return nodes;
+  }
+
+  /** One step of a worker: a tool with what it was used for, or what the worker said. */
+  function stepRow(step, workerKey) {
+    const row = el('li');
+    row.dataset.key = 'step:' + workerKey + ':' + step.key;
+    row.appendChild(timeNode(step.at));
+    if (step.kind === 'say') {
+      row.appendChild(textBlock('“' + step.text + '”', 'step:' + workerKey + ':' + step.key, 'text say'));
+      return row;
+    }
+    const body = el('div', 'tool');
+    body.appendChild(el('code', '', step.tool || 'Công cụ khác'));
+    const state = { running: 'đang chạy', failed: 'báo lỗi' }[step.state];
+    const words = [step.text, state].filter(Boolean);
+    body.appendChild(el('span', '', words.length === 2 ? words[0] + ' (' + words[1] + ')' : words[0] || ''));
+    row.appendChild(body);
+    return row;
+  }
+
+  /** The part of one worker in 'Công cụ': who it is, its steps, and the way to earlier ones. */
+  function workerSection(worker, number, many, mine) {
+    const box = el('section', 'worker');
+    box.dataset.worker = worker.key;
+    const got = mine.workers[worker.key];
+    const log = got && got.answer;
+
+    const name = worker.agent ? worker.agent.charAt(0).toUpperCase() + worker.agent.slice(1) : 'Worker';
+    const head = [(many ? 'Worker ' + number + ': ' : '') + name];
+    if (log && log.model) head.push('model ' + log.model);
+    if (worker.startedAt !== null) {
+      head.push('chạy từ ' + when(worker.startedAt) + (worker.settledAt !== null ? ' đến ' + when(worker.settledAt) : ''));
+    }
+    box.appendChild(el('h3', 'worker-head', head.join(', ') + '. Bước mới nhất ở trên.'));
+
+    if (!got) {
+      box.appendChild(el('p', 'note', 'Đang đọc nhật ký…'));
+      return box;
+    }
+    if (got.missed) box.appendChild(el('p', 'note warn', 'Mất kết nối với bảng: chưa đọc lại được nhật ký này.'));
+    if (!log) return box;
+    if (log.gone) box.appendChild(el('p', 'note', 'Orca không còn giữ nhật ký của worker này.'));
+    if (log.error) {
+      const old = log.readAt !== null ? ' Các bước dưới đây đọc lúc ' + clock(log.readAt) + '.' : '';
+      box.appendChild(el('p', 'note warn', 'Chưa đọc được nhật ký (' + REASONS[log.error] + ').' + old));
+    }
+    if (log.steps.length === 0 && !log.gone && !log.error) {
+      box.appendChild(el('p', 'note', 'Worker chưa dùng công cụ nào.'));
+    }
+    const list = el('ol', 'log');
+    log.steps.forEach((step) => list.appendChild(stepRow(step, worker.key)));
+    box.appendChild(list);
+
+    if (log.more) {
+      const more = el('button', 'earlier', 'Xem các bước trước');
+      more.type = 'button';
+      more.dataset.focus = 'earlier:' + worker.key;
+      more.addEventListener('click', () => readWorker(mine, worker.key, true));
+      box.appendChild(more);
+    } else if (log.omitted) {
+      box.appendChild(el('p', 'note', 'Orca chỉ cho đọc những bước gần đây của một worker; các bước trước đó không xem được ở đây.'));
+    }
+    return box;
+  }
+
+  function toolNodes(detail, mine) {
+    if (detail.workers.length === 0) return [el('p', 'note', 'Bot tự làm việc này, không có nhật ký công cụ.')];
+    const many = detail.workers.length > 1;
+    return detail.workers.map((worker, index) => workerSection(worker, index + 1, many, mine)).reverse();
+  }
+
+  /** What the detail says about its own data: still reading, not read, old, or gone from the board. */
+  function detailProblem(mine) {
+    const read = mine.answer && mine.answer.readAt !== null ? ' Dưới đây là dữ liệu đọc lúc ' + clock(mine.answer.readAt) + '.' : '';
+    if (mine.gone) {
+      return 'Việc này không còn trên bảng: đã xong hơn 24 giờ, đã huỷ hoặc đã bị xoá.' + read;
+    }
+    if (mine.missed) return 'Mất kết nối với bảng trên máy Mac: chưa đọc được chi tiết.' + read + ' Trang tự thử lại.';
+    if (!mine.answer) return 'Đang đọc chi tiết…';
+    if (mine.answer.error) {
+      return 'Chưa đọc được chi tiết từ Orca (' + REASONS[mine.answer.error] + ').' +
+        (mine.answer.detail ? read.replace('dữ liệu', 'dữ liệu cũ,') : '') + ' Trang tự thử lại.';
+    }
+    return '';
+  }
+
+  /** Draw one part of the detail again, only when what it shows has changed. */
+  function part(name, data, build) {
+    const next = JSON.stringify(data);
+    if (parts[name] === next) return;
+    parts[name] = next;
+    build();
+  }
+
+  function drawDetail() {
+    const box = $('detail');
+    if (!open) return;
+    const mine = open;
+    const found = snapshot && snapshot.bots.find((bot) => bot.key === mine.bot);
+    const item = found && found.items.find((entry) => entry.id === mine.id);
+    if (item) mine.seen = { item, label: botFaces(snapshot.bots)[found.key].label };
+    const detail = mine.answer && mine.answer.detail;
+
+    // What the reader is looking at stays where it is when rows come in above it, and so does the focus.
+    const focused = box.contains(document.activeElement) ? document.activeElement : null;
+    const top = box.getBoundingClientRect().top;
+    const anchor = box.scrollTop > 0
+      ? [...box.querySelectorAll('[data-key]')].find((row) => row.getBoundingClientRect().bottom > top)
+      : null;
+    const anchorY = anchor && anchor.getBoundingClientRect().top;
+
+    part('head', mine.seen, () => {
+      const meta = $('detail-meta');
+      meta.replaceChildren();
+      if (!mine.seen) return;
+      meta.appendChild(statusWord(mine.seen.item.status));
+      meta.appendChild(el('span', '', withProject(mine.seen.label, mine.seen.item).textContent));
+      $('detail-title').textContent = mine.seen.item.title;
+    });
+    const problem = detailProblem(mine);
+    if ($('detail-problem').textContent !== problem) $('detail-problem').textContent = problem; // announced only when it changes
+    // 'bước gần nhất 2 phút trước' changes with the clock: the rows are drawn again when their words do.
+    const facts = detail && [detail.doneMeans, detail.description, detail.question, detail.wait, detail.wakesAt, detail.prs,
+      detail.urls, detail.workers.map((worker) => workerLine(worker, mine.answer.now))];
+    part('facts', facts, () => {
+      const rows = detail ? factRows(detail, mine.answer.now) : [];
+      $('detail-facts').replaceChildren(...rows.flatMap(([label, nodes]) => {
+        const value = el('dd');
+        nodes.forEach((node) => value.appendChild(node));
+        return [el('dt', '', label), value];
+      }));
+    });
+    part('history', detail && [detail.events, detail.eventsCut], () => {
+      $('panel-history').replaceChildren(...(detail ? historyNodes(detail) : []));
+    });
+    // A log that was read again and says the same is not drawn again: only what it shows counts.
+    const logs = Object.keys(mine.workers).map((key) => {
+      const got = mine.workers[key];
+      const log = got.answer;
+      return [key, got.missed, log && [log.error, log.error ? log.readAt : 0, log.gone, log.model, log.steps, log.more, log.omitted]];
+    });
+    const heads = detail && detail.workers.map((worker) => [worker.key, worker.agent, worker.startedAt, worker.settledAt]);
+    part('tools', detail && [heads, logs], () => {
+      $('panel-tools').replaceChildren(...(detail ? toolNodes(detail, mine) : []));
+    });
+
+    $('tab-history').setAttribute('aria-selected', String(mine.tab === 'history'));
+    $('tab-tools').setAttribute('aria-selected', String(mine.tab === 'tools'));
+    $('tab-history').tabIndex = mine.tab === 'history' ? 0 : -1;
+    $('tab-tools').tabIndex = mine.tab === 'tools' ? 0 : -1;
+    $('panel-history').hidden = mine.tab !== 'history';
+    $('panel-tools').hidden = mine.tab !== 'tools';
+
+    if (anchor) {
+      const again = [...box.querySelectorAll('[data-key]')].find((row) => row.dataset.key === anchor.dataset.key);
+      if (again) box.scrollTop += again.getBoundingClientRect().top - anchorY;
+    }
+    if (focused && !focused.isConnected) {
+      const again = [...box.querySelectorAll('[data-focus]')].find((node) => node.dataset.focus === focused.dataset.focus);
+      (again || $('detail-close')).focus({ preventScroll: true });
+    }
+  }
+
+  /** On a phone the detail covers the board: nothing behind it may be reached. */
+  function syncCover() {
+    const covered = !!open && phone.matches;
+    ['.top', '#strip', '#board'].forEach((selector) => { document.querySelector(selector).inert = covered; });
+    if (covered) $('detail').setAttribute('aria-modal', 'true');
+    else $('detail').removeAttribute('aria-modal');
+  }
+
+  /** Ask the board's own server; null when it says the thing is not there (any more). */
+  async function answerOf(request) {
+    const res = await request;
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+  const patiently = () => ({ cache: 'no-store', signal: AbortSignal.timeout(DETAIL_WAIT_MS) });
+
+  /** Read the steps of one worker: down to the last step that is shown, with `more` a page beyond it. */
+  async function readWorker(mine, key, more) {
+    const before = mine.workers[key];
+    const steps = (before && before.answer && before.answer.steps) || [];
+    const query = new URLSearchParams({ bot: mine.bot, id: mine.id, worker: key });
+    if (steps.length > 0) query.set('last', steps[steps.length - 1].key);
+    if (more) query.set('more', '1');
+    try {
+      const got = await answerOf(fetch('/api/worker?' + query, patiently()));
+      // Not a worker of this item any more: it goes with the next read of the item.
+      if (got !== null) mine.workers[key] = { answer: got, missed: false };
+    } catch (_) {
+      mine.workers[key] = { answer: before ? before.answer : null, missed: true };
+    }
+    if (open === mine) drawDetail();
+  }
+
+  /** Read the open card again: the item, and with 'Công cụ' open the steps of its workers. */
+  async function readDetail() {
+    const mine = open;
+    if (!mine || mine.reading || mine.gone || document.hidden) return;
+    mine.reading = true;
+    try {
+      const got = await answerOf(fetch('/api/item?' + new URLSearchParams({ bot: mine.bot, id: mine.id }), patiently()));
+      if (got === null) mine.gone = true;
+      else mine.answer = got;
+      mine.missed = false;
+    } catch (_) {
+      mine.missed = true;
+    }
+    if (open === mine) drawDetail();
+    const detail = mine.answer && mine.answer.detail;
+    if (open === mine && mine.tab === 'tools' && detail && !mine.gone) {
+      await Promise.all(detail.workers.map((worker) => readWorker(mine, worker.key, false)));
+    }
+    mine.reading = false;
+  }
+
+  function showDetail(ref) {
+    open = { bot: ref.bot, id: ref.id, tab: 'history', answer: null, workers: {}, seen: null, gone: false, missed: false, reading: false };
+    unfolded.clear();
+    parts = {};
+    $('detail').hidden = false;
+    $('detail').scrollTop = 0;
+    document.body.classList.add('with-detail');
+    syncCover();
+    markOpenCard();
+    drawDetail();
+    $('detail-close').focus();
+    readDetail();
+  }
+
+  function hideDetail() {
+    if (!open) return;
+    const card = cardOf(open);
+    open = null;
+    $('detail').hidden = true;
+    document.body.classList.remove('with-detail');
+    syncCover();
+    markOpenCard();
+    // Back to where the reader came from: the card, or the board when the card is gone.
+    (card ? card.querySelector('.open') : $('board')).focus();
+  }
+
+  /** A card was chosen. The browser's Back closes the detail again, whichever card it shows by then. */
+  function openCard(ref) {
+    if (open && open.bot === ref.bot && open.id === ref.id) return;
+    if (open) history.replaceState({ detail: ref }, '');
+    else history.pushState({ detail: ref }, '');
+    showDetail(ref);
+  }
+
+  function closeDetail() {
+    if (!open || leaving) return;
+    if (!refOf(history.state)) return hideDetail();
+    leaving = true; // going back takes a moment: a second Esc must not go back twice
+    history.back();
+  }
+
+  function setTab(next) {
+    if (!open || open.tab === next) return;
+    open.tab = next;
+    drawDetail();
+    if (next === 'tools') readDetail();
+  }
+
+  window.addEventListener('popstate', () => {
+    leaving = false;
+    const ref = refOf(history.state);
+    if (ref) showDetail(ref);
+    else hideDetail();
+  });
+  $('board').addEventListener('click', (event) => {
+    const card = event.target.closest('.card');
+    if (card && event.target.closest('.open')) openCard({ bot: card.dataset.bot, id: card.dataset.item });
+  });
+  $('detail-close').addEventListener('click', closeDetail);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeDetail();
+  });
+  ['history', 'tools'].forEach((name, index, names) => {
+    const button = $('tab-' + name);
+    button.addEventListener('click', () => setTab(name));
+    // The two tabs are one stop of the Tab key; the arrow keys go from one to the other.
+    button.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      const other = names[1 - index];
+      setTab(other);
+      $('tab-' + other).focus();
+    });
+  });
+  phone.addEventListener('change', syncCover);
 
   // Ask the server again and again, one request at a time, only while the page is visible.
   let busy = false;
@@ -289,9 +862,12 @@
     }
     busy = false;
     draw();
+    readDetail(); // the card that is open is read again with the board
     timer = setTimeout(poll, PAGE_POLL_MS);
   }
   document.addEventListener('visibilitychange', poll);
   draw();
   poll();
+  // A page loaded again with a card open (a phone does that by itself) opens it again.
+  if (refOf(history.state)) showDetail(refOf(history.state));
 })();

@@ -30,6 +30,24 @@
 <!-- tabindex: wider than a phone the board may scroll sideways, and the keyboard must reach it to do so. -->
 <main id="board" class="board" tabindex="0" aria-label="Bảng giao ban"></main>
 
+<!-- What is inside one item: board.js fills it when a card is opened. Beside the board on a
+     computer, over the whole screen on a phone. Read only: there is nothing to answer or change here. -->
+<div id="detail" class="detail" role="dialog" aria-labelledby="detail-title" hidden>
+  <div class="detail-head">
+    <p id="detail-meta" class="meta"></p>
+    <button type="button" id="detail-close" class="close">Đóng <span aria-hidden="true">✕</span></button>
+  </div>
+  <h2 id="detail-title"></h2>
+  <p id="detail-problem" class="detail-problem" role="status"></p>
+  <dl id="detail-facts" class="facts"></dl>
+  <div class="tabs" role="tablist" aria-label="Phần chi tiết">
+    <button type="button" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="true">Lịch sử</button>
+    <button type="button" role="tab" id="tab-tools" aria-controls="panel-tools" aria-selected="false" tabindex="-1">Công cụ</button>
+  </div>
+  <div id="panel-history" role="tabpanel" aria-labelledby="tab-history"></div>
+  <div id="panel-tools" role="tabpanel" aria-labelledby="tab-tools" hidden></div>
+</div>
+
 <noscript><p class="noscript">Bảng cần JavaScript để hiện việc của các bot.</p></noscript>
 </body>
 </html>

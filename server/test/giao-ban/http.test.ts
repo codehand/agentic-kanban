@@ -12,8 +12,8 @@
  *  - read only: GET and HEAD, nothing else;
  *  - the page and its two assets are served, and nothing else from the disk;
  *  - the page loads nothing from another host, shows text only as text, makes
- *    no request but the read of its own data, and has no button that would
- *    change anything;
+ *    no request but the three reads of its own data, and has no button that
+ *    would change anything;
  *  - its colours are those of design-system/theme.css.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
@@ -396,6 +396,10 @@ describe('what is served', () => {
       '/theme.css',
       '/api',
       '/api/board/',
+      // The two reads of an item belong to a board that was given a detail (detail-http.test.ts).
+      '/api/item',
+      '/api/item?bot=x&id=item-1',
+      '/api/worker?bot=x&id=item-1&worker=y',
       '/api/stream',
       '/api/share/abc',
       '/s/abc',
@@ -434,20 +438,43 @@ describe('the page', () => {
     expect(js).toContain('textContent')
   })
 
-  it('makes one kind of request: the read of its own data', () => {
-    expect(js.match(/fetch\([^,)]*/g)).toEqual(["fetch('/api/board'"])
+  it('makes three kinds of request, all of them reads of its own data', () => {
+    expect(js.match(/fetch\([^,)]*/g)).toEqual([
+      "fetch('/api/worker?' + query",
+      "fetch('/api/item?' + new URLSearchParams({ bot: mine.bot",
+      "fetch('/api/board'",
+    ])
     expect(js).not.toMatch(/XMLHttpRequest|sendBeacon|WebSocket|EventSource|method\s*:|\.submit\(|<form/)
     expect(html).not.toMatch(/<form|<input|<textarea|<a\s/)
   })
 
-  it('has no button but the two that switch the view', () => {
+  it('has no button that would change anything: they switch the view, and open, fold and close what is shown', () => {
     expect(html.match(/<button\b[^>]*>[^<]*/g)).toEqual([
       '<button type="button" id="view-status" aria-pressed="true">Theo trạng thái',
       '<button type="button" id="view-bot" aria-pressed="false">Theo bot',
+      '<button type="button" id="detail-close" class="close">Đóng ',
+      '<button type="button" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="true">Lịch sử',
+      '<button type="button" role="tab" id="tab-tools" aria-controls="panel-tools" aria-selected="false" tabindex="-1">Công cụ',
     ])
-    // The one button the script adds opens or closes a long column.
-    expect(js.match(/el\('button'[^)]*\)/g)).toEqual(["el('button', 'more')"])
-    expect(html + js).not.toMatch(/Giao việc|Làm đi|Để sau|Đã bật/)
+    // The buttons the script adds: a card's title opens it, a long column or text opens and
+    // closes, and a worker's earlier steps are shown.
+    expect(js.match(/el\('button'[^)]*\)/g)).toEqual([
+      "el('button', 'open', item.title)",
+      "el('button', 'more')",
+      "el('button', 'fold')",
+      "el('button', 'earlier', 'Xem các bước trước')",
+    ])
+    // A question to the owner is only shown; it is answered in Orca.
+    expect(html + js).not.toMatch(/Giao việc|Làm đi|Để sau|Đã bật|Gửi trả lời|Chọn câu này/)
+  })
+
+  it('makes a link in one place only: for an http or https address, and one that tells the other site nothing', () => {
+    expect(js.match(/el\('a'/g)).toHaveLength(1)
+    const link = js.slice(js.indexOf('function link('), js.indexOf('function fillText('))
+    expect(link).toContain("url.protocol !== 'http:' && url.protocol !== 'https:'")
+    expect(link).toContain("node.rel = 'noopener noreferrer'")
+    expect(js).not.toMatch(/\.href\s*=(?!\s*url\.href)/) // no other address is ever put into a link
+    expect(js).not.toMatch(/location\.(href|assign|replace)|window\.open/)
   })
 
   it('uses the colours of design-system/theme.css, light and dark', () => {

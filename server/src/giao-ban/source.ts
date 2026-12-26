@@ -49,6 +49,8 @@ export class SourceError extends Error {
   constructor(
     readonly reason: SourceFailure,
     message: string,
+    /** The source's own word for a refusal ('not_found'), when it gave one. */
+    readonly code: string | null = null,
   ) {
     super(message)
   }
@@ -63,4 +65,137 @@ export interface BoardSource {
    * bot cannot be read.
    */
   listItems(bot: SourceBot, closedSince: number): Promise<SourceItem[]>
+}
+
+// ---- what is inside one item: read only while somebody has its card open ----
+//
+// Every field below is filled from an allow-list, one by one (orca-source.ts).
+// Free text has passed mask.ts. Nothing of the source is passed through whole.
+
+/** A pull request, as the source last saw it. */
+export interface SourcePr {
+  /** 'owner/repo'. */
+  repo: string | null
+  number: number | null
+  /** http or https only. */
+  url: string | null
+  title: string | null
+  /** open, merged, closed… as the source names it. */
+  state: string | null
+  /** success, failure, pending… */
+  checks: string | null
+  review: string | null
+}
+
+/** A worker an item was handed to. */
+export interface SourceWorker {
+  /** The worker's first handle: the same for as long as the item links to it. Never leaves the server. */
+  ref: string
+  /** The handle to read it with (its newest run). Never leaves the server. */
+  ctx: string
+  agent: string | null
+  /** working, completed, stopped… */
+  state: string | null
+  startedAt: number | null
+  settledAt: number | null
+  pr: SourcePr | null
+}
+
+export interface SourceOption {
+  label: string
+  detail: string | null
+}
+
+/** One question to the owner, with what can be answered. */
+export interface SourceAsk {
+  prompt: string
+  options: SourceOption[]
+  /** Index of the option the bot would take; null when it names none. */
+  recommended: number | null
+}
+
+/** One entry of an item's history. */
+export interface SourceEvent {
+  /** The entry's place in the history ('e41'). */
+  id: string
+  at: number
+  /** made, status, commented, linked, wait_ended, edited… */
+  kind: string
+  /** Who did it: a bot (by its id), the owner, or the source itself. */
+  actor: { kind: string; botId: string | null }
+  /** A change of status. */
+  from: string | null
+  to: string | null
+  /** A comment, or the note of a change of status. */
+  text: string | null
+  /** A comment that asks the owner something: what leads up to the questions, and the questions. */
+  ask: { context: string | null; questions: SourceAsk[] } | null
+  /** A comment that answers a question: the id of the entry that asked. */
+  answers: string | null
+  /** Pictures attached to a comment: how many, never the pictures or where they are. */
+  images: number
+  /** What was linked: a worker, a pull request, an address, a timer. */
+  links: { kind: 'worker' | 'pr' | 'url' | 'timer' | 'other'; text: string | null }[]
+  /** A wait that ended: its name and how (deadline, cancelled). */
+  wait: { name: string | null; ending: string | null } | null
+  /** Fields that were edited, with their new text. */
+  fields: { name: string; to: string | null }[]
+}
+
+export interface SourceDetail {
+  doneMeans: string | null
+  description: string | null
+  /** True while the item asks its owner something. */
+  asks: boolean
+  /** That question in one line, for when the history holds no entry with its options. */
+  questionLine: string | null
+  wait: { text: string; at: number | null } | null
+  /** When the bot looks at the item again by itself: the soonest timer that is on. */
+  wakesAt: number | null
+  prs: SourcePr[]
+  /** Other addresses the item links to: http and https only. */
+  urls: string[]
+  workers: SourceWorker[]
+  /** The whole history, oldest first. */
+  events: SourceEvent[]
+  /** True when the history was longer than the source reads: the newest entries are missing. */
+  eventsCut: boolean
+}
+
+/** Whether a worker still runs, and with what. */
+export interface SourceWorkerState {
+  model: string | null
+  /** True while its program runs; null when the source does not say. */
+  live: boolean | null
+  /** How long before the read its last step was; null when the source does not say. */
+  idleMs: number | null
+}
+
+/** One step of a worker: a tool it used, or something it said. */
+export interface SourceStep {
+  /** Made by the server from the entry's place in the log; says nothing about it. */
+  key: string
+  at: number
+  kind: 'tool' | 'say'
+  /** The tool's name. */
+  tool: string | null
+  /** running, completed, failed. */
+  state: string | null
+  /** For a tool its own short description, or the base name of the file; for 'say' the worker's words. */
+  text: string | null
+}
+
+export interface SourceWorkerLog {
+  /** Oldest first. The source gives the newest part of a log only. */
+  steps: SourceStep[]
+  /** True when the log is longer than what was read. */
+  omitted: boolean
+  live: boolean | null
+}
+
+/** Reads of one item, for the detail of a card. A source only reads. */
+export interface DetailSource {
+  showItem(bot: SourceBot, itemId: string): Promise<SourceDetail>
+  showWorker(machine: SourceMachine | null, ctx: string): Promise<SourceWorkerState>
+  readWorker(machine: SourceMachine | null, ctx: string): Promise<SourceWorkerLog>
 }

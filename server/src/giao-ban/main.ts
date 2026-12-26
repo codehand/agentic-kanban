@@ -17,6 +17,7 @@
 import { resolve } from 'node:path'
 import { logger } from '../logger.js'
 import { createBoard } from './board.js'
+import { createDetail } from './detail.js'
 import { parseExtraHosts, startBoardServer } from './http.js'
 import { createOrcaSource } from './orca-source.js'
 
@@ -34,12 +35,24 @@ const board = createBoard({
   },
 })
 
+// What is inside an item is read only while a page asks for it. Of a failed
+// read only its kind is logged: never what Orca said, an item or a worker.
+const detail = createDetail({
+  board,
+  source,
+  onChange: (what, failure) => {
+    if (failure === null) logger.info({ what }, 'read again')
+    else logger.warn({ what, ...failure }, 'not read; the detail keeps the last data')
+  },
+})
+
 try {
   const extraHosts = parseExtraHosts(process.env.GIAO_BAN_EXTRA_HOSTS)
   const server = await startBoardServer({
     port,
     webDir: resolve(process.cwd(), 'giao-ban'),
     snapshot: board.snapshot,
+    detail,
     extraHosts,
   })
   const also = extraHosts.length > 0 ? { extraHosts } : {}

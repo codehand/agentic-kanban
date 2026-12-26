@@ -91,6 +91,13 @@ export interface Board {
   start(): void
   stop(): void
   snapshot(): BoardSnapshot
+  /**
+   * The bot of an item that is on the board now, by the bot's key and the
+   * item's id as the snapshot gives them; null for anything else. With it come
+   * the names of that machine's bots by id. What is inside an item is only
+   * ever read for an item found here.
+   */
+  find(botKey: string, itemId: string): { bot: SourceBot; names: Map<string, string> } | null
 }
 
 function reasonOf(err: unknown): SourceFailure {
@@ -104,6 +111,11 @@ function machineOf(bot: SourceBot): string {
 
 function keyOf(bot: SourceBot): string {
   return JSON.stringify([machineOf(bot), bot.id])
+}
+
+/** A closed item leaves the board DONE_WINDOW_MS after it was closed. */
+function closedLongAgo(item: SourceItem, at: number): boolean {
+  return item.status === 'done' && (item.closedAt === null || item.closedAt <= at - DONE_WINDOW_MS)
 }
 
 export function createBoard(opts: {
@@ -247,7 +259,7 @@ export function createBoard(opts: {
           if (item.status !== 'canceled') unknownStatus++
           continue
         }
-        if (status === 'done' && (item.closedAt === null || item.closedAt <= at - DONE_WINDOW_MS)) continue
+        if (closedLongAgo(item, at)) continue
         items.push({
           id: item.id,
           title: item.title,
@@ -303,5 +315,12 @@ export function createBoard(opts: {
       loops.clear()
     },
     snapshot,
+    find(botKey, itemId) {
+      const state = bots.get(botKey)
+      const item = state?.items.find((i) => i.id === itemId)
+      if (!state || !item || !STATUSES.some((s) => s === item.status) || closedLongAgo(item, now())) return null
+      const sameMachine = [...bots.values()].filter((other) => machineOf(other.bot) === machineOf(state.bot))
+      return { bot: state.bot, names: new Map(sameMachine.map((other) => [other.bot.id, other.bot.name])) }
+    },
   }
 }
