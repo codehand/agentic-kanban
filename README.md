@@ -173,9 +173,10 @@ build that module.
 - **Read only.** It runs two Orca commands, `orca bot list` and
   `orca bot item list`, every 30 seconds, and nothing else. It creates,
   changes, answers and closes nothing.
-- **This Mac only.** It listens on `127.0.0.1` and has no login. A request
-  whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>` is
-  refused, and the page loads nothing from another host.
+- **This Mac only**, unless you open it to your own tailnet for your phone
+  ([below](#on-your-phone-tailscale)). It listens on `127.0.0.1` and has no
+  login. A request whose `Host` header is not `127.0.0.1:<port>` or
+  `localhost:<port>` is refused, and the page loads nothing from another host.
 - **Honest about its age.** The time of the last good read is always on the
   page. A bot that could not be read keeps its last items, marked as old, and
   is named; when nothing can be read (Orca not running yet, for one) the page
@@ -207,10 +208,56 @@ after `off`, or after `pnpm build` of a new version. Nothing outside your own
 `~/Library` is touched and no `sudo` is needed. Keep the checkout out of
 `Documents`, `Desktop` and `Downloads`, or macOS asks for access to that folder.
 
+### On your phone (Tailscale)
+With [Tailscale](https://tailscale.com) on the Mac and on the phone, both in
+your own tailnet and with MagicDNS on, the phone can open the board:
+```bash
+scripts/giao-ban/launchagent.sh phone-on    # prints the address: http://<name of the Mac>/
+scripts/giao-ban/launchagent.sh phone-off   # this Mac only again
+```
+`phone-on` is for a board that is installed. It reads the two names of the Mac
+in the tailnet from `tailscale status --json` (a short and a full one, say
+`may-ban` and `may-ban.example.ts.net`), writes them into the LaunchAgent as
+`GIAO_BAN_EXTRA_HOSTS`, and runs
+`tailscale serve --bg --http=80 http://127.0.0.1:<port>`.
+
+- **Who can see the board then.** The machines of your own tailnet, while
+  Tailscale is on, and nobody else. There is still no password: every machine
+  in the tailnet can read it.
+- **What stays closed.** The board itself keeps listening on `127.0.0.1` only,
+  so nothing is open to the local network. Nothing is open to the internet:
+  the script never runs `tailscale funnel`, and the board refuses every
+  request that came in through Funnel (header `Tailscale-Funnel-Request`),
+  should somebody switch Funnel on later. It stays read only (`GET` and
+  `HEAD`). Besides `127.0.0.1` and `localhost` it answers to exactly the two
+  names: another name, an IP address, or one of the names with a port gets
+  `403`.
+- **What is open.** Plain `http` inside the tailnet. Tailscale encrypts what
+  goes between your machines, but there is no HTTPS certificate: that would
+  change a setting of your Tailscale account and put the name of the Mac into
+  the public certificate logs. Without one the phone cannot check who answers
+  under the name, so open the address only while Tailscale is on. With it off,
+  on a network you do not trust, another machine could answer for that name,
+  and a page it left in the browser could read the board later.
+- **Switching off.** `phone-off`, and also `off` and `remove`, take the entry
+  of `tailscale serve` away: left behind, it would open whatever program uses
+  the port next. `install` after `off`, or for a new version, brings the phone
+  back if it was on.
+- **Nothing of others is touched.** The script writes and takes away only the
+  board's own entry. When port 80 of `tailscale serve` is used for something
+  else, it stops and says so. It never runs `tailscale serve reset`, and it
+  never answers a question of Tailscale (to switch a feature on in your
+  account, for one): it stops and shows the question.
+- **Without Tailscale**, or while it does not run, `install` works as usual
+  and only says that the phone part is not on. When `off`, `remove` or
+  `phone-off` cannot reach Tailscale to take the entry away, they say so, name
+  the command that finishes the job, and end with an error.
+
 | Var | Default | Purpose |
 |-----|---------|---------|
 | `GIAO_BAN_PORT` | `4780` | Port on `127.0.0.1`. |
 | `GIAO_BAN_ORCA_BIN` | the `orca` inside `/Applications/Orca.app` | The Orca command to read with. |
+| `GIAO_BAN_EXTRA_HOSTS` | none | Host names the board answers to besides `127.0.0.1` and `localhost`: plain names with commas, no port. `phone-on` sets it. A value that is not such a list stops the board at start. |
 | `GIAO_BAN_LABEL` | `com.agentic-kanban.giao-ban` | Label of the LaunchAgent (script only). |
 | `NODE` | first `node` on `PATH` | The Node the LaunchAgent runs (script only). |
 
