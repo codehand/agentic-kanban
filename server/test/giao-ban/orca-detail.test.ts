@@ -261,6 +261,10 @@ describe('what is taken out of an item', () => {
       { kind: 'pr', ref: 'ban-be/so-tay#13', pr: null },
       { kind: 'automation', ref: '11111111-aaaa', name: 'Xem lại bản dựng', active: true, wakesAt: 1_700_000_900_000 },
       { kind: 'automation', ref: '22222222-bbbb', name: 'Hẹn sớm hơn nhưng đã tắt', active: false, wakesAt: 1_700_000_300_000 },
+      // Orca keeps a timer that has run as on, with its old time; and one may have no time at all.
+      { kind: 'automation', ref: '33333333-cccc', name: 'Hẹn đã chạy xong', active: true, wakesAt: 1_700_000_200_000 },
+      { kind: 'automation', ref: '44444444-dddd', name: 'Hẹn chưa có giờ', active: true, wakesAt: null },
+      { kind: 'automation', ref: '55555555-eeee', name: 'Hẹn có giờ lạ', active: true, wakesAt: `${NEVER.chat}` },
       workerLink('ctx_aaa', {
         latest: 'ctx_bbb',
         state: 'working',
@@ -288,7 +292,8 @@ describe('what is taken out of an item', () => {
       asks: true,
       questionLine: 'Nút lọc màu gì?',
       wait: { text: 'Đợi bản dựng đêm nay', at: 1_700_000_100_000 },
-      wakesAt: 1_700_000_900_000,
+      // Every timer that is on, in the order of the links; which one is shown is chosen when the page asks.
+      wakes: [1_700_000_900_000, 1_700_000_200_000],
       prs: [
         {
           repo: 'ban-be/so-tay',
@@ -394,7 +399,7 @@ describe('what is taken out of an item', () => {
       asks: false,
       questionLine: null,
       wait: null,
-      wakesAt: null,
+      wakes: [],
       prs: [],
       urls: [],
       workers: [],

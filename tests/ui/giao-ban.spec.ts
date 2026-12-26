@@ -29,9 +29,10 @@
  * card; the top rows, 'Lịch sử' and 'Công cụ'; long text folded; one part per
  * worker and 'Xem các bước trước'; it refreshes itself and keeps the tab, the
  * place and what was opened; an item that leaves the board; a read that
- * fails; text as text and links only for http and https; the same sizes,
- * light and dark, with axe. The server's own detail code (detail.ts) answers,
- * on a made-up source.
+ * fails; text as text and links only for http and https; the Markdown of a
+ * note (bold, code, a link with its words) and what stays as written; the
+ * same sizes, light and dark, with axe. The server's own detail code
+ * (detail.ts) answers, on a made-up source.
  *
  * All names and titles are invented.
  *
@@ -39,7 +40,7 @@
  *   npx playwright test tests/ui/giao-ban.spec.ts --browser=chromium
  *   npx playwright test tests/ui/giao-ban.spec.ts --browser=webkit
  */
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -134,7 +135,7 @@ function insideOf(over: Partial<SourceDetail> = {}): SourceDetail {
     asks: false,
     questionLine: null,
     wait: null,
-    wakesAt: null,
+    wakes: [],
     prs: [],
     urls: [],
     workers: [],
@@ -774,6 +775,7 @@ const hhmm = (ms: number) => {
 
 const FILTER = 'Thêm bộ lọc món chay'; // an item of Mai, in 'Đang làm'
 const COVER = 'Chọn ảnh bìa cho sổ tay nấu ăn'; // an item of Mai, in 'Cần bạn'
+const SEARCH = 'Tìm sách theo tên tác giả'; // an item of Sen, in 'Đang làm'
 
 /** An item with everything in it: two workers, a pull request, a link, and a history of every kind. */
 function filterWork(): SourceDetail {
@@ -917,6 +919,33 @@ test.describe('Giao ban board: what is inside a card', () => {
     await expect(historyRows(page).nth(3).locator('.st .dot')).toHaveAttribute('data-status', 'waiting');
   });
 
+  test('an entry that links several things names each kind once, with how many', async ({ page }) => {
+    const address = (n: number) => ({ kind: 'url' as const, text: `https://example.org/tai-lieu/${n}` });
+    inside.set(FILTER, insideOf({
+      events: [
+        happened('made', {
+          to: 'planned',
+          links: [
+            { kind: 'worker', text: null }, { kind: 'pr', text: 'ban-be/so-tay#12' }, address(1), { kind: 'worker', text: null },
+            { kind: 'timer', text: 'Xem lại một lần' }, { kind: 'other', text: null }, { kind: 'timer', text: 'Xem lại một lần' },
+          ],
+        }),
+        happened('linked', { links: [1, 2, 3, 4, 5, 6].map(address) }),
+        happened('linked', { links: [address(7)] }),
+      ],
+    }));
+    await page.goto(baseUrl);
+    await openCard(page, FILTER);
+    await expect(historyRows(page).locator('.what')).toHaveText([
+      'Mai gắn một liên kết',
+      'Mai gắn 6 liên kết',
+      // In the order they come: the workers, the pull request, the other links, and each timer by its name.
+      'Mai tạo việc, giao cho 2 worker, gắn pull request ban-be/so-tay#12, gắn 2 liên kết, đặt hẹn giờ “Xem lại một lần”, đặt hẹn giờ “Xem lại một lần”',
+    ]);
+    // Each address is still there to open, under the sentence.
+    await expect(historyRows(page).nth(1).getByRole('link')).toHaveText([1, 2, 3, 4, 5, 6].map((n) => `example.org/tai-lieu/${n}`));
+  });
+
   test('a question to the owner is shown with its options, to read only', async ({ page }) => {
     const asked = happened('commented', { ask: { context: null, questions: [] }, text: 'Tôi cần bạn chọn ảnh bìa.' });
     const answered = happened('commented', { ask: { context: null, questions: [] }, text: 'Câu hỏi hôm qua' });
@@ -924,7 +953,8 @@ test.describe('Giao ban board: what is inside a card', () => {
       asks: true,
       questionLine: 'Dùng ảnh tô phở hay ảnh mâm cơm?',
       wait: { text: 'Đợi bạn chọn ảnh', at: NOW - 30 * MINUTE },
-      wakesAt: NOW + 45 * MINUTE,
+      // Orca keeps a timer that has run as on, with its old time: the soonest that is still ahead is shown.
+      wakes: [NOW + 3 * 60 * MINUTE, NOW - 25 * MINUTE, NOW + 45 * MINUTE],
       events: [
         answered,
         happened('commented', { answers: answered.id, text: 'Ảnh mâm cơm', actor: { kind: 'owner', botId: null } }),
@@ -961,10 +991,17 @@ test.describe('Giao ban board: what is inside a card', () => {
     await expect(historyRows(page).locator('.what')).toHaveText(['Mai chuyển sang Cần bạn', 'Mai hỏi bạn', 'Bạn trả lời', 'Mai hỏi bạn']);
     await expect(historyRows(page).nth(2).locator('.body')).toHaveText('Ảnh mâm cơm');
 
-    // A question without options in the history: the one line the item gives.
-    inside.set(COVER, insideOf({ asks: true, questionLine: 'Dùng ảnh tô phở hay ảnh mâm cơm?' }));
+    // A question without options in the history: the one line the item gives. Its only timer
+    // has run: a time that is past is not shown as the time the bot looks again.
+    inside.set(COVER, insideOf({
+      asks: true,
+      questionLine: 'Dùng ảnh tô phở hay ảnh mâm cơm?',
+      wait: { text: 'Đợi bạn chọn ảnh', at: NOW - 30 * MINUTE },
+      wakes: [NOW - 25 * MINUTE],
+    }));
     await readNow(page);
     await expect(question.locator('.body')).toHaveText('Dùng ảnh tô phở hay ảnh mâm cơm?');
+    await expect(fact(page, 'Đang đợi').locator('p')).toHaveText(['Đợi bạn chọn ảnh', `Đợi từ ${hhmm(NOW - 30 * MINUTE)}`]);
     await expect(question.locator('.options')).toHaveCount(0);
     await expect(question.locator('p').last()).toHaveText('Trả lời trong Orca.');
   });
@@ -1089,6 +1126,7 @@ test.describe('Giao ban board: what is inside a card', () => {
     await expect(page.locator('#detail-title')).toHaveText(FILTER);
     await expect(page.getByRole('button', { name: 'Đóng' })).toBeFocused();
     await expect(panel(page)).toHaveAccessibleName(FILTER);
+    await expect(page.locator('#detail-problem')).toBeHidden(); // read: the rows with their links are there
 
     // Tab: the links of the top rows, then the tabs as one stop.
     await page.keyboard.press(tab);
@@ -1200,12 +1238,227 @@ test.describe('Giao ban board: what is inside a card', () => {
     await expect(rows.nth(0).getByRole('link')).toHaveAttribute('href', 'https://example.org/ghi-chu');
     await expect(rows.nth(0).locator('.body')).toHaveText(new RegExp('Xem thêm ở https://example\\.org/ghi-chu\\.$'));
 
+    // Where 'Xem thêm' stands: at the left under its text, and upright.
+    const buttonOf = (box: Locator) => box.evaluate((node) => {
+      const button = node.querySelector('.fold')!;
+      const [text, own] = [node.querySelector('.body')!.getBoundingClientRect(), button.getBoundingClientRect()];
+      return { left: Math.round(own.left - text.left), below: own.top >= text.bottom - 1, width: Math.round(own.width), style: getComputedStyle(button).fontStyle };
+    });
+    const inHistory = await buttonOf(rows.nth(2).locator('.text'));
+    expect(inHistory).toEqual({ left: 0, below: true, width: inHistory.width, style: 'normal' });
+
     // What a worker said, too.
     await page.getByRole('tab', { name: 'Công cụ' }).click();
     const said = workerPart(page, 0).locator('.log > li .say');
     await expect(said.locator('.body')).toHaveText(/^“Dòng 1 [\s\S]*…$/);
+    // The same button as in 'Lịch sử': not in the middle of the row, not in the italics of the worker's words.
+    expect(await said.locator('.body').evaluate((node) => getComputedStyle(node).fontStyle)).toBe('italic');
+    expect(await buttonOf(said)).toEqual(inHistory);
     await said.getByRole('button', { name: 'Xem thêm' }).click();
     await expect(said.locator('.body')).toHaveText(`“${long}”`);
+  });
+
+  /** What a text of the detail shows: its words, and which of them are bold, code or a link. */
+  const shownIn = (body: Locator) => body.evaluate((node) => ({
+    text: node.textContent,
+    bold: [...node.querySelectorAll('strong')].map((part) => part.textContent),
+    code: [...node.querySelectorAll('code')].map((part) => part.textContent),
+    links: [...node.querySelectorAll('a')].map((part) => [part.textContent, part.getAttribute('href')]),
+    // Every link opens in a new tab and tells the other site nothing; and nothing else became an element.
+    plain: [...node.querySelectorAll('a')].every((part) => part.rel === 'noopener noreferrer' && part.target === '_blank') &&
+      node.querySelectorAll('*:not(strong):not(code):not(a)').length === 0,
+  }));
+
+  test('the Markdown of a note: bold, code and a link with its words; a link to another item is its words', async ({ page }) => {
+    const note = [
+      '**Kết quả:** bộ lọc chạy được, xem [pull request 12](https://example.org/ban-be/so-tay-nau-an/pull/12).',
+      'Chạy `pnpm test -- loc` rồi xem [việc in mã vạch](item:45).',
+      'Cờ `a` và `b`; trang thử ở `http://127.0.0.1:3000/thu`.',
+      '**Lưu ý `--chay`** và **[bản vẽ](https://example.org/so-tay/ban-ve)**; [**bản dựng** đêm](https://example.org/ban-dung).',
+      '```sh',
+      'pnpm test **/loc.test.ts && echo `date`',
+      '```',
+      'Địa chỉ trần: https://example.org/tran.',
+    ].join('\n');
+    const seen = {
+      text: [
+        'Kết quả: bộ lọc chạy được, xem pull request 12.',
+        'Chạy pnpm test -- loc rồi xem việc in mã vạch.',
+        'Cờ a và b; trang thử ở http://127.0.0.1:3000/thu.',
+        'Lưu ý --chay và bản vẽ; bản dựng đêm.',
+        'pnpm test **/loc.test.ts && echo `date`', // code is shown as it is written
+        'Địa chỉ trần: https://example.org/tran.',
+      ].join('\n'),
+      bold: ['Kết quả:', 'Lưu ý ', '--chay', 'bản vẽ', 'bản dựng'],
+      // Code of one letter ends at its own backtick; an address in code is still a link, as it was before.
+      code: ['pnpm test -- loc', 'a', 'b', 'http://127.0.0.1:3000/thu', '--chay', 'pnpm test **/loc.test.ts && echo `date`'],
+      links: [
+        ['pull request 12', 'https://example.org/ban-be/so-tay-nau-an/pull/12'],
+        ['http://127.0.0.1:3000/thu', 'http://127.0.0.1:3000/thu'],
+        ['bản vẽ', 'https://example.org/so-tay/ban-ve'],
+        ['bản dựng đêm', 'https://example.org/ban-dung'], // one link, though half of its words are bold
+        ['https://example.org/tran', 'https://example.org/tran'],
+      ],
+      plain: true,
+    };
+    inside.set(FILTER, insideOf({
+      doneMeans: note,
+      description: note,
+      asks: true,
+      wait: { text: note, at: NOW },
+      workers: [workerOf('w-1')],
+      events: [
+        happened('commented', { text: note, ask: { context: note, questions: [] } }),
+        happened('status', { from: 'planned', to: 'waiting', text: note }),
+        happened('edited', { fields: [{ name: 'description', to: note }] }),
+      ],
+    }));
+    logs.set('w-1', { omitted: false, live: false, steps: [{ key: 's1', at: NOW, kind: 'say', tool: null, state: null, text: note }] });
+    await page.goto(baseUrl);
+    await openCard(page, FILTER);
+
+    // The same in every place a note, a description or a question is shown.
+    for (const label of ['Xong khi', 'Mô tả', 'Cần bạn trả lời', 'Đang đợi']) {
+      expect(await shownIn(fact(page, label).locator('.body')), label).toEqual(seen);
+    }
+    await expect(historyRows(page)).toHaveCount(3);
+    for (const row of await historyRows(page).all()) expect(await shownIn(row.locator('.body'))).toEqual(seen);
+    // And in what a worker said, between its quotation marks: the mark that closes is not part of the address before it.
+    await page.getByRole('tab', { name: 'Công cụ' }).click();
+    expect(await shownIn(workerPart(page, 0).locator('.say .body'))).toEqual({ ...seen, text: `“${seen.text}”` });
+    // Bold is bold and code has the font of code, also in the italics of a worker's words.
+    const fonts = await workerPart(page, 0).locator('.say .body').evaluate((node) => {
+      const weight = (part: Element) => Number(getComputedStyle(part).fontWeight);
+      return [weight(node.querySelector('strong')!) > weight(node), getComputedStyle(node.querySelector('code')!).fontFamily];
+    });
+    expect(fonts[0]).toBe(true);
+    expect(fonts[1]).toMatch(/monospace/);
+  });
+
+  test('a mark that is not closed, or a link to anything but a web address, stays as it is written', async ({ page }) => {
+    const hostile = '**<img src=x onerror="window.pwned=11">** `<script>window.pwned=12</script>` [<i>nghiêng</i>](https://example.org/the)';
+    const written = [
+      'Chưa đóng: **đậm dở, `mã dở, [chữ](https://example.org/do',
+      'Không phải địa chỉ web: [tệp](docs/ghi-chu.md), [thư](mailto:mai@example.org), tay[ten](su-kien), [bấm](javascript:window.pwned=13), [bấm](data:text/html,x), [bấm](//example.org/x), [](https://example.org/trong)',
+      'Sao lẻ: 2 ** 3, a ** b ** c, ***ba sao*** và ** cách **',
+      'Mã có sao: 2**3 = `2**3`; ``hai dấu `trong` đó``; ba dấu chưa đóng: ```',
+    ].join('\n');
+    // Words that name another address than the link's own: the real address is shown beside them.
+    const named = [
+      '[https://example.org/ngan-hang](https://example.net/khac)',
+      '[example.org](https://example.net/khac)',
+      '[xem 10.0.0.7:8080 nhé](https://example.net/khac)',
+      '[ngân-hàng.example](https://example.net/khac)',
+      '[README.md](https://example.org/kho/README.md)', // a file name reads like an address too
+      // The same address, written another way: an ordinary link.
+      '[https://example.org/a](https://example.org/a/)',
+      '[mở example.org/a?b=1 nhé](http://www.example.org/a?b=1)',
+      // Words with a full stop or a number in them name no address.
+      '[Xong. Xem bản v1.2 nhé.](https://example.org/tiep)',
+    ].join(', ');
+    inside.set(FILTER, insideOf({
+      description: written,
+      events: [happened('commented', { text: named }), happened('commented', { text: hostile })],
+    }));
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
+    await page.goto(baseUrl);
+    await openCard(page, FILTER);
+
+    await fact(page, 'Mô tả').getByRole('button', { name: 'Xem thêm' }).click(); // it is long
+    expect(await shownIn(fact(page, 'Mô tả').locator('.body'))).toEqual({
+      text: written.replace('`2**3`', '2**3').replace('``hai dấu `trong` đó``', 'hai dấu `trong` đó'),
+      bold: [],
+      code: ['2**3', 'hai dấu `trong` đó'],
+      links: [
+        ['https://example.org/do', 'https://example.org/do'], // an address by itself is a link, as before
+        ['https://example.org/trong', 'https://example.org/trong'],
+      ],
+      plain: true,
+    });
+    expect(await shownIn(historyRows(page).nth(1).locator('.body'))).toEqual({
+      text: [
+        'https://example.org/ngan-hang (https://example.net/khac)',
+        'example.org (https://example.net/khac)',
+        'xem 10.0.0.7:8080 nhé (https://example.net/khac)',
+        'ngân-hàng.example (https://example.net/khac)',
+        'README.md (https://example.org/kho/README.md)',
+        'https://example.org/a',
+        'mở example.org/a?b=1 nhé',
+        'Xong. Xem bản v1.2 nhé.',
+      ].join(', '),
+      bold: [],
+      code: [],
+      links: [
+        ['https://example.net/khac', 'https://example.net/khac'],
+        ['https://example.net/khac', 'https://example.net/khac'],
+        ['https://example.net/khac', 'https://example.net/khac'],
+        ['https://example.net/khac', 'https://example.net/khac'],
+        ['https://example.org/kho/README.md', 'https://example.org/kho/README.md'],
+        ['https://example.org/a', 'https://example.org/a/'],
+        ['mở example.org/a?b=1 nhé', 'http://www.example.org/a?b=1'],
+        ['Xong. Xem bản v1.2 nhé.', 'https://example.org/tiep'],
+      ],
+      plain: true,
+    });
+    // HTML inside a mark is text inside that mark.
+    expect(await shownIn(historyRows(page).nth(0).locator('.body'))).toEqual({
+      text: '<img src=x onerror="window.pwned=11"> <script>window.pwned=12</script> <i>nghiêng</i>',
+      bold: ['<img src=x onerror="window.pwned=11">'],
+      code: ['<script>window.pwned=12</script>'],
+      links: [['<i>nghiêng</i>', 'https://example.org/the']],
+      plain: true,
+    });
+    expect(await page.evaluate(() => (window as unknown as { pwned?: number }).pwned)).toBeUndefined();
+    expect(dialogs).toEqual([]);
+  });
+
+  test('the folded beginning of a text shows no half mark', async ({ page }) => {
+    const bold = `Mở đầu. **${'đậm '.repeat(100).trim()}** rồi [liên kết](https://example.org/xa) và \`mã\`.`;
+    const linked = `${'x'.repeat(300)} **đậm** [một liên kết có chữ rất dài](https://example.org/dai) và https://example.org/tran hết.`;
+    const lines = ['Dòng 1', 'Dòng 2 **đậm**', 'Dòng 3', '```sh', 'mã 1', 'mã 2', 'mã 3', 'mã 4', '```', 'Dòng cuối, xem [bản vẽ](https://example.org/ve)'].join('\n');
+    inside.set(FILTER, insideOf({
+      description: lines,
+      events: [happened('commented', { text: bold }), happened('commented', { text: linked })],
+    }));
+    await page.goto(baseUrl);
+    await openCard(page, FILTER);
+
+    // Cut inside the words of a link, after 320 characters of what is seen: the words so far, no address, no bracket.
+    const cutInLink = historyRows(page).nth(0).locator('.text');
+    expect(await shownIn(cutInLink.locator('.body'))).toEqual({
+      text: `${'x'.repeat(300)} đậm một liên kết có…`, bold: ['đậm'], code: [], links: [], plain: true,
+    });
+    await cutInLink.getByRole('button', { name: 'Xem thêm' }).click();
+    expect(await shownIn(cutInLink.locator('.body'))).toEqual({
+      text: `${'x'.repeat(300)} đậm một liên kết có chữ rất dài và https://example.org/tran hết.`,
+      bold: ['đậm'],
+      code: [],
+      links: [['một liên kết có chữ rất dài', 'https://example.org/dai'], ['https://example.org/tran', 'https://example.org/tran']],
+      plain: true,
+    });
+
+    // Cut inside bold words: what is left of them is bold, and no star is shown.
+    const cutInBold = historyRows(page).nth(1).locator('.text');
+    const start = `Mở đầu. ${'đậm '.repeat(78).trim()}`;
+    expect(start).toHaveLength(319); // 320 characters end in a space, which is not shown
+    expect(await shownIn(cutInBold.locator('.body'))).toEqual({ text: `${start}…`, bold: [start.slice(8)], code: [], links: [], plain: true });
+    await cutInBold.getByRole('button', { name: 'Xem thêm' }).click();
+    expect((await shownIn(cutInBold.locator('.body'))).bold).toEqual(['đậm '.repeat(100).trim()]);
+
+    // Cut after six lines, inside lines of code: they are still code, and no backtick is shown.
+    const cutInCode = fact(page, 'Mô tả');
+    expect(await shownIn(cutInCode.locator('.body'))).toEqual({
+      text: 'Dòng 1\nDòng 2 đậm\nDòng 3\nmã 1\nmã 2\nmã 3…', bold: ['đậm'], code: ['mã 1\nmã 2\nmã 3'], links: [], plain: true,
+    });
+    await cutInCode.getByRole('button', { name: 'Xem thêm' }).click();
+    expect(await shownIn(cutInCode.locator('.body'))).toEqual({
+      text: 'Dòng 1\nDòng 2 đậm\nDòng 3\nmã 1\nmã 2\nmã 3\nmã 4\nDòng cuối, xem bản vẽ',
+      bold: ['đậm'],
+      code: ['mã 1\nmã 2\nmã 3\nmã 4'],
+      links: [['bản vẽ', 'https://example.org/ve']],
+      plain: true,
+    });
   });
 
   test('refreshes itself, and keeps the tab, the place it was scrolled to, and what was opened or loaded', async ({ page }) => {
@@ -1586,6 +1839,8 @@ test.describe('Giao ban board: what is inside a card', () => {
       { name: 'detail-desktop-dark-tools', width: 1440, height: 900, scheme: 'dark', card: FILTER, tab: 'Công cụ' },
       { name: 'detail-phone-light-question', width: 390, height: 844, scheme: 'light', card: COVER, tab: 'Lịch sử' },
       { name: 'detail-phone-dark-tools', width: 390, height: 844, scheme: 'dark', card: FILTER, tab: 'Công cụ' },
+      { name: 'detail-desktop-light-markdown', width: 1440, height: 900, scheme: 'light', card: SEARCH, tab: 'Lịch sử' },
+      { name: 'detail-phone-dark-markdown', width: 390, height: 844, scheme: 'dark', card: SEARCH, tab: 'Công cụ' },
     ] as const;
     for (const shot of shots) {
       const context = await browser.newContext({ viewport: { width: shot.width, height: shot.height }, colorScheme: shot.scheme, deviceScaleFactor: 2 });
@@ -1604,10 +1859,39 @@ test.describe('Giao ban board: what is inside a card', () => {
           happened('status', { from: 'in_progress', to: 'needs_you' }),
         ],
       }));
+      // A note with the marks of Markdown that are shown, a long one that is folded, and an entry with several links.
+      const said = [
+        '**Kết quả:** tìm theo tên tác giả chạy được, xem [pull request 31](https://example.org/ban-be/thu-vien-sach/pull/31).',
+        'Chạy `pnpm test -- tim-kiem`, rồi xem [việc in mã vạch](item:45).',
+        '```sh',
+        'pnpm test -- tim-kiem',
+        '```',
+        ...Array.from({ length: 6 }, (_, n) => `- Bước ${n + 1}: so tên có dấu và không dấu.`),
+      ].join('\n');
+      inside.set(SEARCH, insideOf({
+        doneMeans: 'Xong khi tìm được sách theo **tên tác giả**, có dấu hay không dấu.',
+        description: 'Ô tìm kiếm ở đầu trang; mã ở `tim-kiem.ts`. Bản vẽ: [ô tìm kiếm](https://example.org/thu-vien/ban-ve).',
+        workers: [workerOf('w-tim')],
+        events: [
+          happened('made', { to: 'planned', actor: { kind: 'bot', botId: 'Sen' } }),
+          happened('linked', { actor: { kind: 'bot', botId: 'Sen' }, links: [1, 2, 3].map((n) => ({ kind: 'url' as const, text: `https://example.org/thu-vien/tai-lieu/${n}` })) }),
+          happened('commented', { actor: { kind: 'bot', botId: 'Sen' }, text: said }),
+          happened('commented', { actor: { kind: 'bot', botId: 'Sen' }, text: said.split('\n').slice(0, 2).join('\n') }),
+        ],
+      }));
+      logs.set('w-tim', {
+        omitted: false,
+        live: false,
+        steps: [
+          { key: 's1', at: NOW - 70 * MINUTE, kind: 'tool', tool: 'Bash', state: 'completed', text: 'Chạy kiểm thử của ô tìm kiếm' },
+          { key: 's2', at: NOW - 65 * MINUTE, kind: 'say', tool: null, state: null, text: said },
+          { key: 's3', at: NOW - 61 * MINUTE, kind: 'say', tool: null, state: null, text: said.split('\n').slice(0, 2).join('\n') },
+        ],
+      });
       await page.goto(baseUrl);
       await openCard(page, shot.card);
       await page.getByRole('tab', { name: shot.tab }).click();
-      if (shot.tab === 'Công cụ') await expect(workerPart(page, 0).locator('.log > li')).toHaveCount(20);
+      if (shot.tab === 'Công cụ') await expect(workerPart(page, 0).locator('.log > li')).not.toHaveCount(0);
       await page.screenshot({ path: path.join(dir!, `${shot.name}.png`) });
       await context.close();
     }

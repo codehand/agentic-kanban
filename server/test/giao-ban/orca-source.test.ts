@@ -14,7 +14,7 @@
  *    broken JSON, a command that hangs (killed, with what it started), a
  *    missing command, an answer for another bot.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createOrcaSource, projectFromLinks, type OrcaSource } from '../../src/giao-ban/orca-source.js'
@@ -37,6 +37,24 @@ afterEach(() => {
   source?.stop()
   fake?.remove()
 })
+
+/** The real clock, also while a test holds the clock of the source's time limit. */
+const realSetTimeout = setTimeout
+
+/**
+ * The pids the made-up command writes once it hangs: its own and that of the
+ * child it started. Waits until both are there, however long the command
+ * takes to start.
+ */
+async function hangPids(): Promise<number[]> {
+  const file = join(fake.dir, 'hang.pids')
+  for (let waited = 0; waited < 30_000; waited += 20) {
+    const pids = existsSync(file) ? readFileSync(file, 'utf8').trim().split(' ').filter(Boolean).map(Number) : []
+    if (pids.length === 2) return pids
+    await new Promise((done) => realSetTimeout(done, 20))
+  }
+  throw new Error('the made-up command did not start')
+}
 
 async function failure(promise: Promise<unknown>): Promise<SourceError> {
   const err = await promise.then(
@@ -281,12 +299,26 @@ describe('a read that fails', () => {
   })
 
   it('a command that hangs: timeout at the time limit, and the command and what it started are killed', async () => {
-    start({ bots: [{ id: 'bot-1', name: 'Mai' }], list: 'hang' }, 400)
-    const started = Date.now()
-    expect((await failure(source.listBots())).reason).toBe('timeout')
-    expect(Date.now() - started).toBeLessThan(3000)
+    // The limit runs on a clock that this test moves. On the real clock a busy machine let the
+    // 400 ms pass before the made-up command was up, and then there was no pid to look for.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let pids: number[]
+    try {
+      start({ bots: [{ id: 'bot-1', name: 'Mai' }], list: 'hang' }, 400)
+      let answered = false
+      const reading = failure(source.listBots()).finally(() => (answered = true))
+      pids = await hangPids() // the command is up, and so is what it started
 
-    const pids = readFileSync(join(fake.dir, 'hang.pids'), 'utf8').trim().split(' ').map(Number)
+      await vi.advanceTimersByTimeAsync(399)
+      expect(answered).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      // At the limit, and at once: not when the killed command has closed its output.
+      expect(answered).toBe(true)
+      expect((await reading).reason).toBe('timeout')
+    } finally {
+      vi.useRealTimers()
+    }
+
     expect(pids).toHaveLength(2)
     const alive = (pid: number) => {
       try {
@@ -297,7 +329,7 @@ describe('a read that fails', () => {
       }
     }
     await expect.poll(() => pids.filter(alive), { timeout: 3000 }).toEqual([])
-  })
+  }, 40_000)
 
   it('a command that is not there: failed', async () => {
     source = createOrcaSource({ bin: '/made/up/no-such-orca', timeoutMs: 2000 })

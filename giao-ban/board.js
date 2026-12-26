@@ -4,7 +4,9 @@
  * Read only: those three GETs, to its own server, are the only requests this
  * page ever makes. Text that comes from an item, a bot, a machine or a
  * worker's log is always put in the page as text, never as HTML; an http or
- * https address in it becomes a link, and nothing else does. */
+ * https address in it becomes a link, and nothing else does. Three marks of
+ * Markdown are shown in such a text (bold, code, a link with its words), as
+ * elements made here. */
 (function () {
   'use strict';
 
@@ -351,11 +353,17 @@
     return hours < 48 ? hours + ' giờ trước' : Math.round(hours / 24) + ' ngày trước';
   }
 
-  /** A link to an http or https address. Anything else stays text. */
-  function link(address, text) {
+  /** The URL of an http or https address, or null. */
+  function webUrl(address) {
     let url = null;
     try { url = new URL(address); } catch (_) { /* not an address */ }
-    if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return el('span', '', text);
+    return url && (url.protocol === 'http:' || url.protocol === 'https:') ? url : null;
+  }
+
+  /** A link to an http or https address. Anything else stays text. */
+  function link(address, text) {
+    const url = webUrl(address);
+    if (!url) return el('span', '', text);
     const node = el('a', '', text);
     node.href = url.href;
     node.rel = 'noopener noreferrer';
@@ -363,41 +371,149 @@
     return node;
   }
 
-  /** Put `text` into `node` as text; the http and https addresses in it become links. */
-  function fillText(node, text) {
-    const address = /https?:\/\/[^\s<>"'`]+/g;
+  // ---- the Markdown in a note, a description or what a worker said ----
+  //
+  // Three of its marks are shown; everything else stays as it is written:
+  //
+  //   **words**          bold
+  //   `words`            code, shown as it is written: no mark is read inside
+  //                      it (an address in it is still a link). Three or more
+  //                      backticks hold lines of code; the language named
+  //                      after them is left out.
+  //   [words](address)   a link with its words, for an http or https address.
+  //                      When the words name another address than the one the
+  //                      link goes to, that address is shown beside them.
+  //   [words](item:45)   Orca's own name for another item: the words alone.
+  //
+  // A mark that is not closed, or was cut by the server's limit, is no mark:
+  // it stays as written. So does '[words](…)' to anything else. An http or
+  // https address that stands by itself is a link, as before.
+  const ADDRESS = 'https?:\\/\\/[^\\s<>"\'`]+';
+  const MARKS = new RegExp([
+    '(?<fence>`{3,})(?!`)(?<block>[\\s\\S]*?[^`])\\k<fence>(?!`)',
+    '(?<tick>`{1,2})(?!`)(?<code>[^`\\n](?:[^\\n]*?[^`\\n])??)\\k<tick>(?!`)',
+    '(?<ticks>`+)', // backticks that open nothing: taken whole, so that no shorter run inside them opens code
+    '\\[(?<words>[^\\[\\]\\n]+)\\]\\((?<target>[^\\s()]+(?:\\([^\\s()]*\\)[^\\s()]*)*)\\)',
+    '\\*\\*(?=[^\\s*])(?<bold>(?:[^\\n`*]|\\*(?!\\*)|`[^`\\n]+`)*?(?:[^\\s`*]|`[^`\\n]+`))\\*\\*(?!\\*)',
+    '(?<address>' + ADDRESS + ')',
+  ].join('|'), 'g');
+  // A full stop after an address is not part of it, nor is the mark that closes a worker's words.
+  const AFTER_ADDRESS = /[.,;:!?)\]}”]+$/;
+  // What may name an address inside the words of a link: 'https://…', or a run of the
+  // characters of a host name with what follows it; and what such a run must begin with to
+  // be one: 'example.org', '10.0.0.7', 'localhost'.
+  const NAMED = /https?:\/\/\S+|[\p{L}\p{N}.-]+(?::\d+)?(?:[/?#]\S*)?/giu;
+  const HOST = /^(?:(?:[\p{L}\p{N}-]+\.)+\p{L}[\p{L}\p{N}-]+|(?:\d{1,3}\.){3}\d{1,3}|localhost)(?=$|[:/?#])/iu;
+
+  /** The words of a link name an address, and it is not the one the link goes to. */
+  function namesAnother(words, url) {
+    const place = (u) => u.host.replace(/^www\./, '') + u.pathname.replace(/\/+$/, '') + u.search + u.hash;
+    return (words.match(NAMED) || []).some((found) => {
+      const named = found.replace(AFTER_ADDRESS, '').replace(/^[.-]+/, '');
+      const web = /^https?:/i.test(named);
+      if (!web && !HOST.test(named)) return false; // a word like any other
+      const there = webUrl(web ? named : 'https://' + named);
+      return !there || place(there) !== place(url);
+    });
+  }
+
+  /**
+   * A text as the pieces to show, in order: [{ text, bold, code, link }].
+   * `link` is null or `{ href }`, one object for all the pieces of one link.
+   * `inLink`: the words of a link, where no further link is made.
+   */
+  function pieces(text, bold, link, inLink) {
+    const out = [];
+    const put = (shown, code, to) => {
+      if (shown) out.push({ text: shown, bold: !!bold, code: !!code, link: to || link || null });
+    };
+    // An address by itself: a link that shows where it goes.
+    const putAddress = (address, code) => {
+      const url = address.replace(AFTER_ADDRESS, '');
+      put(url, code, !inLink && webUrl(url) && { href: url });
+      put(address.slice(url.length), code);
+    };
+    const putCode = (code) => {
+      let at = 0;
+      for (const found of code.matchAll(new RegExp(ADDRESS, 'g'))) {
+        put(code.slice(at, found.index), true);
+        putAddress(found[0], true);
+        at = found.index + found[0].length;
+      }
+      put(code.slice(at), true);
+    };
     let from = 0;
-    for (let found = address.exec(text); found; found = address.exec(text)) {
-      const url = found[0].replace(/[.,;:!?)\]}]+$/, ''); // a full stop after an address is not part of it
-      node.appendChild(document.createTextNode(text.slice(from, found.index)));
-      node.appendChild(link(url, url));
-      from = found.index + url.length;
-      address.lastIndex = from;
+    for (const found of text.matchAll(MARKS)) {
+      const mark = found.groups;
+      put(text.slice(from, found.index));
+      from = found.index + found[0].length;
+      if (mark.fence) putCode(mark.block.replace(/^[\w+-]*\n/, '').replace(/\n$/, ''));
+      else if (mark.tick) putCode(mark.code);
+      else if (mark.bold) out.push(...pieces(mark.bold, true, link, inLink));
+      else if (mark.words && mark.words.trim() && !inLink) {
+        const url = webUrl(mark.target);
+        if (url && namesAnother(mark.words, url)) {
+          out.push(...pieces(mark.words, bold, null, true));
+          put(' (');
+          put(mark.target, false, { href: url.href });
+          put(')');
+        } else if (url) out.push(...pieces(mark.words, bold, { href: url.href }, true));
+        else if (/^item:/.test(mark.target)) out.push(...pieces(mark.words, bold, null, true));
+        else put(found[0]);
+      } else if (mark.address) putAddress(mark.address, false);
+      else put(found[0]);
     }
-    node.appendChild(document.createTextNode(text.slice(from)));
+    put(text.slice(from));
+    return out;
+  }
+
+  /** Put pieces into `node`. Without `links` a link is its words only. */
+  function showPieces(node, list, links) {
+    let anchor = null;
+    list.forEach((piece, index) => {
+      let leaf = document.createTextNode(piece.text);
+      [piece.code && 'code', piece.bold && 'strong'].filter(Boolean).forEach((tag) => {
+        const around = el(tag);
+        around.appendChild(leaf);
+        leaf = around;
+      });
+      if (!links || !piece.link) return node.appendChild(leaf);
+      // The pieces of one link stand in one element.
+      if (index === 0 || list[index - 1].link !== piece.link) anchor = node.appendChild(link(piece.link.href, ''));
+      return anchor.appendChild(leaf);
+    });
   }
 
   /**
    * A text of an item or a log. A long one shows its beginning, with 'Xem
-   * thêm' for the rest; `key` remembers that it was opened.
+   * thêm' for the rest; `key` remembers that it was opened. What counts as
+   * long is what is seen, and the beginning is cut from that: a mark is never
+   * cut in two.
    */
   function textBlock(text, key, className) {
     const box = el('div', className || 'text');
     const body = el('p', 'body');
     box.appendChild(body);
-    if (text.length <= LONG_TEXT && text.split('\n').length <= LONG_LINES) {
-      fillText(body, text);
+    const whole = pieces(text);
+    const seen = whole.map((piece) => piece.text).join('');
+    if (seen.length <= LONG_TEXT && seen.split('\n').length <= LONG_LINES) {
+      showPieces(body, whole, true);
       return box;
     }
-    const start = text.split('\n').slice(0, LONG_LINES).join('\n').slice(0, LONG_TEXT).trimEnd() + '…';
+    let room = seen.split('\n').slice(0, LONG_LINES).join('\n').slice(0, LONG_TEXT).trimEnd().length;
+    const start = [];
+    whole.forEach((piece) => {
+      if (room > 0) start.push({ ...piece, text: piece.text.slice(0, room) });
+      room -= piece.text.length;
+    });
+    start.push({ text: '…' });
     const more = el('button', 'fold');
     more.type = 'button';
     more.dataset.focus = 'fold:' + key;
     const sync = () => {
       const all = unfolded.has(key);
       body.replaceChildren();
-      if (all) fillText(body, text);
-      else body.textContent = start; // an address may be cut here: no links in the folded text
+      showPieces(body, all ? whole : start, all); // an address may be cut here: no links in the folded text
       more.textContent = all ? 'Thu gọn' : 'Xem thêm';
       more.setAttribute('aria-expanded', String(all));
     };
@@ -503,11 +619,18 @@
     const body = el('div');
     const line = el('p', 'what');
     const who = whoWord(event.who);
-    const linked = event.links.map((linkOf) => {
-      if (linkOf.kind === 'worker') return 'giao cho một worker';
-      if (linkOf.kind === 'pr') return 'gắn pull request' + (linkOf.text ? ' ' + linkOf.text : '');
-      if (linkOf.kind === 'timer') return 'đặt hẹn giờ' + (linkOf.text ? ' “' + linkOf.text + '”' : '');
-      return 'gắn một liên kết';
+    // A pull request and a timer have a name. Workers and other links have none
+    // here: each of the two is said once, with how many ('gắn 6 liên kết').
+    const linked = [];
+    const nameless = (linkOf) => (linkOf.kind === 'pr' || linkOf.kind === 'timer' ? '' : linkOf.kind === 'worker' ? 'worker' : 'liên kết');
+    event.links.forEach((linkOf, index) => {
+      const what = nameless(linkOf);
+      if (linkOf.kind === 'pr') linked.push('gắn pull request' + (linkOf.text ? ' ' + linkOf.text : ''));
+      else if (linkOf.kind === 'timer') linked.push('đặt hẹn giờ' + (linkOf.text ? ' “' + linkOf.text + '”' : ''));
+      else if (event.links.findIndex((other) => nameless(other) === what) === index) {
+        const many = event.links.filter((other) => nameless(other) === what).length;
+        linked.push((what === 'worker' ? 'giao cho ' : 'gắn ') + (many > 1 ? many : 'một') + ' ' + what);
+      }
     });
     if (event.kind === 'made') {
       line.textContent = who + ' tạo việc' + (linked.length > 0 ? ', ' + linked.join(', ') : '');

@@ -78,4 +78,48 @@ describe('ordinary text', () => {
     ]
     for (const text of texts) expect(mask(text)).toBe(text)
   })
+
+  it('that only starts like a key of Tailscale, Google, npm or the tool in use here is left as it is', () => {
+    const texts = [
+      // Words and sentences about such keys.
+      'tskey- là đầu của khoá Tailscale: tskey-auth, tskey-api, tskey-client',
+      'xem tskey-auth-key-rotation và tskey-auth-misconfiguration trong sổ tay',
+      'AIza is how a Google key starts; AIzawl is a city; GOCSPX- and ya29. are prefixes too',
+      'npm_ là đầu của token npm; hga_, hgp_ và hgs_ cũng là đầu của khoá',
+      // File names.
+      'tskey-rotation-procedure.md, tskey-auth-README.md và docs/tskey-auth-keys-of-the-tailnet.md',
+      'AIzaKeyRotation.test.ts, GOCSPX-notes.md, ya29.md và maya29.5-release-notes.txt',
+      'npm_package.json, npm_modules_cache.tar.gz và npm_debug_2026_12_26.log',
+      'hgs_backup_of_the_database_tables.sql, hgp_notes_for_the_team.md, hga_export.csv',
+      // A name as long as a key and longer, in small letters.
+      'hgs_backup_of_the_database_tables_before_the_move.sql và hgp_notes-for-the-team-about-the-new-release-plan.md',
+      // The names npm gives to its own variables.
+      'npm_config_registry, npm_package_version, npm_lifecycle_event, npm_config_user_agent, npm_execpath',
+      'npm_package_dependencies_better_sqlite3 và npm_package_devDependencies_typescript_eslint_parser',
+      // Commit ids, short and whole, next to such a start.
+      'commit 3f2a9c1 và 3f2a9c1d7e8b4a6f5c0d1e2f3a4b5c6d7e8f9a0b',
+      'npm: 3f2a9c1d7e8b4a6f5c0d1e2f3a4b5c6d7e8f9a0b, tskey: 3f2a9c1d7e8b4a6f5c0d1e2f3a4b5c6d7e8f9a0b',
+      'hg log -r 3f2a9c1d7e8b4a6f5c0d1e2f3a4b5c6d7e8f9a0b; nhánh hgs_sua-loi/3f2a9c1d7e8b4a6f5c0d1e2f3a4b5c6d7e8f9a0b',
+      'tskey-3f2a9c1d7e8b4a6f5c0d1e2f3a4b5c6d7e8f9a0b.patch và hgs_3f2a9c1d7e8b4a6f5c0d1e2f3a4b5c6d7e8f9a0b.patch',
+      // Shorter than a key.
+      'AIza' + 'x'.repeat(34) + ' ', 'npm_' + 'x'.repeat(29) + ' ', 'hgp_' + 'X1-_'.repeat(10) + 'X1 ', 'ya29.' + 'x'.repeat(19) + ' ',
+    ]
+    for (const text of texts) expect(mask(text)).toBe(text)
+  })
+
+  it('that is very long and made to be slow is read in the time a short one takes, many times over', () => {
+    // 200,000 characters each. A shape that looks through the rest of the text from every
+    // start would need minutes for one of these; one that does not needs a few milliseconds.
+    const long = (piece: string) => piece.repeat(Math.ceil(200_000 / piece.length))
+    const starts = [
+      long('tskey-'), long('tskey-a-'), long('tskey-auth-k1-'), `tskey-${long('a-')}`, long('tskey-a-b-c-d-e '),
+      long('hgp_'), long('hgp_-'), long('hgs_a-'), long('npm_'), long('AIza '), long('GOCSPX- '), long('ya29.'),
+    ]
+    const started = performance.now()
+    for (const text of starts) expect(mask(text)).toBe(text) // and none of it is a key
+    // The same starts with a key at the very end: found, after all that came before it.
+    const key = TOKENS.find(([what]) => what === 'a Tailscale auth key')![1]
+    expect(mask(`${long('tskey-a-')} ${key}`).endsWith(` ${MASK}`)).toBe(true)
+    expect(performance.now() - started).toBeLessThan(5000)
+  })
 })

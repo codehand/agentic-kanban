@@ -229,13 +229,23 @@ tab, the place and what was opened.
   input, tool results, the worker's thinking, its assignment and mail, task
   specs, paths, and the ids of chats and worktrees. In the free text that is
   sent, strings in the common token shapes (GitHub, GitLab, Slack, AWS,
-  Anthropic and OpenAI keys, JSON Web Tokens, `Bearer …`, private key blocks)
-  and the name of a home folder are masked as a second line of defence. That
-  net catches accidents, not everything: what a worker *says* is shown, so
-  open the board only to machines you would let read your bots' work.
+  Anthropic, OpenAI, Tailscale, Google and npm keys, the `hga_`, `hgp_` and
+  `hgs_` keys of a tool in use here, JSON Web Tokens, `Bearer …`, private key
+  blocks) and the name of a home folder are masked as a second line of
+  defence. That net catches accidents, not everything: what a worker *says*
+  is shown, so open the board only to machines you would let read your bots'
+  work.
 - **Text is text.** Nothing from an item or a log is ever put in the page as
   HTML. Only `http` and `https` addresses become links, opened in a new tab
   with `rel="noopener noreferrer"`.
+- **Three marks of Markdown are shown** in a note, a description and what a
+  worker said, as elements the page makes itself: `**bold**`, code between
+  backticks (as it is written: no mark is read inside it), and
+  `[words](https://…)` as a link with its words. `[words](item:45)`, Orca's
+  name for another item, is its words alone. When the words of a link name
+  another address than the one it goes to, that address is shown beside them.
+  Everything else stays as it is written: lists, headings and tables, a mark
+  that is not closed, and `[words](…)` to anything that is not a web address.
 
 ### Run it
 ```bash

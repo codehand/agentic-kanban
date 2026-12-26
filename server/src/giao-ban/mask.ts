@@ -32,6 +32,21 @@ const SHAPES: RegExp[] = [
   /\baws_secret_access_key\b\s*[=:]\s*\S+/gi,
   // Anthropic and OpenAI keys ('sk-ant-…', 'sk-proj-…', 'sk-…').
   /\bsk-[A-Za-z0-9_-]{20,}/g,
+  // Tailscale: auth, API, OAuth client… keys ('tskey-auth-<id>-<secret>'). The last part is
+  // random, so it has a capital or a digit in it: 'tskey-auth-misconfiguration' is not a key.
+  // A key has one or two parts before that; more than four are not looked through, so that a
+  // long text of such parts is read once and not once for each of them.
+  /\btskey-(?:[A-Za-z0-9]+-){1,4}(?=[a-z]*[A-Z0-9])[A-Za-z0-9]{16,}/g,
+  // Google: an API key, an OAuth client secret, an OAuth access token.
+  /\bAIza[A-Za-z0-9_-]{35}/g,
+  /\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
+  /\bya29\.[A-Za-z0-9_-]{20,}/g,
+  // npm: an access token. The names npm gives to its variables ('npm_config_…') have no such run.
+  /\bnpm_[A-Za-z0-9]{30,}/g,
+  // Keys of a tool in use here: 'hga_', 'hgp_' or 'hgs_' and 43 random characters, which may
+  // be '_' and '-' at any place. Random, so a capital or a digit is among them: a long name
+  // in small letters ('hgs_backup_of_…') is not a key.
+  /\bhg[aps]_(?=[A-Za-z0-9_-]{0,42}[A-Z0-9])[A-Za-z0-9_-]{43}/g,
 ]
 
 /**

@@ -84,6 +84,7 @@ export interface ItemDetail {
   /** What the item asks its owner now; null when it asks nothing. */
   question: { context: string | null; questions: SourceAsk[] } | null
   wait: { text: string; at: number | null } | null
+  /** When the bot looks at the item again by itself: the soonest time that is still ahead, else null. */
   wakesAt: number | null
   prs: SourcePr[]
   urls: string[]
@@ -280,6 +281,8 @@ export function createDetail(opts: {
           }
         }),
       )
+      // Chosen now, not when Orca was read: a time that has passed since then is not given any more.
+      const ahead = detail.wakes.filter((at) => at > now())
       const prs: SourcePr[] = []
       for (const pr of [...detail.prs, ...detail.workers.flatMap((worker) => (worker.pr ? [worker.pr] : []))]) {
         if (!prs.some((seen) => seen.repo === pr.repo && seen.number === pr.number && seen.url === pr.url)) prs.push(pr)
@@ -293,7 +296,7 @@ export function createDetail(opts: {
           description: detail.description,
           question: openQuestion(detail),
           wait: detail.wait,
-          wakesAt: detail.wakesAt,
+          wakesAt: ahead.length > 0 ? Math.min(...ahead) : null,
           prs,
           urls: detail.urls,
           workers,
