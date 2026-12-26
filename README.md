@@ -171,8 +171,9 @@ routes. It never loads `better-sqlite3`, so it also runs on a Node that cannot
 build that module.
 
 - **Read only.** It runs two Orca commands, `orca bot list` and
-  `orca bot item list`, every 30 seconds, and nothing else. It creates,
-  changes, answers and closes nothing.
+  `orca bot item list`, every 30 seconds, and three more only while a card is
+  open ([below](#what-is-inside-a-card)). It creates, changes, answers and
+  closes nothing.
 - **This Mac only**, unless you open it to your own tailnet for your phone
   ([below](#on-your-phone-tailscale)). It listens on `127.0.0.1` and has no
   login. A request whose `Host` header is not `127.0.0.1:<port>` or
@@ -187,6 +188,54 @@ build that module.
   forgotten when the board restarts.
 
 Pictures of the page, with made-up data: [`docs/ui/giao-ban/`](docs/ui/giao-ban/).
+
+### What is inside a card
+A click on a card (or Enter while it has the focus) opens the item: beside the
+board on a computer, over the whole screen on a phone. `Đóng`, Esc and the
+browser's Back close it.
+
+- **On top**: status, bot, project and title; `Xong khi`, the description, a
+  question to the owner with its options (to read: it is answered in Orca),
+  what the item waits for, its workers, its pull requests with their checks.
+- **`Lịch sử`**: the item's history, newest first: who did what and when, with
+  notes and answers. Long text is folded; pictures are only counted.
+- **`Công cụ`**: one part per worker the item was handed to. A step is the
+  time, the name of the tool and its short description, and between the steps
+  what the worker said. Orca gives only the newest 50 entries of a worker's
+  log and no way back from there, so `Xem các bước trước` goes back through
+  what the board has seen since the card was opened, and the page says where
+  that ends.
+
+While a card is open the page reads it again every 10 seconds, and keeps the
+tab, the place and what was opened.
+
+- **Orca is asked only while a card is open**, with `orca bot item show`,
+  `orca orchestration worker-show` and `orca orchestration worker-read`: all
+  reads. Pages that show the same card share one read, an answer is reused for
+  8 seconds (a minute for a worker that has ended), at most two of these
+  commands run at a time per machine, and each has 4 seconds. The board's own
+  reads do not wait for them. A read that fails is told inside the detail,
+  with the last good data marked as old.
+- **Only what is on the board.** A detail is given for an item the board shows
+  now, and steps only for a worker in that item's own links; anything else is
+  `404`, and no command runs for it. The page names a worker and a step by
+  keys the board makes up; Orca's own handles never leave the Mac and are
+  never taken from a request.
+- **What never leaves the Mac.** The board has no password, so what it sends
+  is built from an allow-list, field by field. Of a worker's log that is the
+  name of each tool with its own short description (for `Read`, `Edit` and
+  `Write` the base name of the file; for any other tool the name alone) and
+  what the worker said. Never sent: the command text and every other tool
+  input, tool results, the worker's thinking, its assignment and mail, task
+  specs, paths, and the ids of chats and worktrees. In the free text that is
+  sent, strings in the common token shapes (GitHub, GitLab, Slack, AWS,
+  Anthropic and OpenAI keys, JSON Web Tokens, `Bearer …`, private key blocks)
+  and the name of a home folder are masked as a second line of defence. That
+  net catches accidents, not everything: what a worker *says* is shown, so
+  open the board only to machines you would let read your bots' work.
+- **Text is text.** Nothing from an item or a log is ever put in the page as
+  HTML. Only `http` and `https` addresses become links, opened in a new tab
+  with `rel="noopener noreferrer"`.
 
 ### Run it
 ```bash

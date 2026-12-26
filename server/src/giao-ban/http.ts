@@ -1,12 +1,18 @@
 /**
- * http.ts — the Giao ban board over HTTP: one page, its two assets, one JSON read.
+ * http.ts — the Giao ban board over HTTP: one page, its two assets, three JSON reads.
  *
  *   GET /            the page (giao-ban/index.html)
  *   GET /board.css   GET /board.js
  *   GET /api/board   the board's data (BoardSnapshot)
+ *   GET /api/item?bot=<bot key>&id=<item id>
+ *                    what is inside one item of the board (ItemAnswer)
+ *   GET /api/worker?bot=<bot key>&id=<item id>&worker=<key>[&last=<step key>][&more=1]
+ *                    the steps of one worker of that item (WorkerAnswer)
  *   GET /healthz     {"status":"ok"}
  *
- * Read only: every method but GET and HEAD is refused.
+ * Read only: every method but GET and HEAD is refused. The two reads of an
+ * item answer 404 for anything that is not on the board now; what they are
+ * given is only ever compared with what the board holds (detail.ts).
  *
  * The board has no login, so it must only ever answer the Mac it runs on:
  *   - the server binds 127.0.0.1 only;
@@ -28,6 +34,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { guardRequests, type RequestHandler } from '../http/guard.js'
 import type { BoardSnapshot } from './board.js'
+import type { DetailService } from './detail.js'
 
 /** The only files served, by URL path. */
 const FILES = new Map([
@@ -97,6 +104,8 @@ export interface BoardServerOptions {
   /** Directory of the page (giao-ban/). */
   webDir: string
   snapshot: () => BoardSnapshot
+  /** What is inside an item. Without it the two reads of an item answer 404. */
+  detail?: DetailService
 }
 
 export function createBoardHandler(opts: BoardServerOptions): RequestHandler {
@@ -115,8 +124,24 @@ export function createBoardHandler(opts: BoardServerOptions): RequestHandler {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return sendJson(res, 405, { error: 'Method not allowed' }, { Allow: 'GET, HEAD' })
     }
-    const path = (req.url ?? '/').split('?')[0]!
+    const [path, search = ''] = (req.url ?? '/').split(/\?(.*)/s) as [string, string?]
     if (path === '/api/board') return sendJson(res, 200, opts.snapshot())
+    if (opts.detail && (path === '/api/item' || path === '/api/worker')) {
+      const query = new URLSearchParams(search)
+      const [bot, id, worker] = [query.get('bot'), query.get('id'), query.get('worker')]
+      const reading =
+        bot === null || id === null
+          ? null
+          : path === '/api/item'
+            ? opts.detail.item(bot, id)
+            : worker === null
+              ? null
+              : opts.detail.worker(bot, id, worker, query.get('last') ?? undefined, query.get('more') === '1')
+      if (reading === null) return sendJson(res, 404, { error: 'not found' })
+      return reading.then((answer) =>
+        answer === null ? sendJson(res, 404, { error: 'not found' }) : sendJson(res, 200, answer),
+      )
+    }
     if (path === '/healthz') return sendJson(res, 200, { status: 'ok' })
     const asset = FILES.get(path)
     if (asset) return send(res, 200, asset.type, readFileSync(join(opts.webDir, asset.file)))

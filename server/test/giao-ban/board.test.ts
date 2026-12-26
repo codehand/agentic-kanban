@@ -12,7 +12,8 @@
  *  - a new bot shows up by itself, a removed one goes;
  *  - bots of another machine: read apart from this Mac's, kept as old when
  *    that machine hangs, fails or drops out of the bot list;
- *  - titles with HTML in them stay plain strings.
+ *  - titles with HTML in them stay plain strings;
+ *  - an item is found only while it is on the board, under its own bot.
  */
 import { describe, it, expect, afterEach } from 'vitest'
 import { existsSync } from 'node:fs'
@@ -434,6 +435,51 @@ describe('reads never overlap', () => {
     await new Promise((resolve) => setTimeout(resolve, 400))
     expect(Object.fromEntries(most)).toEqual({ list: 1, '': 1, 'May Phu': 1 })
     expect(sideBySide).toBe(true)
+  })
+})
+
+describe('finding an item', () => {
+  it('finds what the snapshot shows, under its own bot, and nothing else', async () => {
+    const now = 1_800_000_000_000
+    clock = now
+    start({
+      bots: [MAI, SEN, LAN, { id: 'bot-1', name: 'Mai ở máy phụ', server: OTHER }],
+      items: {
+        '|Mai': [
+          item({ uid: 'open', status: 'in_progress', updatedAt: now }),
+          item({ uid: 'done-23h59', status: 'done', closedAt: now - 24 * HOUR + 60_000, updatedAt: now - 1 }),
+          item({ uid: 'done-25h', status: 'done', closedAt: now - 25 * HOUR, updatedAt: now - 2 }),
+          item({ uid: 'cancelled', status: 'canceled', closedAt: now, updatedAt: now - 3 }),
+          item({ uid: 'unknown', status: 'a_status_of_tomorrow', updatedAt: now - 4 }),
+        ],
+        '|Sen': [item({ uid: 'of-sen', updatedAt: now })],
+        'May Phu|Lan Anh': [item({ uid: 'of-lan', updatedAt: now })],
+      },
+    })
+    const snapshot = await until(everyBotRead)
+    const key = (name: string) => bot(snapshot, name).key
+
+    const found = board.find(key('Mai'), 'open')!
+    expect(found.bot).toEqual({ id: 'bot-1', name: 'Mai', machine: null })
+    // The names of the bots of the same machine, by id: the two machines both have a 'bot-1'.
+    expect([...found.names]).toEqual([['bot-1', 'Mai'], ['bot-2', 'Sen']])
+    const remote = board.find(key('Lan Anh'), 'of-lan')!
+    expect(remote.bot.machine).toEqual(OTHER)
+    expect([...remote.names]).toEqual([['bot-4', 'Lan Anh'], ['bot-1', 'Mai ở máy phụ']])
+    expect(board.find(key('Mai'), 'done-23h59')).not.toBeNull()
+
+    // Not on the board: closed too long ago, cancelled, a status the board does not know.
+    for (const id of ['done-25h', 'cancelled', 'unknown', 'no-such-item', '']) expect(board.find(key('Mai'), id)).toBeNull()
+    // On the board, but not of this bot; and keys that are no bot's.
+    expect(board.find(key('Mai'), 'of-sen')).toBeNull()
+    expect(board.find(key('Mai'), 'of-lan')).toBeNull()
+    expect(board.find(key('Mai ở máy phụ'), 'open')).toBeNull()
+    for (const botKey of ['', 'Mai', 'bot-1', '["","bot-9"]', '__proto__']) expect(board.find(botKey, 'open')).toBeNull()
+
+    // Two minutes later the closed item has left the board, and is not found any more.
+    clock = now + 2 * 60_000
+    expect(board.find(key('Mai'), 'done-23h59')).toBeNull()
+    expect(board.find(key('Mai'), 'open')).not.toBeNull()
   })
 })
 

@@ -83,7 +83,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 700; }
   cursor: pointer;
 }
 .views button[aria-pressed='true'] { background: var(--text); color: var(--bg); }
-button:focus-visible, .board:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* ---- when the data was read, and what is wrong with it ---- */
 .strip {
@@ -171,11 +171,30 @@ button:focus-visible, .board:focus-visible { outline: 2px solid var(--accent); o
 /* ---- cards ---- */
 .cards { display: grid; gap: 8px; }
 .card {
+  position: relative;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--panel);
 }
+/* The title is the button that opens the card; its ::after makes the whole
+ * card the place to click, and carries the focus ring around the card. */
+.card .open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.card .open::after { content: ''; position: absolute; inset: -1px; border-radius: 10px; }
+.card .open:focus-visible { outline: none; }
+.card .open:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 1px; }
+.card:hover { border-color: var(--muted); }
+/* The card whose detail is open. */
+.card.current, .card.current.old { border-style: solid; border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 /* A card of a bot that was not read: old data. Marked by its border and a
  * word, not by fading it (faded text falls below readable contrast). */
 .card.old { border-style: dashed; border-color: var(--ev_warn); }
@@ -210,6 +229,90 @@ button:focus-visible, .board:focus-visible { outline: 2px solid var(--accent); o
 
 .noscript { margin: 20px; }
 
+/* ---- what is inside one item ----
+ * On a computer: a column at the right, with the board still there beside it.
+ * It scrolls inside itself. */
+body { --detail: clamp(360px, 38vw, 560px); }
+body.with-detail { padding-right: var(--detail); }
+.detail {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--detail);
+  padding: 20px;
+  border-left: 1px solid var(--border);
+  background: var(--panel);
+  overflow-y: auto;
+  overflow-anchor: none; /* board.js keeps the place itself, the same way in every browser */
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.detail[hidden], .detail [hidden] { display: none; }
+.detail-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 0; color: var(--muted); font-size: 13px; }
+.st { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-weight: 600; white-space: nowrap; }
+.close, .fold, .earlier {
+  flex: none;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.close:hover, .fold:hover, .earlier:hover { color: var(--text); }
+.fold, .earlier { padding-left: 0; text-decoration: underline; text-underline-offset: 3px; }
+.detail h2 { margin: 8px 0 12px; font-size: 18px; font-weight: 700; line-height: 1.3; }
+.detail p { margin: 0; }
+.detail a { color: var(--accent); text-underline-offset: 3px; }
+.detail-problem { margin: 0 0 12px; color: var(--ev_warn); font-size: 14px; font-weight: 600; }
+.detail-problem:empty { display: none; }
+.sub { display: block; color: var(--muted); font-size: 13px; }
+.body { white-space: pre-wrap; }
+
+.facts { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px 12px; margin: 0 0 18px; }
+.facts dt { color: var(--muted); }
+.facts dd { display: grid; gap: 4px; margin: 0; min-width: 0; }
+.ask { font-weight: 600; }
+.options { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
+.pick { color: var(--muted); }
+
+.tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--border); }
+.tabs button {
+  margin-bottom: -1px;
+  padding: 8px 0 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.tabs button[aria-selected='true'] { border-bottom-color: currentColor; color: var(--text); font-weight: 600; }
+.tabs button:focus-visible { outline-offset: 2px; }
+
+.log { margin: 0; padding: 0; list-style: none; }
+.log li {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.log li:last-child { border-bottom: 0; }
+.log li > div { display: grid; gap: 2px; min-width: 0; }
+.log time { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.tool { grid-template-columns: 52px minmax(0, 1fr); column-gap: 10px; align-items: baseline; }
+.tool code { font: 600 13px/1.6 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+.say { color: var(--muted); font-style: italic; }
+.worker + .worker { margin-top: 18px; padding-top: 6px; border-top: 1px solid var(--border); }
+.worker-head { margin: 12px 0 2px; color: var(--muted); font-size: 13px; font-weight: 400; }
+.detail .note { margin: 10px 0 0; }
+
 /* ---- phone: the columns below each other; board.js puts them in the page
  * with what needs the owner first ---- */
 @media (max-width: 640px) {
@@ -218,8 +321,14 @@ button:focus-visible, .board:focus-visible { outline: 2px solid var(--accent); o
   .views button { flex: 1; }
   .strip { margin: 0 12px 10px; }
   .board { grid-auto-flow: row; grid-template-columns: 1fr; padding: 0 12px 20px; overflow-x: visible; }
+  /* The detail takes the whole screen; the page behind it does not move. */
+  body.with-detail { padding-right: 0; overflow: hidden; }
+  .detail { left: 0; width: auto; padding: 16px 12px 24px; border-left: 0; }
+  .facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .facts dd { margin-bottom: 10px; }
 }
 /* Buttons high enough for a finger: on a phone, also when it is turned on its side. */
 @media (max-width: 640px), (pointer: coarse) {
-  .views button, .more { min-height: 44px; }
+  .views button, .more, .close, .tabs button, .fold, .earlier { min-height: 44px; }
+  .close, .fold, .earlier { min-width: 44px; }
 }
