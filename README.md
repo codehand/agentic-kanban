@@ -297,6 +297,19 @@ in the tailnet from `tailscale status --json` (a short and a full one, say
   else, it stops and says so. It never runs `tailscale serve reset`, and it
   never answers a question of Tailscale (to switch a feature on in your
   account, for one): it stops and shows the question.
+- **After the Mac is renamed in the tailnet** the new address answers `404`:
+  Tailscale keeps the entry under the full name the Mac had when the entry was
+  made, and changes entries under the present name only. Run `install` or
+  `phone-on` again: it adds the entry for the new name, gives the board the
+  new names, and prints the new address.
+  `phone-off`, `off` and `remove` close port 80 of `tailscale serve`. The
+  entry under the old name stays in Tailscale's config, not in use, and the
+  script says so: it would be in use again as soon as port 80 of
+  `tailscale serve` is used again (the board, with the phone on, refuses the
+  old name with `403`). Only `tailscale serve reset` removes it, with
+  everything else in `tailscale serve`. When something else on port 80 keeps
+  such an entry open, the script touches nothing, says what is left, and ends
+  with an error.
 - **Without Tailscale**, or while it does not run, `install` works as usual
   and only says that the phone part is not on. When `off`, `remove` or
   `phone-off` cannot reach Tailscale to take the entry away, they say so, name

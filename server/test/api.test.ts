@@ -221,12 +221,15 @@ describe('AC5: SSE stream emits events', () => {
   })
 
   it('SSE clients receive transition events', async () => {
-    // Connect an SSE client
+    // Connect an SSE client. The response is kept to the end of the test: one
+    // that nothing holds closes its connection when Node collects garbage, and
+    // the server then has no client.
     const controller = new AbortController()
-    await fetch(`${baseUrl}/api/stream`, {
+    const res = await fetch(`${baseUrl}/api/stream`, {
       headers: { 'Accept': 'text/event-stream', 'Authorization': `Bearer ${humanSecret}` },
       signal: controller.signal,
     })
+    expect(res.status).toBe(200)
     // Give time for connection registration
     await new Promise((r) => setTimeout(r, 100))
     expect(getClientCount()).toBeGreaterThanOrEqual(1)
@@ -254,6 +257,7 @@ describe('AC5: SSE stream emits events', () => {
     expect(evt.to_state).toBe('IN_PROGRESS')
 
     controller.abort()
+    await res.body!.cancel().catch(() => {})
   })
 })
 
