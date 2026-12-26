@@ -566,6 +566,84 @@ describe('a Mac that was renamed in the tailnet', () => {
     expect(again.err).toContain('is used for something else')
     expect(mac.tailscale().serve).toEqual(serve({ [FULL]: to(mac.port) }, false))
   })
+
+  it('off, then install on a new port: the phone comes back; after a rename it stays off, for the entry under the old name goes to the port the board leaves', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('phone-on')
+
+    // Without a rename nothing is kept: the phone comes back on the new port.
+    await mac.ok('off')
+    const second = await freePort()
+    let out = await mac.ok('install', { GIAO_BAN_PORT: String(second) })
+    expect(mac.tailscale().serve).toEqual(entry(second))
+    expect(out).toContain(`http://${SHORT}/`)
+
+    // Renamed, and off: the port is closed, and the entry under the old name is not in use.
+    mac.rename('may-moi')
+    out = await mac.ok('off')
+    expect(out).toContain(kept)
+    expect(mac.tailscale().serve).toEqual(serve({ [FULL]: to(second) }, false))
+
+    // An entry for a third port would put it in use again, to the port the board has left.
+    const third = await freePort()
+    const { code, out: installed, err } = await mac.run('install', { GIAO_BAN_PORT: String(third) })
+    expect(code).toBe(1)
+    expect(installed).toContain(`The Giao ban board is running: http://127.0.0.1:${third}`)
+    expect(installed).not.toContain('http://may-moi/')
+    expect(err).toContain(`The phone part is not on: Tailscale keeps an entry of the board under a name this Mac had before (${FULL})`)
+    expect(err).toContain(`It goes to port ${second}, which the board has left`)
+    expect(mac.tailscale().serve).toEqual(serve({ [FULL]: to(second) }, false))
+    expect(serveOn(mac)).not.toContain(`serve --bg --http=80 http://127.0.0.1:${third}`)
+    expect(mac.board()).toMatchObject({ port: third, hosts: `may-moi,${MOI}` })
+  })
+
+  it('the Mac takes its first name back while port 80 of serve forwards TCP: the entry under that name does not count, and phone-on stops', async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('phone-on')
+    mac.rename('may-moi')
+    await mac.ok('phone-off')
+    expect(mac.tailscale().serve).toEqual(serve({ [FULL]: to(mac.port) }, false))
+
+    // Somebody forwards TCP on port 80 of serve, and then the Mac is called may-ban again.
+    const forward = { ...serve({ [FULL]: to(mac.port) }, false), TCP: { '80': { TCPForward: '127.0.0.1:2222' } } }
+    mac.setTailscale({ serve: forward })
+    mac.rename(SHORT)
+    const before = mac.board()!
+    const written = serveOn(mac).length
+
+    const { code, out, err } = await mac.run('phone-on')
+    expect(code).toBe(1)
+    expect(out).not.toContain(`http://${SHORT}/`)
+    expect(err).toContain('The phone was not switched on, and nothing was changed: port 80 of `tailscale serve` on this Mac is used for something else')
+    expect(mac.tailscale().serve).toEqual(forward)
+    expect([mac.plistHosts(), mac.board()!.pid, serveOn(mac).length]).toEqual([null, before.pid, written])
+  })
+
+  it("the present name has the board's / and another path, beside the entry under the old name: phone-on has nothing to write; phone-off takes the / away, leaves the path, and says that the old entry is still open", async ({ mac }) => {
+    await mac.ok('install')
+    await mac.ok('phone-on')
+    mac.rename('may-moi')
+    const path = { '/tai-lieu': { Proxy: 'http://127.0.0.1:3000' } }
+    mac.setTailscale({ serve: serve({ [FULL]: to(mac.port), [MOI]: { ...to(mac.port), ...path } }) })
+
+    const out = await mac.ok('phone-on')
+    expect(out).toContain('http://may-moi/')
+    expect(serveOn(mac)).toHaveLength(1) // the one before the rename
+
+    const off = await mac.run('phone-off')
+    expect(off.code).toBe(1)
+    expect(off.out).not.toContain('The phone')
+    expect(off.err).toContain('NOT DONE')
+    expect(off.err).toContain(`Mac had before (${FULL})`)
+    expect(off.err).toContain(`still gets to 127.0.0.1:${mac.port}`)
+    expect(off.err).toContain('is used for something else too')
+    expect(off.err).toContain(`GIAO_BAN_LABEL=${LABEL} GIAO_BAN_PORT=${mac.port} ${mac.script} phone-off`)
+    // The / of the present name is gone and the path is left: with it the port stays open, for the old name too.
+    expect(mac.tailscale().serve).toEqual(serve({ [FULL]: to(mac.port), [MOI]: path }))
+    expect(mac.calls().slice(-4)).toEqual(['status --json', 'serve status --json', 'serve --http=80 --set-path=/ off', 'serve status --json'])
+    // The board has forgotten the names: whoever still comes in under the old one gets no data from it.
+    expect([mac.plistHosts(), mac.board()!.hosts]).toEqual([null, null])
+  })
 })
 
 describe('port 80 of serve used for something else', () => {

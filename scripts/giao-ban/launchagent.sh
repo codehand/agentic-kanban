@@ -196,7 +196,7 @@ tailscale_json() {
         before.some(([, web]) => !board(web) || Object.keys(web.Handlers).length > 1) ||
         Boolean(tcp(data) && !serves(data)) ||
         foreground.some(uses)
-      const mine = tcp(data) && now.map(([, web]) => board(web))[0]
+      const mine = serves(data) && now.map(([, web]) => board(web))[0]
       const is = mine ? "board:" + mine
         : other ? (open && old.length ? "stuck" : "other")
         : open ? (old.length ? "old" : "other")
@@ -348,8 +348,9 @@ install() {
     if phone_ready "$PORT" "${old_port:-$PORT}"; then
       phone=1
       hosts="$NAMES"
-      # An entry that goes to the port the board is about to leave: away with it first.
-      if [ "${old_port:-$PORT}" != "$PORT" ] && [ "$SERVE" != free ] && [ "$SERVE" != "board:$PORT" ]; then
+      # The board is about to leave its port: an entry that goes there, away with it first. Tailscale
+      # is asked also when the port is closed (after `off`): it may keep such an entry under an old name.
+      if [ "${old_port:-$PORT}" != "$PORT" ] && [ "$SERVE" != "board:$PORT" ]; then
         serve_off "$old_port" || left_behind install
         SERVE=free
         if [ -n "$OLD" ]; then
