@@ -25,6 +25,7 @@ import { listDependencyIds } from '../db/repositories/dependency.js'
 import { getTaskByKey } from '../db/repositories/task.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { listenLocal } from '../../test/listen-local.js'
 
 let db: Db
 let apiServer: Server
@@ -71,15 +72,11 @@ beforeAll(async () => {
   implSecret = mintToken(db, 'implementer', 'dep-impl').secret
 
   apiServer = createHttpServer(db)
-  await new Promise<void>((r) => apiServer.listen(0, () => r()))
-  const a = apiServer.address()
-  apiUrl = `http://127.0.0.1:${typeof a === 'object' && a ? a.port : 0}`
+  apiUrl = await listenLocal(apiServer)
 
   const baseRouter = (_req: IncomingMessage, res: ServerResponse) => { res.writeHead(404); res.end() }
   mcpServer = createServer(mountMcpRoute(baseRouter, db))
-  await new Promise<void>((r) => mcpServer.listen(0, () => r()))
-  const m = mcpServer.address()
-  mcpUrl = `http://127.0.0.1:${typeof m === 'object' && m ? m.port : 0}`
+  mcpUrl = await listenLocal(mcpServer)
 })
 
 afterAll(async () => {

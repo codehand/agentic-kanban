@@ -19,6 +19,7 @@ import { mintToken } from '../src/auth/mint.js'
 import { insertProject } from '../src/db/repositories/project.js'
 import { insertTask } from '../src/db/repositories/task.js'
 import type { Db } from '../src/db/connection.js'
+import { listenLocal } from './listen-local.js'
 
 let server: Server
 let baseUrl: string
@@ -47,10 +48,7 @@ beforeAll(async () => {
   judgeSecret = mintToken(db, 'judge', 'cmt-judge').secret
 
   server = createHttpServer(db)
-  await new Promise<void>((resolve) => server.listen(0, () => resolve()))
-  const addr = server.address()
-  const port = typeof addr === 'object' && addr ? addr.port : 0
-  baseUrl = `http://127.0.0.1:${port}`
+  baseUrl = await listenLocal(server)
 })
 
 afterAll(async () => {

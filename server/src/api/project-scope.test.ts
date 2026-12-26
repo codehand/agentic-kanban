@@ -22,6 +22,7 @@ import { insertProject } from '../db/repositories/project.js'
 import { insertTask, getTaskByKey } from '../db/repositories/task.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { listenLocal } from '../../test/listen-local.js'
 
 const ALPHA_ID = 'proj_alpha'
 const BETA_ID = 'proj_beta'
@@ -58,10 +59,7 @@ beforeAll(async () => {
   implAlpha = mintToken(db, 'implementer', 'impl-alpha', ALPHA_ID)
 
   server = createHttpServer(db)
-  await new Promise<void>((resolve) => server.listen(0, () => resolve()))
-  const addr = server.address()
-  const port = typeof addr === 'object' && addr ? addr.port : 0
-  baseUrl = `http://127.0.0.1:${port}`
+  baseUrl = await listenLocal(server)
 })
 
 afterAll(async () => {
