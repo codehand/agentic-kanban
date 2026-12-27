@@ -485,3 +485,8 @@ in the tailnet from `tailscale status --json` (a short and a full one, say
 - `scripts/` — `backup-db.sh`, `e2e-thin-client.sh`, dev/test helpers.
 - `docs/` — `DEPLOY.md`, `CONNECT_MCP.md`, design + phase docs.
 - `.ai/` — the agent workflow engine.
+
+---
+
+## License
+[MIT](LICENSE)
