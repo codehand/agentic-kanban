@@ -13,12 +13,18 @@
  *  - bots of another machine: read apart from this Mac's, kept as old when
  *    that machine hangs, fails or drops out of the bot list;
  *  - titles with HTML in them stay plain strings;
- *  - an item is found only while it is on the board, under its own bot.
+ *  - an item is found only while it is on the board, under its own bot;
+ *  - the number of every item, in /api/board, and what stands before it: '#'
+ *    on this Mac, letters of its name for another machine. Two machines never
+ *    get the same letters, and a machine that is away changes nobody's.
  */
 import { describe, it, expect, afterEach } from 'vitest'
 import { existsSync } from 'node:fs'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
-import { createBoard, type Board, type BoardBot, type BoardSnapshot } from '../../src/giao-ban/board.js'
+import { fileURLToPath } from 'node:url'
+import { createBoard, machineMarks, type Board, type BoardBot, type BoardSnapshot } from '../../src/giao-ban/board.js'
+import { startBoardServer } from '../../src/giao-ban/http.js'
 import { createOrcaSource, type OrcaSource } from '../../src/giao-ban/orca-source.js'
 import type { BoardSource, SourceBot } from '../../src/giao-ban/source.js'
 import { makeFakeOrca, item, type FakeOrca, type Scenario } from './fake-orca.js'
@@ -397,6 +403,146 @@ describe('bots of another machine', () => {
     fake.set({ ...scenario, bots: [MAI, VY] })
     const snapshot = await until((s) => s.bots.length === 2)
     expect(snapshot.bots.map((b) => b.name)).toEqual(['Mai', 'Vy'])
+  })
+})
+
+describe('the numbers of the items', () => {
+  const FAR = { name: 'Máy xa', on: 'May Xa' }
+  const HOA = { id: 'bot-6', name: 'Hoa', server: FAR }
+  const DAO = { id: 'bot-7', name: 'Đào', server: { name: 'Kho ảnh', on: 'Kho Anh' } }
+  const marks = (snapshot: BoardSnapshot) => Object.fromEntries(snapshot.bots.map((b) => [b.name, b.mark]))
+
+  it('/api/board gives every item its number and every bot what stands before it: # here, a letter of the machine there', async () => {
+    const missing = item({ title: 'không có số', updatedAt: 1 })
+    delete missing.number
+    start({
+      bots: [MAI, LAN],
+      items: {
+        '|Mai': [item({ title: 'ở máy này', number: 54, updatedAt: 3 }), item({ title: 'số sai', number: '54', updatedAt: 2 }), missing],
+        'May Phu|Lan Anh': [
+          item({ title: 'ở máy phụ', number: 54, updatedAt: 2 }),
+          item({ title: 'việc khác ở máy phụ', number: 127, updatedAt: 1 }),
+        ],
+      },
+    })
+    await until((s) => s.bots.length === 2 && everyBotRead(s))
+
+    const server = await startBoardServer({
+      port: 0,
+      webDir: fileURLToPath(new URL('../../../giao-ban', import.meta.url)),
+      snapshot: board.snapshot,
+    })
+    try {
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/board`)
+      const answer = (await res.json()) as BoardSnapshot
+      expect(answer.bots.map((b) => [b.name, b.mark, b.items.map((i) => [i.title, i.number])])).toEqual([
+        // A missing or wrong number is none, and the item is there all the same.
+        ['Mai', '#', [['ở máy này', 54], ['số sai', null], ['không có số', null]]],
+        // The other machine counts on its own: its 54 is another item, and its letter says so.
+        ['Lan Anh', 'M', [['ở máy phụ', 54], ['việc khác ở máy phụ', 127]]],
+      ])
+      expect(answer.state).toBe('ok')
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((done) => server.close(() => done()))
+    }
+  })
+
+  it('two other machines with the same first letter take more letters, and keep them while one of them is away', async () => {
+    const scenario: Scenario = {
+      bots: [MAI, LAN, HOA, DAO],
+      items: { 'May Phu|Lan Anh': [item({ number: 7 })], 'May Xa|Hoa': [item({ number: 7 })] },
+    }
+    const letters = { Mai: '#', 'Lan Anh': 'MÁYP', Hoa: 'MÁYX', Đào: 'K' }
+    start(scenario)
+    expect(marks(await until((s) => s.bots.length === 4 && everyBotRead(s)))).toEqual(letters)
+
+    // 'Máy xa' does not answer, and is still in the bot list.
+    fake.set({ ...scenario, machines: { 'May Xa': 'fail' } })
+    expect(marks(await until((s) => bot(s, 'Hoa').error !== null))).toEqual(letters)
+
+    // Then it is left out of the bot list and named as away: its bot stays, and nobody's letters change.
+    fake.set({ ...scenario, bots: [MAI, LAN, DAO], unreachable: [{ name: 'Máy xa' }], machines: { 'May Xa': 'fail' } })
+    const away = await until((s) => s.away.length > 0)
+    expect(marks(away)).toEqual(letters)
+    expect(bot(away, 'Hoa')).toMatchObject({ stale: true, items: [{ number: 7 }] })
+
+    fake.set(scenario)
+    expect(marks(await until((s) => s.state === 'ok' && s.away.length === 0))).toEqual(letters)
+  })
+
+  it('a board that starts while a machine is away knows it by its name: the letters are the same once it is back', async () => {
+    start({ bots: [MAI, LAN], unreachable: [{ name: 'Máy xa' }] })
+    expect(marks(await until((s) => s.bots.length === 2 && everyBotRead(s)))).toEqual({ Mai: '#', 'Lan Anh': 'MÁYP' })
+
+    fake.set({ bots: [MAI, LAN, HOA] })
+    expect(marks(await until((s) => s.bots.length === 3 && everyBotRead(s)))).toEqual({ Mai: '#', 'Lan Anh': 'MÁYP', Hoa: 'MÁYX' })
+  })
+})
+
+describe('the letters of a machine', () => {
+  /** The marks of machines with these names, in the order given; each has an address of its own, in that order. */
+  const of = (...names: string[]): (string | undefined)[] => {
+    const machines = names.map((name, at) => ({ name, on: `may-${at}` }))
+    const marks = machineMarks(machines)
+    return machines.map((machine) => marks.get(machine.on))
+  }
+
+  it('one letter, in upper case; more letters only for machines that share them, whatever the case', () => {
+    expect(of('máy phụ')).toEqual(['M'])
+    expect(of('máy phụ', 'Kho ảnh')).toEqual(['M', 'K'])
+    expect(of('Máy phụ', 'Máy xa', 'Kho ảnh')).toEqual(['MÁYP', 'MÁYX', 'K'])
+    expect(of('xoài', 'XOAN', 'Xuân')).toEqual(['XOÀ', 'XOA', 'XU'])
+  })
+
+  it('only letters count: digits, spaces and signs are left out, so no mark of letters ends in a digit', () => {
+    expect(of('M1 Tím', 'M2 Xanh')).toEqual(['MT', 'MX'])
+    expect(of('3 cây', '3-con')).toEqual(['CÂ', 'CO'])
+    // A letter outside the first 65,536 characters is one letter, not two halves.
+    expect(of('\u{10428}a', '\u{20000}a')).toEqual(['\u{10400}', '\u{20000}'])
+    // A letter written as a letter and its marks apart is the same letter, not the bare one.
+    expect(of('Mận'.normalize('NFD'), 'Man')).toEqual(['MẬ', 'MA'])
+  })
+
+  it('a name that is the start of another is taken whole', () => {
+    expect(of('Sen', 'Sen đá')).toEqual(['SEN', 'SENĐ'])
+    expect(of('Sen đá', 'sen', 'Sen đỏ')).toEqual(['SENĐÁ', 'SEN', 'SENĐỎ'])
+  })
+
+  it('machines with the same letters share them and are told apart by their place: by name, then by address', () => {
+    expect(of('Máy phụ', 'Máy phụ')).toEqual(['M1-', 'M2-'])
+    // The address decides, not the order they are listed in.
+    const same = machineMarks([{ name: 'Máy phụ', on: 'b' }, { name: 'Máy phụ', on: 'a' }])
+    expect([same.get('a'), same.get('b')]).toEqual(['M1-', 'M2-'])
+    // Equal but for case, digits and signs: the name decides.
+    expect(of('may-phu 2', 'Máy xa', 'May Phu 1')).toEqual(['MA2-', 'MÁ', 'MA1-'])
+    expect(of('Sen 2', 'Sen 1', 'Sen đá')).toEqual(['SEN2-', 'SEN1-', 'SENĐ'])
+  })
+
+  it('a name without a letter counts as "Máy"', () => {
+    expect(of('2024', 'Kho ảnh')).toEqual(['M', 'K'])
+    expect(of('2024', 'Mận')).toEqual(['MÁ', 'MẬ'])
+    expect(of('', '2024', '---')).toEqual(['M1-', 'M3-', 'M2-'])
+    expect(of('2024', 'Máy')).toEqual(['M1-', 'M2-'])
+  })
+
+  it('no two machines get the same mark, in whatever order they are given', () => {
+    const names = ['Máy phụ', 'Máy xa', 'máy', 'MÁY', 'May', 'Mận', 'Sen', 'Sen đá', 'Sen 1', 'Sen 2', '2024', '', 'Kho ảnh', 'kho', 'Xoài']
+    const machines = names.map((name, at) => ({ name, on: `may-${at}` }))
+    const marks = machineMarks(machines)
+    expect(marks.size).toBe(names.length)
+    expect(new Set(marks.values()).size).toBe(names.length)
+    // Letters, and for machines with the same letters a place and a dash: a number after it reads in one way only.
+    for (const mark of marks.values()) expect(mark).toMatch(/^\p{L}+(\d+-)?$/u)
+    expect(machineMarks([...machines].reverse())).toEqual(marks)
+  })
+
+  it('a machine known by its name only gets no mark, and the others keep clear of it', () => {
+    const known = [{ name: 'Máy phụ', on: 'May Phu' }]
+    expect([...machineMarks(known, ['Máy xa'])]).toEqual([['May Phu', 'MÁYP']])
+    // A name of a machine that is known is that machine, however often it is named.
+    expect([...machineMarks(known, ['Máy phụ', 'Máy phụ'])]).toEqual([['May Phu', 'M']])
+    expect([...machineMarks([], ['Máy xa', 'Máy xa'])]).toEqual([])
   })
 })
 

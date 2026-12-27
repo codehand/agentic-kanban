@@ -43,6 +43,15 @@
  * was asked is text and nothing more; the reader's tab stays. The server's
  * own code (runs.ts) picks the runs of a card, from a made-up other machine.
  *
+ * The numbers of the items (the fourth part): every card shows the number of
+ * its item, in both views and on top of the detail, '#54' on this Mac and
+ * with a letter of the machine on another ('M127'); an item without a number
+ * has a card without one; the number is text that a click selects whole, to
+ * copy, and that opens nothing, while a click beside it and Enter still open
+ * the card; it stays selected when the cards are built again; the longest
+ * label stays inside its card. Which letters a machine gets is the server's
+ * (board.test.ts); here they come with the made-up snapshot.
+ *
  * All names and titles are invented.
  *
  * Run, in the browser engine of Chrome and in that of an iPhone:
@@ -77,14 +86,17 @@ const NOW = Date.now();
 const MINUTE = 60_000;
 
 let serial = 0;
+/** An item without a number, unless `over` gives one. */
 function item(status: BoardItem['status'], title: string, over: Partial<BoardItem> = {}): BoardItem {
   serial += 1;
-  return { id: `item-${serial}`, title, status, line: null, project: null, at: NOW - serial * MINUTE, ...over };
+  return { id: `item-${serial}`, number: null, title, status, line: null, project: null, at: NOW - serial * MINUTE, ...over };
 }
 
+/** A bot of this Mac, or of the machine `over` names: its numbers then stand after 'M', as for one other machine with that letter. */
 function bot(name: string, items: BoardItem[], over: Partial<BoardBot> = {}): BoardBot {
   const machine = over.machine ?? null;
-  return { key: JSON.stringify([machine ?? '', name]), name, machine, readAt: NOW, stale: false, error: null, items, ...over };
+  const mark = machine === null ? '#' : 'M';
+  return { key: JSON.stringify([machine ?? '', name]), name, machine, mark, readAt: NOW, stale: false, error: null, items, ...over };
 }
 
 function snapshotOf(bots: BoardBot[], over: Partial<BoardSnapshot> = {}): BoardSnapshot {
@@ -101,26 +113,29 @@ function snapshotOf(bots: BoardBot[], over: Partial<BoardSnapshot> = {}): BoardS
   };
 }
 
-/** A board like a real morning: four bots, one of them on another machine, one without work. */
+/**
+ * A board like a real morning: four bots, one of them on another machine, one without work.
+ * Every item has its number but one, and the other machine has a 127 of its own.
+ */
 function morning(): BoardBot[] {
   return [
     bot('Mai', [
-      item('needs_you', 'Chọn ảnh bìa cho sổ tay nấu ăn', { line: 'Dùng ảnh tô phở hay ảnh mâm cơm?', project: 'so-tay-nau-an' }),
-      item('in_progress', 'Thêm bộ lọc món chay', { project: 'so-tay-nau-an' }),
-      item('waiting', 'Dịch 40 công thức sang tiếng Anh', { line: 'Đợi người dịch gửi lại bản sửa', project: 'so-tay-nau-an' }),
-      item('done', 'Sửa lỗi sai đơn vị gam và thìa', { project: 'so-tay-nau-an' }),
+      item('needs_you', 'Chọn ảnh bìa cho sổ tay nấu ăn', { number: 54, line: 'Dùng ảnh tô phở hay ảnh mâm cơm?', project: 'so-tay-nau-an' }),
+      item('in_progress', 'Thêm bộ lọc món chay', { number: 127, project: 'so-tay-nau-an' }),
+      item('waiting', 'Dịch 40 công thức sang tiếng Anh', { number: 9, line: 'Đợi người dịch gửi lại bản sửa', project: 'so-tay-nau-an' }),
+      item('done', 'Sửa lỗi sai đơn vị gam và thìa', { number: 48, project: 'so-tay-nau-an' }),
     ]),
     bot('Sen', [
       item('planned', 'Viết hướng dẫn cho thủ thư'),
-      item('planned', 'Nhập 200 đầu sách thiếu nhi', { project: 'thu-vien-sach' }),
-      item('planned', 'In mã vạch cho kệ số 3', { project: 'thu-vien-sach' }),
-      item('planned', 'Nhắc hạn trả sách qua thư', { project: 'thu-vien-sach' }),
-      item('planned', 'Thống kê sách mượn theo tháng', { project: 'thu-vien-sach' }),
-      item('in_progress', 'Tìm sách theo tên tác giả', { project: 'thu-vien-sach' }),
-      item('done', 'Sửa lỗi trùng thẻ bạn đọc', { project: 'thu-vien-sach' }),
+      item('planned', 'Nhập 200 đầu sách thiếu nhi', { number: 61, project: 'thu-vien-sach' }),
+      item('planned', 'In mã vạch cho kệ số 3', { number: 62, project: 'thu-vien-sach' }),
+      item('planned', 'Nhắc hạn trả sách qua thư', { number: 63, project: 'thu-vien-sach' }),
+      item('planned', 'Thống kê sách mượn theo tháng', { number: 64, project: 'thu-vien-sach' }),
+      item('in_progress', 'Tìm sách theo tên tác giả', { number: 58, project: 'thu-vien-sach' }),
+      item('done', 'Sửa lỗi trùng thẻ bạn đọc', { number: 40, project: 'thu-vien-sach' }),
     ]),
     bot('Cúc', []),
-    bot('Lan Anh', [item('waiting', 'Đồng bộ lịch tập với đồng hồ', { line: 'Đợi lượt chạy thử đêm nay', project: 'lich-tap' })], {
+    bot('Lan Anh', [item('waiting', 'Đồng bộ lịch tập với đồng hồ', { number: 127, line: 'Đợi lượt chạy thử đêm nay', project: 'lich-tap' })], {
       machine: 'Máy phụ',
     }),
   ];
@@ -355,10 +370,10 @@ const IN_A_ROW = ['Sắp làm', 'Đang làm', 'Đang đợi', 'Cần bạn', 'Xo
 function eightBots(needsYou: boolean): BoardSnapshot {
   const bots = [
     ...morning(),
-    bot('Vy', [item('waiting', 'Việc đọc từ hôm qua')], { stale: true, error: 'timeout', readAt: NOW - 26 * 60 * MINUTE }),
-    bot('Thu', [item('needs_you', 'Duyệt bản nháp thư mời', { line: 'Gửi hôm nay hay sáng mai?' }), item('planned', 'Soạn danh sách khách')]),
-    bot('Hoa', [item('in_progress', 'Dọn kho ảnh cũ', { project: 'kho-anh' })]),
-    bot('Đào', [item('done', 'Đổi tên 300 tệp', { project: 'kho-anh' })]),
+    bot('Vy', [item('waiting', 'Việc đọc từ hôm qua', { number: 33 })], { stale: true, error: 'timeout', readAt: NOW - 26 * 60 * MINUTE }),
+    bot('Thu', [item('needs_you', 'Duyệt bản nháp thư mời', { number: 71, line: 'Gửi hôm nay hay sáng mai?' }), item('planned', 'Soạn danh sách khách', { number: 72 })]),
+    bot('Hoa', [item('in_progress', 'Dọn kho ảnh cũ', { number: 15, project: 'kho-anh' })]),
+    bot('Đào', [item('done', 'Đổi tên 300 tệp', { number: 16, project: 'kho-anh' })]),
   ];
   const kept = needsYou ? bots : bots.map((b) => ({ ...b, items: b.items.filter((i) => i.status !== 'needs_you') }));
   return snapshotOf(kept, { state: 'partial' });
@@ -375,7 +390,7 @@ test.describe('Giao ban board', () => {
     await expect(asks).toHaveCount(1);
     await expect(asks.locator('h3')).toHaveText('Chọn ảnh bìa cho sổ tay nấu ăn');
     await expect(asks.locator('.line')).toHaveText('Dùng ảnh tô phở hay ảnh mâm cơm?');
-    await expect(asks.locator('.who')).toHaveText('MMai · so-tay-nau-an'); // avatar letter + bot · project
+    await expect(asks.locator('.who')).toHaveText('MMai · so-tay-nau-an#54'); // avatar letter + bot · project, then the number
 
     const waits = column(page, 'status:waiting').locator('.card');
     await expect(waits.locator('.line')).toHaveText(['Đợi người dịch gửi lại bản sửa', 'Đợi lượt chạy thử đêm nay']);
@@ -443,7 +458,7 @@ test.describe('Giao ban board', () => {
     // Inside a column: what needs the owner first, what is done last; the status is on the card.
     const mai = page.locator('section.col').first();
     await expect(mai.locator('.card h3')).toHaveText(['Chọn ảnh bìa cho sổ tay nấu ăn', 'Thêm bộ lọc món chay', 'Dịch 40 công thức sang tiếng Anh', 'Sửa lỗi sai đơn vị gam và thìa']);
-    await expect(mai.locator('.card .who').first()).toHaveText('Cần bạn · so-tay-nau-an');
+    await expect(mai.locator('.card .who').first()).toHaveText('Cần bạn · so-tay-nau-an#54');
     await expect(mai.locator('.count')).toHaveText('3'); // open items; the finished one is not counted
 
     // Read, and nothing to do.
@@ -577,7 +592,7 @@ test.describe('Giao ban board', () => {
     const hostile = '<img src=x onerror="window.pwned=1"><script>window.pwned=2</script><b>đậm</b>';
     current = snapshotOf(
       [
-        bot(hostile, [item('waiting', hostile, { line: hostile, project: hostile })], { machine: hostile, stale: true, error: 'failed' }),
+        bot(hostile, [item('waiting', hostile, { number: 7, line: hostile, project: hostile })], { machine: hostile, mark: hostile, stale: true, error: 'failed' }),
         bot(hostile, [], { key: 'other' }),
       ],
       { state: 'partial', away: [hostile] },
@@ -591,6 +606,7 @@ test.describe('Giao ban board', () => {
       await expect(page.locator('.card h3')).toHaveText(hostile);
       await expect(page.locator('.card .line')).toHaveText(hostile);
       await expect(page.locator('.card .who')).toContainText(hostile);
+      await expect(page.locator('.card .num')).toHaveText(hostile + '7');
       await expect(page.locator('#problem')).toContainText(hostile);
       expect(await page.locator('#board img, #board script, #board b, #strip img, #strip script, #strip b').count()).toBe(0);
       expect(await page.evaluate(() => (window as unknown as { pwned?: number }).pwned)).toBeUndefined();
@@ -937,7 +953,7 @@ test.describe('Giao ban board: what is inside a card', () => {
     await expect(panel(page)).toBeHidden();
     await openCard(page, FILTER);
 
-    await expect(page.locator('#detail-meta')).toHaveText('Đang làmMai · so-tay-nau-an');
+    await expect(page.locator('#detail-meta')).toHaveText('#127Đang làmMai · so-tay-nau-an');
     await expect(page.locator('#detail-facts dt')).toHaveText(['Xong khi', 'Mô tả', 'Worker', 'Liên kết']);
     await expect(fact(page, 'Xong khi')).toHaveText('Xong khi lọc được món chay trên điện thoại và pull request đã được gộp.');
     await expect(fact(page, 'Mô tả')).toHaveText('Bộ lọc nằm ở đầu trang công thức, cạnh ô tìm kiếm.');
@@ -1067,7 +1083,7 @@ test.describe('Giao ban board: what is inside a card', () => {
     await page.goto(baseUrl);
     await openCard(page, COVER);
 
-    await expect(page.locator('#detail-meta')).toHaveText('Cần bạnMai · so-tay-nau-an');
+    await expect(page.locator('#detail-meta')).toHaveText('#54Cần bạnMai · so-tay-nau-an');
     const question = fact(page, 'Cần bạn trả lời');
     await expect(question.locator('.body')).toHaveText('Hai ảnh đều đủ nét để in bìa.');
     await expect(question.locator('.ask')).toHaveText(['Dùng ảnh nào làm bìa?', 'Có in tên tác giả không?']);
@@ -1663,7 +1679,7 @@ test.describe('Giao ban board: what is inside a card', () => {
     );
     await expect(page.locator('.card')).toHaveCount(11);
     await expect(page.locator('#detail-title')).toHaveText(FILTER);
-    await expect(page.locator('#detail-meta')).toHaveText('Đang làmMai · so-tay-nau-an');
+    await expect(page.locator('#detail-meta')).toHaveText('#127Đang làmMai · so-tay-nau-an');
     await expect(historyRows(page)).toHaveCount(8);
 
     // It is not asked for again.
@@ -1771,7 +1787,7 @@ test.describe('Giao ban board: what is inside a card', () => {
   test('text from an item or a log is text, never HTML; only http and https addresses are links', async ({ page }) => {
     const hostile = '<img src=x onerror="window.pwned=1"><script>window.pwned=2</script><b>đậm</b>';
     const addresses = 'Xem javascript:window.pwned=3 và data:text/html,<script>window.pwned=4</script>, vbscript:x, file:///etc/passwd, //example.org/x; còn https://example.org/duoc?a=1&b=2. Hết.';
-    current = snapshotOf([bot(hostile, [item('needs_you', hostile, { line: hostile, project: hostile })])]);
+    current = snapshotOf([bot(hostile, [item('needs_you', hostile, { number: 7, line: hostile, project: hostile })], { mark: hostile })]);
     inside.set(hostile, insideOf({
       doneMeans: hostile,
       description: addresses,
@@ -1807,6 +1823,7 @@ test.describe('Giao ban board: what is inside a card', () => {
     await page.goto(baseUrl);
     await page.locator('.card .open').click();
     await expect(page.locator('#detail-title')).toHaveText(hostile);
+    await expect(page.locator('#detail-meta .num')).toHaveText(hostile + '7');
     await expect(fact(page, 'Xong khi')).toHaveText(hostile);
     await expect(historyRows(page)).toHaveCount(6);
     await page.getByRole('tab', { name: 'Công cụ' }).click();
@@ -2586,3 +2603,287 @@ test.describe('Giao ban board: the runs of a tool on another machine', () => {
   });
 });
 
+
+// ---- the numbers of the items ----
+
+const GUIDE = 'Viết hướng dẫn cho thủ thư'; // an item of Sen that Orca gave no number for
+const SYNC = 'Đồng bộ lịch tập với đồng hồ'; // an item of Lan Anh, on the other machine: its 127 is not Mai's
+const numberOn = (page: Page, title: string) => cardOf(page, title).locator('.num');
+const selected = (page: Page) => page.evaluate(() => String(getSelection()));
+
+/** The middle of what a locator finds, for the mouse or a finger. */
+async function middleOf(node: Locator): Promise<[number, number]> {
+  const box = (await node.boundingBox())!;
+  return [box.x + box.width / 2, box.y + box.height / 2];
+}
+
+/**
+ * What is out of place among the things in sight: numbers that reach out of their card (or out
+ * of the detail), cards that reach out of their column, and words left with less than 60 px on
+ * the row they share with a number.
+ */
+async function outOfPlace(page: Page) {
+  return page.evaluate(() => {
+    const inSight = (node: Element) => node.getClientRects().length > 0;
+    const inside = (inner: Element, outer: Element) => {
+      const a = inner.getBoundingClientRect();
+      const b = outer.getBoundingClientRect();
+      return a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
+    };
+    const numbers = [...document.querySelectorAll('.card .num, #detail .num')].filter(inSight);
+    return {
+      numbers: numbers.filter((num) => !inside(num, num.closest('.card, #detail')!)).length,
+      cards: [...document.querySelectorAll('.card')].filter(inSight).filter((card) => !inside(card, card.closest('.col')!)).length,
+      squeezed: numbers.filter((num) => {
+        const words = num.matches('.who > .num') ? num.parentElement!.children[1]!.getBoundingClientRect() : null;
+        const box = num.getBoundingClientRect();
+        return words !== null && words.top < box.bottom && box.top < words.bottom && words.width < 60;
+      }).length,
+    };
+  });
+}
+
+test.describe('Giao ban board: the numbers of the items', () => {
+  test('every card shows the number of its item, in both views and on top of the detail: # on this Mac, a letter of the machine on another', async ({ page }) => {
+    await page.goto(baseUrl);
+    // By status. Mai's 127 and Lan Anh's 127 are two items: the other machine counts on its own.
+    await expect(column(page, 'status:in_progress').locator('.card .num')).toHaveText(['#127', '#58']);
+    await expect(column(page, 'status:waiting').locator('.card .num')).toHaveText(['#9', 'M127']);
+    await expect(numberOn(page, FILTER)).toHaveText('#127');
+    await expect(numberOn(page, SYNC)).toHaveText('M127');
+    // The number ends the last row of the card.
+    await expect(cardOf(page, SYNC).locator('.who')).toHaveText('LLan Anh · lich-tap' + 'M127');
+    // Twelve cards, one of them of an item without a number: it has none, and nothing else of it is missing.
+    await expect(page.locator('.card')).toHaveCount(12);
+    await expect(page.locator('.card .num')).toHaveCount(11);
+    await expect(numberOn(page, GUIDE)).toHaveCount(0);
+    await expect(cardOf(page, GUIDE).locator('.who')).toHaveText('SSen');
+    // Read like the title beside it, not like the small grey words: the same size, weight and colour.
+    const looks = (node: Locator) => node.evaluate((n) => { const s = getComputedStyle(n); return [s.fontSize, s.fontWeight, s.color]; });
+    expect(await looks(numberOn(page, FILTER))).toEqual(await looks(cardOf(page, FILTER).locator('h3')));
+
+    // By bot: the same numbers on the same cards.
+    await page.getByRole('button', { name: 'Theo bot' }).click();
+    await expect(page.locator('section.col').first().locator('.card .num')).toHaveText(['#54', '#127', '#9', '#48']);
+    await expect(numberOn(page, SYNC)).toHaveText('M127');
+    await expect(cardOf(page, SYNC).locator('.who')).toHaveText('Đang đợi · lich-tap' + 'M127');
+    await expect(page.locator('.card .num')).toHaveCount(11);
+    await expect(numberOn(page, GUIDE)).toHaveCount(0);
+
+    // On top of the detail, before the status.
+    await openCard(page, FILTER);
+    await expect(page.locator('#detail-meta .num')).toHaveText('#127');
+    await expect(page.locator('#detail-meta')).toHaveText('#127' + 'Đang làm' + 'Mai · so-tay-nau-an');
+    await openCard(page, SYNC);
+    await expect(page.locator('#detail-meta')).toHaveText('M127' + 'Đang đợi' + 'Lan Anh · lich-tap');
+    await openCard(page, GUIDE);
+    await expect(page.locator('#detail-meta')).toHaveText('Sắp làm' + 'Sen');
+    await expect(page.locator('#detail-meta .num')).toHaveCount(0);
+
+    // The letters of a machine change (another machine with the same first letter is paired): the cards follow.
+    current = snapshotOf(current.bots.map((b) => (b.machine === null ? b : { ...b, mark: 'MÁYP' })));
+    await readNow(page);
+    await expect(numberOn(page, SYNC)).toHaveText('MÁYP127');
+    await openCard(page, SYNC);
+    await expect(page.locator('#detail-meta .num')).toHaveText('MÁYP127');
+  });
+
+  test('a number is text to select and copy: a click selects all of it and opens nothing; a click beside it, and Enter, still open the card', async ({ page, context, browserName }) => {
+    await page.goto(baseUrl);
+    const number = numberOn(page, FILTER);
+    const [x, y] = await middleOf(number);
+    // The number is what the mouse meets there, not the button that covers the card.
+    expect(await page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)!.className, [x, y])).toBe('num');
+    expect(await number.evaluate((node) => node.closest('button'))).toBeNull();
+
+    await page.mouse.click(x, y);
+    expect(await selected(page)).toBe('#127');
+    await expect(panel(page)).toBeHidden();
+    // What a copy takes is the selection. (The key itself only in Chromium, whose test browser has a clipboard of its own.)
+    if (browserName === 'chromium') {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.keyboard.press('ControlOrMeta+C');
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('#127');
+    }
+
+    // A double click and a drag across it: the same, and still nothing opens.
+    await page.mouse.click(5, 5);
+    expect(await selected(page)).toBe('');
+    await page.mouse.dblclick(x, y);
+    expect(await selected(page)).toBe('#127');
+    await page.mouse.click(5, 5);
+    const box = (await number.boundingBox())!;
+    await page.mouse.move(box.x + 1, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 1, y, { steps: 4 });
+    await page.mouse.up();
+    expect(await selected(page)).toBe('#127');
+    await expect(panel(page)).toBeHidden();
+    await expect(page.locator('.card.current')).toHaveCount(0);
+
+    // A click on the same row of the card, beside the number, opens the card.
+    const card = (await cardOf(page, FILTER).boundingBox())!;
+    await page.mouse.click(card.x + 60, y);
+    await expect(panel(page)).toBeVisible();
+    await expect(page.locator('#detail-title')).toHaveText(FILTER);
+    // On top of the detail the number is selected the same way.
+    await page.mouse.click(...(await middleOf(page.locator('#detail-meta .num'))));
+    expect(await selected(page)).toBe('#127');
+    await expect(panel(page)).toBeVisible();
+
+    // The keyboard: the card is still one stop, and Enter opens it.
+    await page.keyboard.press('Escape');
+    await expect(panel(page)).toBeHidden();
+    await expect(cardOf(page, FILTER).getByRole('button')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(panel(page)).toBeVisible();
+    await expect(page.locator('#detail-title')).toHaveText(FILTER);
+    // The name of the button is the title alone: the number is read after it, as text of the card.
+    await expect(cardOf(page, FILTER).getByRole('button')).toHaveAccessibleName(FILTER);
+
+    // A press on a number that selects nothing (a screen reader or a voice command that
+    // activates it does that) opens its card, like a press beside it.
+    await numberOn(page, COVER).evaluate((node: HTMLElement) => node.click());
+    await expect(page.locator('#detail-title')).toHaveText(COVER);
+    expect(await selected(page)).toBe('');
+  });
+
+  test('with a finger: a tap on a number opens the card unless it selected the number, and no number of the board shows through the detail', async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    const page = await context.newPage();
+    try {
+      await page.goto(baseUrl);
+      const [x, y] = await middleOf(numberOn(page, COVER));
+      await page.touchscreen.tap(x, y);
+      // The engines differ: one selects the number with a tap, another gives the tap to the card. It is one of the two.
+      const picked = await selected(page);
+      if (picked === '') await expect(panel(page)).toBeVisible();
+      else {
+        expect(picked).toBe('#54');
+        await expect(panel(page)).toBeHidden();
+        await page.touchscreen.tap(x - 150, y); // beside the number, on the card
+        await expect(panel(page)).toBeVisible();
+      }
+      await expect(page.locator('#detail-title')).toHaveText(COVER);
+      await expect(page.locator('#detail-meta .num')).toHaveText('#54');
+
+      // The detail covers the board, and the numbers of the cards behind it stay behind it: with
+      // the board taken out of sight the screen is the same picture. (What is covered cannot be
+      // pressed, so asking what is under a point would not see a number that shows through.)
+      const behind = await page.evaluate(() => [...document.querySelectorAll('#board .num')]
+        .map((num) => num.getBoundingClientRect()).filter((box) => box.width > 0 && box.top >= 0 && box.bottom <= window.innerHeight).length);
+      expect(behind).toBeGreaterThan(0);
+      await expect(page.locator('#detail-problem')).toBeHidden(); // read: nothing more is drawn
+      const withBoard = await page.screenshot();
+      await page.evaluate(() => { document.getElementById('board')!.style.visibility = 'hidden'; });
+      expect((await page.screenshot()).equals(withBoard)).toBe(true);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('a number that is selected stays selected when the cards are built again', async ({ page }) => {
+    await page.goto(baseUrl);
+    await page.mouse.click(...(await middleOf(numberOn(page, FILTER))));
+    expect(await selected(page)).toBe('#127');
+    const mine = () => page.evaluate((title) => {
+      const card = [...document.querySelectorAll('#board .card')].find((node) => node.querySelector('h3')!.textContent === title)!;
+      const picked = getSelection()!;
+      return { selected: String(picked), inThisCard: !picked.isCollapsed && card.contains(picked.anchorNode) };
+    }, FILTER);
+
+    // New data: every card is built again, as it is with any change on the board.
+    await page.evaluate(() => { (window as unknown as { before: Element }).before = document.querySelector('#board .card')!; });
+    current = snapshotOf([...current.bots, bot('Vy', [item('planned', 'Việc vừa thêm', { number: 80 })])]);
+    await readNow(page);
+    await expect(page.locator('.card h3', { hasText: 'Việc vừa thêm' })).toHaveCount(1);
+    expect(await page.evaluate(() => (window as unknown as { before: Element }).before.isConnected)).toBe(false);
+    expect(await mine()).toEqual({ selected: '#127', inThisCard: true });
+    await expect(panel(page)).toBeHidden();
+
+    // The item gets another number: what was selected is not there any more, and nothing else is selected for it.
+    current = snapshotOf(current.bots.map((b) => ({ ...b, items: b.items.map((i) => (i.title === FILTER ? { ...i, number: 128 } : i)) })));
+    await readNow(page);
+    await expect(numberOn(page, FILTER)).toHaveText('#128');
+    expect(await selected(page)).toBe('');
+  });
+
+  // The longest label there can be: two machines whose names differ in their last letters only, and the largest number.
+  const TIEN = { machine: 'MacBook Pro của Thuỷ Tiên', mark: 'MACBOOKPROCỦATHUỶTI' };
+  const TRUC = { machine: 'MacBook Pro của Thuỷ Trúc', mark: 'MACBOOKPROCỦATHUỶTR' };
+  const FRAME = 'Vẽ khung thiệp';
+  function longLabels(): BoardSnapshot {
+    return snapshotOf([
+      ...eightBots(true).bots.filter((b) => b.machine === null),
+      bot('Lụa', [
+        item('needs_you', 'Chọn giấy in thiệp', { number: 12345, line: 'Giấy trơn hay giấy gân?', project: 'thiep-moi-cho-nguoi-moi-bat-dau' }),
+        item('in_progress', FRAME, { number: Number.MAX_SAFE_INTEGER }),
+      ], TIEN),
+      bot('Gấm', [item('waiting', 'Chờ mẫu chữ cho thiệp', { number: 54, project: 'thiep-moi' })], { ...TRUC, stale: true, error: 'timeout', readAt: NOW - 5 * MINUTE }),
+    ], { state: 'partial' });
+  }
+
+  // A phone, and the window in which the columns are at their narrowest (210 px).
+  for (const [width, height, touch] of [[390, 844, true], [1100, 800, false]] as const) {
+    for (const scheme of ['light', 'dark'] as const) {
+      test(`${width}x${height}, ${scheme}: the longest label stays inside its card, in both views and in the detail`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, hasTouch: touch });
+        const page = await context.newPage();
+        current = longLabels();
+        try {
+          for (const view of ['status', 'bot'] as const) {
+            await show(page, view);
+            // Every card in sight, also those behind '+N việc nữa'.
+            const closed = page.locator('.more[aria-expanded=false]');
+            while ((await closed.count()) > 0) await closed.first().click();
+            await expect(numberOn(page, FRAME)).toHaveText('MACBOOKPROCỦATHUỶTI9007199254740991');
+            await expect(numberOn(page, 'Chờ mẫu chữ cho thiệp')).toHaveText('MACBOOKPROCỦATHUỶTR54');
+            expect(await outOfPlace(page)).toEqual({ numbers: 0, cards: 0, squeezed: 0 });
+            const seen = await layout(page);
+            expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
+            if (width <= 640) expect(seen.boardWidth).toBeLessThanOrEqual(seen.boardRoom);
+            expect(await violations(page)).toEqual([]); // the contrast of the numbers among them
+          }
+
+          await openCard(page, FRAME);
+          await expect(page.locator('#detail-meta .num')).toHaveText('MACBOOKPROCỦATHUỶTI9007199254740991');
+          expect(await panel(page).evaluate((box) => box.scrollWidth <= box.clientWidth)).toBe(true);
+          expect((await outOfPlace(page)).numbers).toBe(0);
+          await expect(page.getByRole('button', { name: 'Đóng' })).toBeInViewport({ ratio: 1 });
+          const seen = await places(page);
+          expect(seen.pageWidth).toBeLessThanOrEqual(seen.window.width);
+          expect(await violations(page)).toEqual([]);
+        } finally {
+          await context.close();
+        }
+      });
+    }
+  }
+
+  // Two pictures for docs/ui/giao-ban/, with the made-up data of this file. Not a check: it runs only when asked to,
+  // GIAO_BAN_PICTURES=docs/ui/giao-ban npx playwright test tests/ui/giao-ban.spec.ts -g "pictures of the numbers"
+  test('pictures of the numbers, for the docs', async ({ browser }) => {
+    const dir = process.env.GIAO_BAN_PICTURES;
+    test.skip(!dir, 'only when GIAO_BAN_PICTURES names a folder');
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light', deviceScaleFactor: 2 });
+    let page = await phone.newPage();
+    await show(page, 'status');
+    await page.screenshot({ path: path.join(dir!, 'numbers-phone-light.png') });
+    await phone.close();
+
+    const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', deviceScaleFactor: 2 });
+    page = await desktop.newPage();
+    inside.set(SYNC, insideOf({
+      doneMeans: 'Xong khi lịch tập trên đồng hồ khớp với lịch trong ứng dụng.',
+      wait: { text: 'Đợi lượt chạy thử đêm nay', at: NOW - 40 * MINUTE },
+      events: [
+        happened('made', { to: 'planned', actor: { kind: 'bot', botId: 'Lan Anh' } }),
+        happened('status', { from: 'planned', to: 'waiting', actor: { kind: 'bot', botId: 'Lan Anh' } }),
+      ],
+    }));
+    await show(page, 'bot');
+    await openCard(page, SYNC);
+    await page.screenshot({ path: path.join(dir!, 'numbers-desktop-dark.png') });
+    await desktop.close();
+  });
+});

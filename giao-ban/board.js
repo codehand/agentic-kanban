@@ -88,9 +88,19 @@
   }
 
   /**
-   * One work item. `foot` is the last row: who and where, or the status. Its
-   * title is a button that opens what is inside the item; the whole card can
-   * be clicked for it (board.css).
+   * An item's number as people say it: '#54' on this Mac, and with the mark of
+   * its machine on another one ('M127'), where the numbers are counted apart.
+   * '' when Orca gave none.
+   */
+  function numberOf(item, bot) {
+    return item.number === null ? '' : bot.mark + item.number;
+  }
+
+  /**
+   * One work item. `foot` is the last row: who and where, or the status, and
+   * at its end the item's number. Its title is a button that opens what is
+   * inside the item; the whole card can be clicked for it (board.css). The
+   * number is no part of that button: it can be selected and copied.
    */
   function card(item, bot, foot) {
     const node = el('article', bot.stale ? 'card old' : 'card');
@@ -105,6 +115,8 @@
     if (item.line) node.appendChild(el('p', 'line', item.line));
     const who = el('p', 'who');
     foot.forEach((part) => who.appendChild(part));
+    const number = numberOf(item, bot);
+    if (number) who.appendChild(el('span', 'num', number));
     if (bot.stale) who.appendChild(el('span', 'old-word', 'dữ liệu cũ'));
     node.appendChild(who);
     return node;
@@ -270,17 +282,21 @@
     // read is shown for a bot that was not read; for the others only whether
     // they were read at all matters.
     const next = JSON.stringify([view, phone.matches, snapshot.bots.map((bot) =>
-      [bot.key, bot.name, bot.machine, bot.error, bot.stale ? bot.readAt : bot.readAt !== null, bot.items])]);
+      [bot.key, bot.name, bot.machine, bot.mark, bot.error, bot.stale ? bot.readAt : bot.readAt !== null, bot.items])]);
     if (next !== drawn) {
       drawn = next;
       const faces = botFaces(snapshot.bots);
       const columns = view === 'bot' ? botColumns(snapshot.bots, faces) : statusColumns(snapshot.bots, faces);
       // The card the keyboard is on is built again with the others: the focus goes to its new one.
       const focused = document.activeElement && document.activeElement.closest('#board .card');
+      const picked = pickedNumber(); // and a number that is selected is selected again in its new card
       // One step, with no layout in between: the board stays where it was scrolled to.
       $('board').replaceChildren(...columns);
       const again = focused && cardOf({ bot: focused.dataset.bot, id: focused.dataset.item });
       if (again) again.querySelector('.open').focus({ preventScroll: true });
+      const numbered = picked && cardOf(picked);
+      const number = numbered && numbered.querySelector('.num');
+      if (number && number.textContent === picked.text) getSelection().selectAllChildren(number);
       markOpenCard();
     }
     drawDetail();
@@ -325,6 +341,16 @@
   function cardOf(ref) {
     return [...document.querySelectorAll('#board .card')]
       .find((node) => node.dataset.bot === ref.bot && node.dataset.item === ref.id) || null;
+  }
+
+  /** The number on the board that is selected, with its card: { bot, id, text }. null when the selection is anything else. */
+  function pickedNumber() {
+    const picked = getSelection();
+    if (picked.isCollapsed) return null;
+    const numbers = [...document.querySelectorAll('#board .num')].filter((node) => picked.containsNode(node, true));
+    if (numbers.length !== 1 || picked.toString().trim() !== numbers[0].textContent) return null;
+    const card = numbers[0].closest('.card');
+    return { bot: card.dataset.bot, id: card.dataset.item, text: numbers[0].textContent };
   }
 
   function markOpenCard() {
@@ -987,7 +1013,7 @@
     const mine = open;
     const found = snapshot && snapshot.bots.find((bot) => bot.key === mine.bot);
     const item = found && found.items.find((entry) => entry.id === mine.id);
-    if (item) mine.seen = { item, label: botFaces(snapshot.bots)[found.key].label };
+    if (item) mine.seen = { item, label: botFaces(snapshot.bots)[found.key].label, number: numberOf(item, found) };
     const detail = mine.answer && mine.answer.detail;
     const runs = detail ? detail.runs : null;
     // A card with runs opens on them. That is chosen once, when the card is first read: after
@@ -1011,6 +1037,7 @@
       meta.replaceChildren();
       $('detail-title').textContent = mine.seen ? mine.seen.item.title : 'Việc không còn trên bảng';
       if (!mine.seen) return;
+      if (mine.seen.number) meta.appendChild(el('span', 'num', mine.seen.number));
       meta.appendChild(statusWord(mine.seen.item.status));
       meta.appendChild(el('span', '', withProject(mine.seen.label, mine.seen.item).textContent));
     });
@@ -1197,7 +1224,12 @@
   });
   $('board').addEventListener('click', (event) => {
     const card = event.target.closest('.card');
-    if (card && event.target.closest('.open')) openCard({ bot: card.dataset.bot, id: card.dataset.item });
+    // The number stands above the button, to be selected. A press that did select it opens
+    // nothing. One that did not opens the card like a press beside it: a screen reader or a
+    // voice command that presses the number, and in some browsers a finger's tap.
+    const number = event.target.closest('.num');
+    const opens = number ? !getSelection().containsNode(number, true) : event.target.closest('.open');
+    if (card && opens) openCard({ bot: card.dataset.bot, id: card.dataset.item });
   });
   $('detail-close').addEventListener('click', closeDetail);
   document.addEventListener('keydown', (event) => {

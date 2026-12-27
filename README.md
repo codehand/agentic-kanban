@@ -187,15 +187,48 @@ build that module.
   machine that sleeps only makes its own bots old. Such bots stay on the board
   as old while their machine is away; a machine that was unpaired for good is
   forgotten when the board restarts.
+- **Every card shows the number of its item**, as Orca counts it, so that an
+  item can be named: `#54`. Each machine counts on its own, so an item of a
+  paired machine has letters of that machine's name in place of the `#`:
+  `M127` ([below](#the-number-on-a-card)). The number is text to copy: a
+  click or a long press selects all of it and opens nothing, a click beside
+  it opens the card. An item Orca gives no number for has a card without one.
 
 Pictures of the page, with made-up data: [`docs/ui/giao-ban/`](docs/ui/giao-ban/).
+The two named `numbers-…` show the numbers; the others were taken before the
+cards had them.
+
+### The number on a card
+`#54` is item 54 of this Mac. An item of another machine has a mark in place
+of the `#`, made of the letters of that machine's name in upper case:
+
+- one letter when no other machine begins with it: `M127`;
+- more letters, until they differ, for machines that begin alike, whatever
+  the case: `Máy phụ` and `Máy xa` are `MÁYP` and `MÁYX`;
+- a name that is the beginning of another is taken whole: `SEN` beside `SENĐ`;
+- only letters count. Digits, spaces and signs are left out, so a mark of
+  letters never ends in something that reads as part of the number. A name
+  without any letter counts as `Máy`;
+- machines whose letters are the same share the mark and get their place
+  among themselves and a dash, `M1-127` and `M2-127`: in the order of their
+  names, then of the addresses Orca has for them.
+
+No two machines get the same mark. The marks are made from every machine the
+board knows, not only from those that answer, so they stay as they are while
+a machine sleeps: the board keeps the bots of such a machine, and a board
+that was restarted meanwhile still knows it by the name under which Orca
+lists it as not reachable. A mark does change when a machine that begins
+with the same letters is paired, renamed or removed for good. It also changes
+for a while after a restart of the board during which Orca does not list such
+a machine at all, and when one of two machines with the very same name is
+away during a restart: the board cannot know of them then.
 
 ### What is inside a card
 A click on a card (or Enter while it has the focus) opens the item: beside the
 board on a computer, over the whole screen on a phone. `Đóng`, Esc and the
 browser's Back close it.
 
-- **On top**: status, bot, project and title; `Xong khi`, the description, a
+- **On top**: the number, status, bot, project and title; `Xong khi`, the description, a
   question to the owner with its options (to read: it is answered in Orca),
   what the item waits for, its workers, its pull requests with their checks.
 - **`Lịch sử`**: the item's history, newest first: who did what and when, with

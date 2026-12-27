@@ -210,8 +210,23 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.card .who > span:nth-child(2) { flex: 1; min-width: 0; }
+.card .who > span:nth-child(2) { flex: 1 1 5em; min-width: 0; } /* with less room than that the number goes below */
 .card .who .old-word { flex-basis: 100%; color: var(--ev_warn); font-weight: 600; } /* a row of its own */
+
+/* An item's number: '#54', or 'M127' on another machine. Text to read on a phone and to copy:
+ * a click or a long press selects all of it. A long one breaks like the words beside it. */
+.num {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: all;
+  user-select: all;
+}
+/* On a card it stands above the place that opens the card (.open::after), because it comes
+ * after the title in the page. No z-index: with one it would show through the detail. */
+.card .num { position: relative; }
 
 .more {
   width: 100%;

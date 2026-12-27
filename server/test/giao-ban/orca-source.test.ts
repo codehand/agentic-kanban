@@ -10,6 +10,8 @@
  *    cannot hold an open item or one closed inside the window;
  *  - the line of an item (question, else what it waits for) and its project
  *    (only from a repository in its links);
+ *  - the number of an item: a positive whole number, else none, and the item
+ *    is read all the same;
  *  - failures: refused (the reason is read from stdout or from stderr),
  *    broken JSON, a command that hangs (killed, with what it started), a
  *    missing command, an answer for another bot.
@@ -239,6 +241,45 @@ describe('what an item says', () => {
     expect(projectFromLinks([{ kind: 'file', ref: '/made/up/path/bang-viec/README.md' }])).toBeNull()
     expect(projectFromLinks([{ kind: 'automation', ref: 'a-1', name: 'bang-viec', active: true }])).toBeNull()
     expect(projectFromLinks([{ kind: 'dispatch', ref: 'ctx_2', title: 'sửa bang-viec', pr: null }])).toBeNull()
+  })
+
+  it('reads the number of each item; a missing or wrong one is no number, and the item is still read', async () => {
+    const missing = item({ uid: 'missing', updatedAt: 9 })
+    delete missing.number
+    start({
+      bots: [{ id: 'bot-1', name: 'Mai' }],
+      items: {
+        '|Mai': [
+          item({ uid: 'plain', number: 54, updatedAt: 11 }),
+          item({ uid: 'largest', number: Number.MAX_SAFE_INTEGER, updatedAt: 10 }),
+          missing,
+          item({ uid: 'null', number: null, updatedAt: 8 }),
+          item({ uid: 'text', number: '54', updatedAt: 7 }),
+          item({ uid: 'fraction', number: 54.5, updatedAt: 6 }),
+          item({ uid: 'zero', number: 0, updatedAt: 5 }),
+          item({ uid: 'negative', number: -54, updatedAt: 4 }),
+          item({ uid: 'too-large', number: 2 ** 53, updatedAt: 3 }),
+          item({ uid: 'yes', number: true, updatedAt: 2 }),
+          item({ uid: 'list', number: [54], updatedAt: 1 }),
+        ],
+      },
+    })
+    const items = await source.listItems(MAI, 0)
+    expect(Object.fromEntries(items.map((i) => [i.id, i.number]))).toEqual({
+      plain: 54,
+      largest: 9007199254740991,
+      missing: null,
+      null: null,
+      text: null,
+      fraction: null,
+      zero: null,
+      negative: null,
+      'too-large': null,
+      yes: null,
+      list: null,
+    })
+    // Nothing else of such an item is lost.
+    expect(items.every((i) => i.title !== '' && i.status === 'planned')).toBe(true)
   })
 
   it('reads the project of each item from its links', async () => {

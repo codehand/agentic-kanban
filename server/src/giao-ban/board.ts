@@ -15,8 +15,19 @@
  * lists no bot at all are kept (the machine is taken to be away). They are
  * only dropped when the machine is listed without them, or when the board
  * restarts.
+ *
+ * Every item has a number, and each machine counts on its own. So a bot comes
+ * with what stands before the numbers of its items: '#' on this Mac, letters
+ * of the machine's name for another machine (machineMarks).
  */
-import { SourceError, type BoardSource, type SourceBot, type SourceFailure, type SourceItem } from './source.js'
+import {
+  SourceError,
+  type BoardSource,
+  type SourceBot,
+  type SourceFailure,
+  type SourceItem,
+  type SourceMachine,
+} from './source.js'
 
 /** Time between two rounds of a loop. With the page's own poll the board is at most ~45 s behind Orca. */
 export const POLL_MS = 30_000
@@ -29,6 +40,8 @@ export type Status = (typeof STATUSES)[number]
 
 export interface BoardItem {
   id: string
+  /** The item's number on its own machine, shown after the bot's `mark`; null when the source gave none. */
+  number: number | null
   title: string
   status: Status
   line: string | null
@@ -43,6 +56,8 @@ export interface BoardBot {
   name: string
   /** Name of the other machine the bot lives on; null for this Mac. */
   machine: string | null
+  /** What stands before the number of its items: '#' on this Mac, else the mark of its machine ('M'). */
+  mark: string
   /** Last good read of this bot's items; null when it was never read. */
   readAt: number | null
   /** True when `items` is not what the source holds now: the last read failed, or is too long ago. */
@@ -111,6 +126,64 @@ function machineOf(bot: SourceBot): string {
 
 function keyOf(bot: SourceBot): string {
   return JSON.stringify([machineOf(bot), bot.id])
+}
+
+/** What stands before the number of an item of this Mac. */
+const OWN_MARK = '#'
+
+/** The letters of a name, in upper case. A name without one counts as the word for a machine. */
+function lettersOf(name: string): string {
+  return (name.normalize('NFC').toUpperCase().match(/\p{L}/gu) ?? ['MÁY']).join('')
+}
+
+const inOrder = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+
+/**
+ * What stands before the number of an item of another machine (`M127`), by
+ * how the source addresses the machine.
+ *
+ *  - The letters of a machine are the letters of its name, in upper case.
+ *    Digits, spaces and signs are left out, so a mark of letters never ends
+ *    in something that reads as part of the number.
+ *  - The mark is the shortest beginning of those letters that the letters of
+ *    no other machine begin with: one letter, and more while two machines
+ *    share them. Letters that are the beginning of another machine's are
+ *    taken whole (`MAN` beside `MANG`).
+ *  - Machines with the same letters get the same beginning, then their place
+ *    among themselves (by name, then by address) and a dash: `M1-127`.
+ *
+ * No two machines get the same mark, and no mark followed by a number reads
+ * as another mark with another number. A mark changes only when a machine
+ * that shares its first letters comes or goes. So give every machine that is
+ * known, also one that does not answer now; `alsoNamed` are machines known by
+ * name only: they get no mark, and those with a mark keep clear of them.
+ */
+export function machineMarks(machines: SourceMachine[], alsoNamed: string[] = []): Map<string, string> {
+  const named = new Set(alsoNamed.filter((name) => !machines.some((machine) => machine.name === name)))
+  const all: { name: string; on: string | null }[] = [...machines, ...[...named].map((name) => ({ name, on: null }))]
+  const sameLetters = new Map<string, typeof all>()
+  for (const machine of all) {
+    const letters = lettersOf(machine.name)
+    sameLetters.set(letters, [...(sameLetters.get(letters) ?? []), machine])
+  }
+
+  const marks = new Map<string, string>()
+  for (const [letters, group] of sameLetters) {
+    const one = [...letters] // letter by letter, not by half of one
+    let head = letters
+    for (let n = 1; n < one.length; n++) {
+      const start = one.slice(0, n).join('')
+      if (![...sameLetters.keys()].some((other) => other !== letters && other.startsWith(start))) {
+        head = start
+        break
+      }
+    }
+    group.sort((a, b) => inOrder(a.name, b.name) || inOrder(a.on ?? '', b.on ?? ''))
+    group.forEach((machine, place) => {
+      if (machine.on !== null) marks.set(machine.on, group.length > 1 ? `${head}${place + 1}-` : head)
+    })
+  }
+  return marks
 }
 
 /** A closed item leaves the board DONE_WINDOW_MS after it was closed. */
@@ -250,6 +323,10 @@ export function createBoard(opts: {
   function snapshot(): BoardSnapshot {
     const at = now()
     let unknownStatus = 0
+    // Every machine the board knows, also one that is away: a mark must not change because a machine does not answer.
+    const machines = new Map<string, SourceMachine>()
+    for (const { bot } of bots.values()) if (bot.machine) machines.set(bot.machine.on, bot.machine)
+    const marks = machineMarks([...machines.values()], away)
     const out = [...bots.entries()].map(([key, state]): BoardBot => {
       const { bot } = state
       const items: BoardItem[] = []
@@ -262,6 +339,7 @@ export function createBoard(opts: {
         if (closedLongAgo(item, at)) continue
         items.push({
           id: item.id,
+          number: item.number,
           title: item.title,
           status,
           line: item.line,
@@ -274,6 +352,7 @@ export function createBoard(opts: {
         key,
         name: bot.name,
         machine: bot.machine?.name ?? null,
+        mark: bot.machine ? marks.get(bot.machine.on)! : OWN_MARK,
         readAt: state.readAt,
         stale: state.error !== null || (state.readAt !== null && state.readAt < at - staleAfterMs),
         error: state.error,

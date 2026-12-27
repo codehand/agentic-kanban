@@ -113,6 +113,7 @@ describe('a board at work next to a running hub', () => {
     listItems: async () => [
       {
         id: `item-${SENTINEL}`,
+        number: 54,
         title: `Việc riêng ${SENTINEL}`,
         status: 'needs_you',
         line: `Câu hỏi ${SENTINEL}?`,
