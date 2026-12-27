@@ -42,10 +42,11 @@ const snapshot: BoardSnapshot = {
       key: '["","bot-1"]',
       name: 'Mai',
       machine: null,
+      mark: '#',
       readAt: 1_800_000_000_000,
       stale: false,
       error: null,
-      items: [{ id: 'item-1', title: SECRET_TITLE, status: 'waiting', line: 'Đợi bản dựng', project: null, at: 1 }],
+      items: [{ id: 'item-1', number: 54, title: SECRET_TITLE, status: 'waiting', line: 'Đợi bản dựng', project: null, at: 1 }],
     },
   ],
 }

@@ -202,6 +202,8 @@ function parseItem(row: unknown): SourceItem & { changedAt: number } {
   const lastActivityAt = typeof row.lastActivityAt === 'number' ? row.lastActivityAt : 0
   return {
     id: row.uid,
+    // Anything but a positive whole number is no number: the item is shown without one.
+    number: typeof row.number === 'number' && Number.isSafeInteger(row.number) && row.number > 0 ? row.number : null,
     title: mask(row.title),
     status: row.status,
     line: text(questionLine(row.question) ?? waitLine(row.wait)),

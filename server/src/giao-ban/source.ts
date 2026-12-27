@@ -30,6 +30,8 @@ export interface SourceRoster {
 
 export interface SourceItem {
   id: string
+  /** The number people call the item by. Each machine counts on its own. null when the source gave none. */
+  number: number | null
   title: string
   /** As the source names it; the board shows the statuses it knows and leaves out the rest. */
   status: string
