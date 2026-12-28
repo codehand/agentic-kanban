@@ -120,8 +120,6 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
   padding: 0 20px 24px;
   overflow-x: auto;
 }
-/* By project: room for the longest status beside a number like M127. */
-.board:has(.who .st) { grid-auto-columns: minmax(224px, 1fr); }
 .col {
   min-width: 0;
   padding: 12px;

@@ -3734,19 +3734,18 @@ test.describe('Giao ban board: the view by project', () => {
     ], { state: 'partial' });
   }
 
-  // With 11 projects the columns are at their narrowest from 1100 to 1920 px, and nearly so at 2560;
-  // with 8 they just fit in 1920 px. The five columns by status and by bot are at their narrowest
-  // at 1100 px. On a phone there is one column.
+  // The five columns by status are at their narrowest at 1100 px. The lists are at their narrowest on a phone.
   for (const scheme of ['light', 'dark'] as const) {
     test(`${scheme}: no text in the last row of a card runs into another, whatever the name, the status, the number and the window`, async ({ browser }) => {
       const context = await browser.newContext({ colorScheme: scheme });
       const page = await context.newPage();
       try {
-        for (const [view, sections] of [['project', 8], ['project', 11], ['status', 11], ['bot', 11]] as const) {
+        for (const [view, sections] of [['project', 11], ['status', 11], ['bot', 11]] as const) {
           current = everyFoot(sections);
           await show(page, view);
-          // Every card in sight, also those behind '+N việc nữa'; they stay so when the window changes.
+          // Every card in sight, also those behind '+N việc nữa' and in closed rows; they stay so when the window changes.
           await page.locator('.more').evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).click()));
+          if (view !== 'status') await openAllRows(page);
           for (const width of [360, 390, 1100, 1280, 1440, 1920, 2560]) {
             await page.setViewportSize({ width, height: 900 });
             await expect(page.locator('.card:visible')).toHaveCount(100);
@@ -3764,23 +3763,25 @@ test.describe('Giao ban board: the view by project', () => {
     });
   }
 
-  test('three letters and M with three digits: the number stays beside the status in the narrowest column; the other views keep their 210 px', async ({ page }) => {
-    await page.setViewportSize({ width: 1100, height: 900 });
-    current = snapshotOf([
-      ...eightBots(true).bots,
-      bot('Kim', [item('done', 'Đếm lại sách trong kho', { number: 348, belongsTo: 'so-kho' })], { machine: 'Máy phụ' }),
-    ]);
-    await show(page, 'project');
-    const row = await cardOf(page, 'Đếm lại sách trong kho').locator('.who').evaluate((who) => {
+  test('360 px wide: M with three digits stands beside the longest status, and a number without room there goes below it', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    const title = 'Đếm lại sách trong kho';
+    const foot = async () => cardOf(page, title).locator('.who').evaluate((who) => {
       const status = who.querySelector('.st')!.getBoundingClientRect(); // as wide as its words: they do not wrap
       const number = who.querySelector('.num')!.getBoundingClientRect();
       return { beside: number.top < status.bottom, gap: number.left - status.right };
     });
-    expect(row.beside).toBe(true);
-    expect(row.gap).toBeGreaterThanOrEqual(7.5);
-    await viewButton(page, 'bot').click();
-    await expect(viewButton(page, 'bot')).toHaveAttribute('aria-pressed', 'true');
-    expect(await page.locator('section.col').first().evaluate((col) => col.getBoundingClientRect().width)).toBe(210);
+    current = snapshotOf([bot('Kim', [item('done', title, { number: 348, belongsTo: 'so-kho' })], { machine: 'Máy phụ' })]);
+    await show(page, 'project');
+    await openAllRows(page);
+    const short = await foot();
+    expect(short.beside).toBe(true);
+    expect(short.gap).toBeGreaterThanOrEqual(7.5);
+
+    current = snapshotOf([{ ...current.bots[0]!, mark: 'MACBOOKPROCỦATHU' }]);
+    await readNow(page);
+    await expect(numberOn(page, title)).toHaveText('MACBOOKPROCỦATHU348');
+    expect((await foot()).beside).toBe(false);
   });
 
   // The pictures of the board in docs/ui/giao-ban/, with the made-up data of this file. Not a check: it runs only when asked to,
