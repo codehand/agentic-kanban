@@ -72,6 +72,13 @@
  * card belongs to is the server's (projects.test.ts); here it comes with the
  * made-up snapshot.
  *
+ * The address of the tab (the last part): '#bot' or '#project' put into the
+ * address of the open page switches the tab, and so does going back to none;
+ * after a click on a tab the browser's Back goes to the tab before; with a
+ * card open Back closes the card first and the tab stays, whichever way the
+ * tab was changed meanwhile; Forward, a reload and a page opened at an
+ * address; an unknown '#…' is the first tab; open rows stay open.
+ *
  * All names and titles are invented.
  *
  * Run, in the browser engine of Chrome and in that of an iPhone:
@@ -109,7 +116,11 @@ let serial = 0;
 /** An item without a number, unless `over` gives one. */
 function item(status: BoardItem['status'], title: string, over: Partial<BoardItem> = {}): BoardItem {
   serial += 1;
-  return { id: `item-${serial}`, number: null, title, status, line: null, project: null, belongsTo: null, at: NOW - serial * MINUTE, ...over };
+  const waitsFor = status === 'waiting' ? 'somebody' : null;
+  return {
+    id: `item-${serial}`, number: null, title, status, line: null, project: null, belongsTo: null,
+    waitsFor, next: null, due: null, at: NOW - serial * MINUTE, ...over,
+  };
 }
 
 /** A bot of this Mac, or of the machine `over` names: its numbers then stand after 'M', as for one other machine with that letter. */
@@ -128,6 +139,11 @@ function sectionsOf(bots: BoardBot[]): string[] {
   return [...TABLE.filter((name) => used.has(name)), ...[...used].filter((name) => !TABLE.includes(name)).sort()];
 }
 
+/** A group of waiting items as the server gives it, here in the order of the bots: the page does not show it yet. */
+function waitingFor(bots: BoardBot[], group: 'somebody' | 'day'): BoardSnapshot['waiting']['day'] {
+  return bots.flatMap((b) => b.items.flatMap((i) => (i.waitsFor === group ? [{ bot: b.key, id: i.id }] : [])));
+}
+
 function snapshotOf(bots: BoardBot[], over: Partial<BoardSnapshot> = {}): BoardSnapshot {
   return {
     now: NOW,
@@ -138,6 +154,7 @@ function snapshotOf(bots: BoardBot[], over: Partial<BoardSnapshot> = {}): BoardS
     away: [],
     unknownStatus: 0,
     projects: { names: sectionsOf(bots), unread: null },
+    waiting: { somebody: waitingFor(bots, 'somebody'), day: waitingFor(bots, 'day') },
     bots,
     ...over,
   };
@@ -358,9 +375,8 @@ const visibleTitles = (page: Page, id: string) => column(page, id).locator('.car
 const VIEW_BUTTONS = { status: 'Theo trạng thái', bot: 'Theo bot', project: 'Theo project' };
 
 /**
- * Open the board in one of its three views. The view is chosen with its button:
- * a `#bot` in the address is read when the page loads, and going from one
- * address of the page to the other does not load it again.
+ * Open the board in one of its three views, chosen with its button. (The
+ * address of a view is the matter of the last part of this file.)
  */
 async function show(page: Page, view: keyof typeof VIEW_BUTTONS): Promise<void> {
   await page.goto(baseUrl);
@@ -3939,5 +3955,142 @@ test.describe('Giao ban board: the view by project', () => {
       await page.screenshot({ path: path.join(dir!, `${shot.name}.png`), fullPage: shot.width < 640 });
       await context.close();
     }
+  });
+});
+
+test.describe('Giao ban board: the address of the tab', () => {
+  /** The tab that is pressed, the end of the address, and whether a card is open. */
+  async function expectAt(page: Page, view: keyof typeof VIEW_BUTTONS, hash: string, card = false): Promise<void> {
+    await expect(page.locator('.views [aria-pressed=true]')).toHaveText(VIEW_BUTTONS[view]);
+    await expect(page.locator('#detail')).toBeVisible({ visible: card });
+    expect(new URL(page.url()).hash).toBe(hash);
+    // The board itself is the one of that tab.
+    const shown = { status: 'status:', bot: 'bot:', project: 'project:' }[view];
+    await expect(page.locator(`section.col[data-col^="${shown}"]`).first()).toBeVisible();
+  }
+  const press = (page: Page, view: keyof typeof VIEW_BUTTONS) => page.getByRole('button', { name: VIEW_BUTTONS[view] }).click();
+  /** What somebody does who types into the address of the open page. */
+  const type = (page: Page, hash: string) => page.goto(`${baseUrl}/${hash}`);
+  const openSomeCard = (page: Page) => page.locator('.card:visible .open').first().click();
+
+  test('an address that is changed switches the tab, without a load; Back and Forward go through them', async ({ page }) => {
+    await page.goto(baseUrl);
+    await expectAt(page, 'status', '');
+    await page.evaluate(() => { (window as unknown as { sameLoad: boolean }).sameLoad = true; });
+    await type(page, '#bot');
+    await expectAt(page, 'bot', '#bot');
+    await type(page, '#project');
+    await expectAt(page, 'project', '#project');
+    await page.goBack();
+    await expectAt(page, 'bot', '#bot');
+    await page.goBack();
+    await expectAt(page, 'status', '');
+    await page.goForward();
+    await expectAt(page, 'bot', '#bot');
+    // The same out of the page itself, as a link or a bookmarklet would.
+    await page.evaluate(() => { location.hash = 'project'; });
+    await expectAt(page, 'project', '#project');
+    expect(await page.evaluate(() => (window as unknown as { sameLoad?: boolean }).sameLoad)).toBe(true);
+  });
+
+  test('after a click on a tab Back goes to the tab before; a click on the tab one is on is no step', async ({ page }) => {
+    await page.goto(baseUrl);
+    await press(page, 'bot');
+    await press(page, 'bot');
+    await press(page, 'project');
+    await expectAt(page, 'project', '#project');
+    await page.goBack();
+    await expectAt(page, 'bot', '#bot');
+    await page.goBack();
+    await expectAt(page, 'status', '');
+    await page.goForward();
+    await page.goForward();
+    await expectAt(page, 'project', '#project');
+    await press(page, 'status');
+    await expectAt(page, 'status', '');
+    await page.goBack();
+    await expectAt(page, 'project', '#project');
+  });
+
+  test('with a card open Back closes the card and the tab stays; then Back goes to the tab before', async ({ page }) => {
+    await page.goto(baseUrl);
+    await press(page, 'bot');
+    await openSomeCard(page);
+    await expectAt(page, 'bot', '#bot', true);
+    const title = await page.locator('#detail-title').textContent();
+    await page.goBack();
+    await expectAt(page, 'bot', '#bot');
+    await page.goForward();
+    await expectAt(page, 'bot', '#bot', true);
+    await expect(page.locator('#detail-title')).toHaveText(title!);
+
+    // The tab is changed beside the open card: it stays open.
+    await press(page, 'project');
+    await expectAt(page, 'project', '#project', true);
+    await page.reload();
+    await expectAt(page, 'project', '#project', true);
+    await expect(page.locator('#detail-title')).toHaveText(title!);
+    await page.goBack();
+    await expectAt(page, 'project', '#project');
+    await page.goBack();
+    await expectAt(page, 'bot', '#bot');
+    await page.goBack();
+    await expectAt(page, 'status', '');
+    await page.goForward();
+    await page.goForward();
+    await page.goForward();
+    await expectAt(page, 'project', '#project', true);
+    // 'Đóng' and Esc are the same step back.
+    await page.keyboard.press('Escape');
+    await expectAt(page, 'project', '#project');
+    await page.goBack();
+    await expectAt(page, 'bot', '#bot');
+  });
+
+  test('with a card open an address that is changed switches the tab and leaves the card open; Back closes it and the tab stays', async ({ page }) => {
+    await page.goto(baseUrl);
+    await openSomeCard(page);
+    await expectAt(page, 'status', '', true);
+    await type(page, '#bot');
+    await expectAt(page, 'bot', '#bot', true);
+    await page.goBack();
+    await expectAt(page, 'bot', '#bot');
+    await page.goForward();
+    await expectAt(page, 'bot', '#bot', true);
+    await page.locator('#detail-close').click();
+    await expectAt(page, 'bot', '#bot');
+  });
+
+  test('opened straight at an address, loaded again, and at one the page does not know', async ({ page }) => {
+    await page.goto(`${baseUrl}/#project`);
+    await expectAt(page, 'project', '#project');
+    await page.reload();
+    await expectAt(page, 'project', '#project');
+    await openSomeCard(page);
+    await page.goBack();
+    await expectAt(page, 'project', '#project');
+    // Unknown: the first tab, the same as when the page is loaded there.
+    await type(page, '#khong-co');
+    await expectAt(page, 'status', '#khong-co');
+    await page.reload();
+    await expectAt(page, 'status', '#khong-co');
+    await page.goBack();
+    await expectAt(page, 'project', '#project');
+  });
+
+  test('rows that were opened or closed stay so, whichever way the tab is changed', async ({ page }) => {
+    await page.goto(`${baseUrl}/#bot`);
+    const before = await openRows(page);
+    await row(page, 'Sen').click();
+    const now = await openRows(page);
+    expect(now).not.toEqual(before);
+    await type(page, '#project');
+    await expectAt(page, 'project', '#project');
+    await page.goBack();
+    await expectAt(page, 'bot', '#bot');
+    expect(await openRows(page)).toEqual(now);
+    await press(page, 'status');
+    await page.goBack();
+    expect(await openRows(page)).toEqual(now);
   });
 });

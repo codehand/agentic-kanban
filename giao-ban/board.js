@@ -39,7 +39,8 @@
   let snapshot = null;  // the last answer of the board's server
   let lost = false;     // the last request to that server failed
   const VIEWS = ['status', 'bot', 'project']; // the first is the one without a '#…' in the address
-  let view = VIEWS.find((name) => location.hash === '#' + name) || 'status';
+  const viewOfAddress = () => VIEWS.find((name) => location.hash === '#' + name) || VIEWS[0];
+  let view = viewOfAddress();
   let drawn = '';       // what the board shows now
   const expanded = new Set(); // columns opened with '+N việc nữa'
   const folds = keptFolds();  // what is open by bot and by project
@@ -480,11 +481,24 @@
     drawDetail();
   }
 
-  function setView(next) {
+  function showView(next) {
+    if (next === view) return;
     view = next;
-    history.replaceState(history.state, '', next === VIEWS[0] ? location.pathname : '#' + next);
     draw();
     $('board').scrollLeft = 0; // other columns: start at the first
+  }
+
+  /**
+   * The reader picks a tab: a step in the browser's history, so Back goes to the tab before.
+   * An open card is always a step of its own on top of its tab. Back closes it first, and the
+   * tab stays: so its step becomes the one of the new tab, and the card a new one above it.
+   */
+  function setView(next) {
+    if (next === view) return;
+    const address = next === VIEWS[0] ? location.pathname : '#' + next;
+    if (open) history.replaceState({}, '', address);
+    history.pushState(open ? { detail: { bot: open.bot, id: open.id } } : {}, '', address);
+    showView(next);
   }
   VIEWS.forEach((name) => $('view-' + name).addEventListener('click', () => setView(name)));
   phone.addEventListener('change', draw); // a phone turned on its side, a window made narrow
@@ -1393,8 +1407,17 @@
     if (next === 'tools') readDetail();
   }
 
+  // Back, Forward, or another '#…' put into the address: the browser makes a step for that by
+  // itself, the only one without a state. An open card stays open there, as after a click on a tab.
+  if (history.state === null) history.replaceState({}, '');
   window.addEventListener('popstate', () => {
     leaving = false;
+    if (history.state === null) {
+      history.replaceState({}, '');
+      if (open) history.pushState({ detail: { bot: open.bot, id: open.id } }, '');
+      return showView(viewOfAddress());
+    }
+    showView(viewOfAddress());
     const ref = refOf(history.state);
     if (ref) showDetail(ref);
     else hideDetail();

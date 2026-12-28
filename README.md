@@ -175,8 +175,9 @@ build that module.
   `orca bot item list`, every 30 seconds, and three more only while a card is
   open ([below](#what-is-inside-a-card)). One of those three,
   `orca orchestration worker-show`, is also run a few times after a round, to
-  learn in which repository a worker runs ([below](#the-view-by-project)). It
-  creates, changes, answers and closes nothing. If you say so, it also reads
+  learn in which repository a worker runs ([below](#the-view-by-project)), and
+  `orca automations list` once per machine, to learn what a waiting card waits
+  for ([below](#what-a-waiting-card-waits-for)). It creates, changes, answers and closes nothing. If you say so, it also reads
   the runs of a tool from one
   address of another machine ([below](#the-runs-of-a-tool-on-another-machine)).
 - **This Mac only**, unless you open it to your own tailnet for your phone
@@ -251,6 +252,59 @@ have which status.
   closed at the start.
 - **A bot that could not be read** is never counted as one without work. It
   stays in the list, and its row says so, also while it is closed.
+
+**The address** of a tab is `#bot` or `#project` at its end, and nothing for the
+first one. Another one put into the address of the open page switches the tab.
+A click on a tab is a step for the browser's Back, which goes to the tab
+before. With a card open Back closes the card first and the tab stays.
+
+### What a waiting card waits for
+The board's server tells of every card which date is next and until when it has
+to be done, and puts the waiting cards into two groups. `/api/board` gives this;
+the page does not show it yet.
+
+| Field | On | What it says |
+|-------|----|--------------|
+| `waitsFor` | an item | `"somebody"` or `"day"` for a waiting card, else `null`. |
+| `next` | an item | The next date of a card that waits or needs you: `{ "at", "hasHour" }`, or `null`. |
+| `due` | an item | The due date of a card that is not done: `{ "at", "hasHour" }`, or `null`. |
+| `waiting` | the answer | `{ "somebody": […], "day": […] }`: the waiting cards of all bots in their order, each as `{ "bot": <key of the bot>, "id": <id of the item> }`. |
+
+`at` is in milliseconds; when `hasHour` is `false` it is the beginning of that
+day. All of it goes by the clock and the time zone of the Mac.
+
+- **The two groups.** An automation that is on wakes the card's bot. One that
+  runs once, or once a day or less often, is a date. One that runs more often,
+  or whose schedule the board does not understand, only watches something. A
+  card with one that watches, or with one that an event starts, waits for
+  somebody. Any other card waits for a day when it has a next date, and for
+  somebody when it has none.
+- **The next date** is the earliest moment still ahead among those wake-ups and
+  the dates with an hour in the note. When there is none, it is the earliest
+  day in the note after today.
+- **The due date** is a date right after `hạn`, `trước` or `xong` in the title
+  or the note, with at most three words between (an hour and a day of the week
+  are not counted) and no full stop, comma or semicolon. Of several it is the
+  earliest still ahead; today still is.
+- **The order** in both groups: the nearer next date first, cards without one
+  last, then the newest change first.
+- **Dates in a text** are a day and a month, with or without a year of four
+  digits: `3/1`, `18/1/2027`, `9:00–10:00 sáng thứ Ba 29/12`, `30/12 sau 07:15`,
+  `9h30 ngày 3/1`. `chiều` and `tối` add 12 to an hour below 12. Without a year
+  it is the nearest one ahead. Pieces of paths, addresses, versions and longer
+  numbers, counts (`1/2 trang`, `bước 1/2`) and `24/7` are no dates. The first
+  4000 characters of a text are looked at.
+- **What it cannot tell.** A count without a word that says so (`đã sửa 3/5`)
+  reads as a date. So does a day that is over and has no year: `đã gửi 20/12`
+  is next year's, and `đã xong 20/12` is a due date. An address without such a
+  word (`12/3 Hoa Sen`) reads as one too. `18/1/27` is not read at all.
+- **The automations are read** with `orca automations list` after a round, in
+  the queue and with the time limit of the commands of an open card: no round
+  waits for it. When it cannot be read, the last answer stays in use. Before
+  the first one, a wake-up that no event starts counts as a date.
+- **What an automation is told to do is private.** Of the answer only `id`,
+  `rrule` and whether there is a `once` are taken. Nothing of it is in
+  `/api/board` or in the log, and a failed read is logged without Orca's words.
 
 ### The view by project
 Every card stands in exactly one project, with its bot, its status and its

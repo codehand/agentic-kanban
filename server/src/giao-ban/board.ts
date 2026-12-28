@@ -23,16 +23,23 @@
  * For the view by project every item comes with the project it belongs to.
  * That is decided in projects.ts; here its reads of Orca are started, after a
  * round and never as a part of it.
+ *
+ * For what a waiting item waits for (waits.ts) the automations of a machine
+ * are read in the same way: after a round, never as a part of it. A read that
+ * fails keeps the last answer.
  */
+import type { Moment } from './dates.js'
 import type { Projects } from './projects.js'
 import {
   SourceError,
+  type AutomationSource,
   type BoardSource,
   type SourceBot,
   type SourceFailure,
   type SourceItem,
   type SourceMachine,
 } from './source.js'
+import { inWaitingOrder, onlyWatches, waitOf, type WaitsFor } from './waits.js'
 
 /** Time between two rounds of a loop. With the page's own poll the board is at most ~45 s behind Orca. */
 export const POLL_MS = 30_000
@@ -53,6 +60,16 @@ export interface BoardItem {
   project: string | null
   /** The project it stands under in the view by project (projects.ts); null when it has none. */
   belongsTo: string | null
+  /** For a waiting item: whether it waits for somebody or for a day to come; null for any other. */
+  waitsFor: WaitsFor | null
+  /**
+   * The next date of an item that waits or needs the owner: when its bot
+   * wakes, or a date in its note; null when there is none ahead. `at` is the
+   * beginning of the day when `hasHour` is false.
+   */
+  next: Moment | null
+  /** Until when it has to be done, from its title or its note; null when they name no such date ahead, and for a done item. */
+  due: Moment | null
   /** When it was closed (done) or last changed (open), ms since the epoch. */
   at: number
 }
@@ -99,13 +116,32 @@ export interface BoardSnapshot {
    * good one is in use, or there is none); null when it was read or none is set.
    */
   projects: { names: string[]; unread: 'last' | 'none' | null }
+  /**
+   * The waiting items of all bots in their two groups, each in its order: the
+   * nearest next date first, those without one last, then the newest change.
+   */
+  waiting: Record<WaitsFor, ItemRef[]>
   bots: BoardBot[]
+}
+
+/** An item of the snapshot: the `key` of its bot and its own `id`. */
+export interface ItemRef {
+  bot: string
+  id: string
 }
 
 interface BotState {
   bot: SourceBot
   items: SourceItem[]
   readAt: number | null
+  error: SourceFailure | null
+}
+
+/** The automations of a machine. */
+interface Automations {
+  /** By id, whether it only watches something; null when they were never read. */
+  watching: Map<string, boolean> | null
+  reading: boolean
   error: SourceFailure | null
 }
 
@@ -208,6 +244,8 @@ export function createBoard(opts: {
   source: BoardSource
   /** Which project an item belongs to. Without it no item has one. */
   projects?: Projects
+  /** Which wake-ups only watch something. Without it, or before it is read, every one that no event starts is a date. */
+  automations?: AutomationSource
   pollMs?: number
   /**
    * A bot whose last good read is older than this is shown as old even
@@ -226,6 +264,7 @@ export function createBoard(opts: {
 
   const bots = new Map<string, BotState>() // in the order the source lists them
   const loops = new Map<string, Loop>() // machine → the loop that reads its bots
+  const automations = new Map<string, Automations>() // machine → its automations
   let rosterLoop: Loop | null = null
   let rosterReadAt: number | null = null
   let rosterError: SourceFailure | null = null
@@ -268,6 +307,27 @@ export function createBoard(opts: {
     if (after !== before) opts.onChange?.(what, err)
   }
 
+  /** Read the automations of a machine, in the background. Nothing waits for it. */
+  async function readAutomations(machine: SourceMachine | null): Promise<void> {
+    if (!opts.automations) return
+    const on = machine?.on ?? ''
+    let mine = automations.get(on)
+    if (!mine) automations.set(on, (mine = { watching: null, reading: false, error: null }))
+    if (mine.reading) return
+    mine.reading = true
+    let failed: unknown = null
+    try {
+      const list = await opts.automations.listAutomations(machine)
+      mine.watching = new Map(list.map((one) => [one.id, onlyWatches(one)]))
+    } catch (err) {
+      failed = err
+    }
+    mine.reading = false
+    if (stopped) return
+    report(`automations of ${machine?.name ?? 'this Mac'}`, mine.error, failed)
+    mine.error = failed === null ? null : reasonOf(failed)
+  }
+
   async function readMachine(machine: string): Promise<void> {
     const states = [...bots.values()].filter((s) => machineOf(s.bot) === machine)
     let read = false
@@ -291,6 +351,7 @@ export function createBoard(opts: {
     if (read) {
       const onBoard = (item: SourceItem) => STATUSES.some((s) => s === item.status) && !closedLongAgo(item, now())
       opts.projects?.learn(states[0]!.bot.machine, states.flatMap((state) => state.items.filter(onBoard)))
+      void readAutomations(states[0]!.bot.machine)
     }
   }
 
@@ -370,6 +431,7 @@ export function createBoard(opts: {
           line: item.line,
           project: item.project,
           belongsTo: null,
+          ...waitOf(status, item, automations.get(machineOf(bot))?.watching ?? null, at),
           at: status === 'done' ? item.closedAt! : item.updatedAt,
         }
         items.push(made)
@@ -394,6 +456,12 @@ export function createBoard(opts: {
       shown[n]!.made.belongsTo = project
     })
 
+    const waiting = out
+      .flatMap((bot) => bot.items.map((item) => ({ bot: bot.key, item })))
+      .sort((a, b) => inWaitingOrder(a.item, b.item))
+    const group = (waitsFor: WaitsFor): ItemRef[] =>
+      waiting.flatMap(({ bot, item }) => (item.waitsFor === waitsFor ? [{ bot, id: item.id }] : []))
+
     const notRead = out.filter((bot) => bot.stale).length
     const reads = out.flatMap((bot) => (bot.readAt === null ? [] : [bot.readAt]))
     return {
@@ -412,6 +480,7 @@ export function createBoard(opts: {
       away,
       unknownStatus,
       projects: { names: placed.names, unread: placed.unread },
+      waiting: { somebody: group('somebody'), day: group('day') },
       bots: out,
     }
   }

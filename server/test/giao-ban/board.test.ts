@@ -23,7 +23,12 @@
  *    item, with the newest handle of the worker), and from the title with
  *    the owner's table, which is read again when its file changes; a worker
  *    that does not answer holds no round back; what Orca calls a worker and
- *    where it runs never leave the server.
+ *    where it runs never leave the server;
+ *  - what a waiting item waits for: in two groups, each in its order, with
+ *    its next date and its due date. The automations are read after a round,
+ *    on the machine of the item; a read that is slow, fails or is broken
+ *    holds nothing back and changes nothing, and no word of an automation
+ *    reaches the answer or the log.
  */
 import { describe, it, expect, afterEach } from 'vitest'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -35,7 +40,7 @@ import { startBoardServer } from '../../src/giao-ban/http.js'
 import { createOrcaSource, type OrcaSource } from '../../src/giao-ban/orca-source.js'
 import { createProjects } from '../../src/giao-ban/projects.js'
 import type { BoardSource, SourceBot } from '../../src/giao-ban/source.js'
-import { makeFakeOrca, item, workerLink, type FakeOrca, type Scenario } from './fake-orca.js'
+import { makeFakeOrca, automation, automationLink, item, workerLink, type FakeOrca, type Scenario } from './fake-orca.js'
 
 const HOUR = 60 * 60 * 1000
 // Every read starts a process. A calm pace keeps this file from taking the
@@ -733,7 +738,7 @@ describe('the project of every item', () => {
       })
       // Of an item exactly these fields, and of a worker nothing: not its handle, not where it runs.
       for (const one of answer.bots.flatMap((b) => b.items)) {
-        expect(Object.keys(one).sort()).toEqual(['at', 'belongsTo', 'id', 'line', 'number', 'project', 'status', 'title'])
+        expect(Object.keys(one).sort()).toEqual(['at', 'belongsTo', 'due', 'id', 'line', 'next', 'number', 'project', 'status', 'title', 'waitsFor'])
       }
       for (const never of ['ctx_a1', 'nguoi-dung-bia', 'orca/workspaces', 'nhanh-thu', '11111111-1111']) expect(text).not.toContain(never)
     } finally {
@@ -895,5 +900,128 @@ describe('the project of every item', () => {
     // Never for an item that has left the board, and once for a worker whose repository was found.
     const asked = shows().map((args) => args[3])
     expect(asked.filter((ctx) => ctx !== 'ctx_far').sort()).toEqual(['ctx_done', 'ctx_open'])
+  }, LONG)
+})
+
+describe('what waiting items wait for', () => {
+  const SECRET = 'mat-khau-bia-dat-4821'
+  const NOW = new Date(2026, 11, 28, 10).getTime()
+  const TOMORROW = new Date(2026, 11, 29, 7, 15).getTime()
+  const LONG = 30_000
+  let logged: string[] = []
+
+  function startWaiting(scenario: Scenario, detailTimeoutMs?: number): void {
+    clock = NOW
+    logged = []
+    fake = makeFakeOrca(scenario)
+    source = createOrcaSource({ bin: fake.bin, timeoutMs: 4000, detailTimeoutMs })
+    board = createBoard({
+      source,
+      automations: source,
+      pollMs: POLL_MS,
+      staleAfterMs: 60_000,
+      now: () => clock ?? Date.now(),
+      onChange: (what, error) => logged.push(`${what}: ${error instanceof Error ? error.message : String(error)}`),
+    })
+    board.start()
+  }
+  const waiting = (title: string, ref: string, over: Record<string, unknown> = {}) =>
+    item({ uid: title, title, status: 'waiting', links: [automationLink(ref, { wakesAt: TOMORROW })], ...over })
+  const groups = (snapshot: BoardSnapshot) => ({
+    somebody: snapshot.waiting.somebody.map((one) => one.id),
+    day: snapshot.waiting.day.map((one) => one.id),
+  })
+  const reads = () => fake.calls().map((call) => call.args).filter((args) => args[0] === 'automations')
+  const rounds = () => fake.calls().filter((call) => call.args[1] === 'item').length
+
+  it('/api/board gives the two groups of all bots in their order, and the dates; nothing of an automation leaves', async () => {
+    startWaiting({
+      bots: [MAI, SEN, LAN],
+      items: {
+        '|Mai': [
+          waiting('hẹn mai', 'a-once', { updatedAt: 1 }),
+          waiting('trông chừng', 'a-watch', { updatedAt: 2 }),
+          waiting('không có ngày', 'a-gone', { links: [], updatedAt: 3 }),
+          item({ uid: 'cần bạn', title: 'cần bạn, hạn 5/1', status: 'needs_you', wait: { text: 'Trả lời 9:00 ngày 3/1', at: 1 }, updatedAt: 4 }),
+        ],
+        '|Sen': [
+          waiting('sớm hơn', 'x', { links: [], wait: { text: 'Gọi 11:00 ngày 28/12', at: 1 }, updatedAt: 5 }),
+          waiting('ngày trong ghi chú', 'x', { links: [], wait: { text: 'Đợi 3/1', at: 1 }, updatedAt: 6 }),
+        ],
+        // The same id is another automation on another machine.
+        'May Phu|Lan Anh': [waiting('ở máy phụ', 'a-watch', { updatedAt: 7 }), waiting('trông ở máy phụ', 'a-once', { wait: { text: '12:00 ngày 30/12', at: 1 }, updatedAt: 8 })],
+      },
+      automations: {
+        '': [automation('a-once', { once: { by: 1 }, prompt: SECRET }), automation('a-watch', { rrule: '*/10 * * * *', prompt: SECRET })],
+        'May Phu': [automation('a-watch', { rrule: '0 8 * * 1', prompt: SECRET }), automation('a-once', { rrule: 'FREQ=HOURLY', prompt: SECRET })],
+      },
+    })
+    const wanted = {
+      somebody: ['trông ở máy phụ', 'không có ngày', 'trông chừng'],
+      day: ['sớm hơn', 'ở máy phụ', 'hẹn mai', 'ngày trong ghi chú'],
+    }
+    await until((s) => everyBotRead(s) && JSON.stringify(groups(s)) === JSON.stringify(wanted), LONG)
+
+    const server = await startBoardServer({ port: 0, webDir: fileURLToPath(new URL('../../../giao-ban', import.meta.url)), snapshot: board.snapshot })
+    try {
+      const text = await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/board`)).text()
+      const answer = JSON.parse(text) as BoardSnapshot
+      expect(groups(answer)).toEqual(wanted)
+      expect(answer.waiting.day[1]).toEqual({ bot: bot(answer, 'Lan Anh').key, id: 'ở máy phụ' })
+      const mai = Object.fromEntries(bot(answer, 'Mai').items.map((one) => [one.id, one]))
+      expect(mai['hẹn mai']).toMatchObject({ waitsFor: 'day', next: { at: TOMORROW, hasHour: true }, due: null })
+      expect(mai['trông chừng']).toMatchObject({ waitsFor: 'somebody', next: null, due: null })
+      expect(mai['cần bạn']).toMatchObject({
+        waitsFor: null,
+        next: { at: new Date(2027, 0, 3, 9).getTime(), hasHour: true },
+        due: { at: new Date(2027, 0, 5).getTime(), hasHour: false },
+      })
+      for (const never of [SECRET, 'a-once', 'a-watch', 'Hẹn giờ', '*/10', 'FREQ=']) expect([never, text.includes(never)]).toEqual([never, false])
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((done) => server.close(() => done()))
+    }
+    expect(new Set(reads().map((args) => args.join(' ')))).toEqual(new Set(['automations list --json', 'automations list --json --environment May Phu']))
+
+    // The hour of 'sớm hơn' passes: no read is needed for that.
+    clock = NOW + 2 * HOUR
+    expect(groups(board.snapshot())).toEqual({ somebody: ['trông ở máy phụ', 'sớm hơn', 'không có ngày', 'trông chừng'], day: ['ở máy phụ', 'hẹn mai', 'ngày trong ghi chú'] })
+  }, LONG)
+
+  it('a read that fails or is broken keeps the last answer, is told once, and says no word of it', async () => {
+    const scenario: Scenario = {
+      bots: [MAI],
+      items: { '|Mai': [waiting('trông chừng', 'a-watch')] },
+      automations: { '': [automation('a-watch', { rrule: '*/10 * * * *', prompt: SECRET })] },
+      says: SECRET,
+    }
+    startWaiting(scenario)
+    const watched = (s: BoardSnapshot) => s.waiting.somebody.length === 1
+    await until(watched, LONG)
+    for (const mode of ['fail', 'cut', 'crash', 'fail-stderr', 'garbage'] as const) {
+      const before = reads().length
+      fake.set({ ...scenario, automationsMode: { '': mode } })
+      await expect.poll(() => reads().length, { timeout: LONG }).toBeGreaterThan(before + 2)
+      const snapshot = board.snapshot()
+      expect([mode, watched(snapshot), snapshot.state, bot(snapshot, 'Mai').error]).toEqual([mode, true, 'ok', null])
+      expect(JSON.stringify(snapshot)).not.toContain(SECRET)
+    }
+    // 'failed' and 'bad-output' in turn: told when it changes, not on every round.
+    expect(logged).toHaveLength(4)
+    expect(new Set(logged)).toEqual(new Set(['automations of this Mac: the automations could not be read']))
+    // Read again, with another schedule: it is taken over.
+    fake.set({ ...scenario, automations: { '': [automation('a-watch', { rrule: '0 8 * * 1' })] } })
+    await until((s) => s.waiting.day.length === 1, LONG)
+    expect(logged.at(-1)).toBe('automations of this Mac: null')
+    expect(logged.join('\n')).not.toContain(SECRET)
+  }, 2 * LONG)
+
+  it('one that never answers holds no round back, is not asked twice at a time, and leaves a wake-up a date', async () => {
+    startWaiting({ bots: [MAI], items: { '|Mai': [waiting('hẹn mai', 'a-watch')] }, automationsMode: { '': 'hang' } }, 60_000)
+    await expect.poll(rounds, { timeout: LONG }).toBeGreaterThan(4)
+    expect(reads()).toHaveLength(1)
+    const snapshot = board.snapshot()
+    expect([snapshot.state, groups(snapshot)]).toEqual(['ok', { somebody: [], day: ['hẹn mai'] }])
+    expect(logged).toEqual([])
   }, LONG)
 })

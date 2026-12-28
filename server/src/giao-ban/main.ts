@@ -47,6 +47,7 @@ const projects = createProjects({
 const board = createBoard({
   source,
   projects,
+  automations: source,
   onChange: (what, error) => {
     if (error === null) logger.info({ what }, 'read again')
     else {

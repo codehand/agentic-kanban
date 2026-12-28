@@ -12,6 +12,7 @@
  *
  *   bot list --json
  *   bot item list --bot <name> --all --limit <n> --json [--environment <m>] [--cursor <c>]
+ *   automations list --json [--environment <m>]
  *   bot item show <uid> --json [--after <entry>] [--environment <m>]
  *   orchestration worker-show --dispatch <ctx> --json [--environment <m>]
  *   orchestration worker-read --dispatch <ctx> --source transcript --limit <n> --json [--environment <m>]
@@ -36,6 +37,8 @@
  *       "live": true | false,
  *       "mode": "fail" | "garbage" | "hang" | "gone"
  *     } },
+ *     "automations": { "<machine>": [automation, ...] },
+ *     "automationsMode": { "<machine>": "fail" | "fail-stderr" | "crash" | "garbage" | "hang" | "cut" },  "cut": the answer ends in the middle
  *     "slowMs": 300,                                     every read of an item or a worker takes this long
  *     "says": "<text>"                                   what a refusal says, instead of 'made-up failure'
  *   }
@@ -192,11 +195,23 @@ function readWorker() {
   })
 }
 
+function listAutomations() {
+  const machine = flag('--environment') ?? ''
+  const mode = scenario.automationsMode?.[machine]
+  if (behave(scenario.machines?.[machine]) || behave(mode)) return
+  const automations = scenario.automations?.[machine] ?? []
+  if (mode !== 'cut') return answer({ automations, items: automations, orphanCount: 0 })
+  const text = JSON.stringify({ id: 'fake', ok: true, result: { automations }, _meta: {} })
+  process.stdout.write(text.slice(0, -40), () => process.exit(0))
+}
+
 const command = args.slice(0, args.findIndex((arg) => arg.startsWith('--'))).join(' ')
 if (command === 'bot list') {
   if (!behave(scenario.list)) answer({ bots: scenario.bots, unreachable: scenario.unreachable ?? [] })
 } else if (command === 'bot item list') {
   listItems()
+} else if (command === 'automations list') {
+  detailRead(listAutomations)
 } else if (args.length > 3 && command === `bot item show ${args[3]}`) {
   detailRead(() => showItem(args[3]))
 } else if (command === 'orchestration worker-show') {

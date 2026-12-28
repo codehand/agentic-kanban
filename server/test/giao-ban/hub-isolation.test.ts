@@ -121,6 +121,8 @@ describe('a board at work next to a running hub', () => {
         project: `du-an-${SENTINEL}`,
         repos: [`kho-${SENTINEL}`], // the project of the view by project is made of it
         workers: [],
+        note: `Đợi ${SENTINEL} 3/1`,
+        wakes: [],
         updatedAt: Date.now(),
         closedAt: null,
       },
