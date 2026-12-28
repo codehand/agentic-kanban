@@ -11,6 +11,8 @@
 </head>
 
 <body>
+<!-- Everything but the detail. The layout follows the width of this part (board.css), which the open detail makes narrower. -->
+<div class="page">
 <header class="top">
   <div class="heading">
     <h1>Giao ban</h1>
@@ -28,8 +30,9 @@
   <p id="problem" class="problem" role="status"></p>
 </div>
 
-<!-- tabindex: wider than a phone the board may scroll sideways, and the keyboard must reach it to do so. -->
-<main id="board" class="board" tabindex="0" aria-label="Bảng giao ban"></main>
+<!-- tabindex: the focus comes here when a card is closed that is not on the board any more. -->
+<main id="board" class="board" tabindex="-1" aria-label="Bảng giao ban"></main>
+</div>
 
 <!-- What is inside one item: board.js fills it when a card is opened. Beside the board on a
      computer, over the whole screen on a phone. Read only: there is nothing to answer or change here. -->

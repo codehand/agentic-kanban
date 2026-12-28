@@ -43,6 +43,13 @@ export interface SourceItem {
   repos: string[]
   /** The workers the item was handed to, in the order of its links: for the view by project. */
   workers: ItemWorker[]
+  /**
+   * The whole question of an item that needs its owner, else the whole note of
+   * what it waits for; null when there is none. For its dates only (waits.ts).
+   */
+  note: string | null
+  /** The automations that are on and will wake the item's bot, in the order of its links: for what it waits for. */
+  wakes: ItemWake[]
   /** Milliseconds since the epoch. */
   updatedAt: number
   closedAt: number | null
@@ -54,6 +61,25 @@ export interface ItemWorker {
   ctx: string
   /** True when it has ended. */
   ended: boolean
+}
+
+/** An automation of an item, as far as the list of items tells. */
+export interface ItemWake {
+  /** Its id (SourceAutomation). Never leaves the server. */
+  ref: string
+  /** When it wakes the bot next, or did last; null when the source gives no time. */
+  at: number | null
+  /** True when something that happens starts it. */
+  onEvent: boolean
+}
+
+/** An automation: when it runs, and nothing else of it. */
+export interface SourceAutomation {
+  id: string
+  /** Its schedule: a cron line or an RRULE; null when it has none. */
+  rrule: string | null
+  /** True when it runs one time. */
+  once: boolean
 }
 
 /** Why a read failed: no answer in time, an answer that says no, or an answer that cannot be read. */
@@ -94,6 +120,12 @@ export interface WorkerPlace {
 export interface PlaceSource {
   /** null: the source names no workspace for the worker (yet). Rejects with a SourceError when it cannot be read. */
   workerPlace(machine: SourceMachine | null, ctx: string): Promise<WorkerPlace | null>
+}
+
+/** The automations of a machine, for what the waiting items wait for (waits.ts): once per round at most. */
+export interface AutomationSource {
+  /** Rejects with a SourceError that says nothing of the answer: what an automation is told to do is private. */
+  listAutomations(machine: SourceMachine | null): Promise<SourceAutomation[]>
 }
 
 // ---- what is inside one item: read only while somebody has its card open ----

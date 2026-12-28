@@ -18,14 +18,17 @@
  *  - for the view by project: the repositories of an item's links as a list,
  *    its workers with the handle to ask them by and whether they have ended,
  *    and where a worker runs: of its workspace the name of the repository's
- *    folder and nothing else, read in the queue of the detail commands.
+ *    folder and nothing else, read in the queue of the detail commands;
+ *  - for what an item waits for: its whole note, its automations that are on,
+ *    and of the list of automations the id and the schedule and nothing else.
+ *    A failed read of that list says how it failed and no word of the answer.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createOrcaSource, projectFromLinks, repoOfWorkspace, reposFromLinks, type OrcaSource } from '../../src/giao-ban/orca-source.js'
 import { SourceError, type SourceBot } from '../../src/giao-ban/source.js'
-import { makeFakeOrca, item, workerLink, type FakeOrca, type Scenario } from './fake-orca.js'
+import { makeFakeOrca, automation, automationLink, item, workerLink, type FakeOrca, type Scenario } from './fake-orca.js'
 import { token } from './made-up-tokens.js'
 
 const MAI: SourceBot = { id: 'bot-1', name: 'Mai', machine: null }
@@ -535,5 +538,128 @@ describe('for the view by project', () => {
     const spans = fake.spans()
     expect(spans).toHaveLength(4)
     expect(Math.max(...spans.map((span) => spans.filter((other) => other.start <= span.start && span.start < other.end).length))).toBeLessThanOrEqual(2)
+  })
+})
+
+describe('what an item waits for', () => {
+  const SECRET = 'mat-khau-bia-dat-9317'
+
+  it('an item comes with its whole note and with its automations that are on', async () => {
+    start({
+      bots: [{ id: 'bot-1', name: 'Mai' }],
+      items: {
+        '|Mai': [
+          item({
+            uid: 'waits',
+            wait: { text: 'Dòng một\nDòng hai 3/1', at: 5 },
+            links: [
+              automationLink('a-time', { wakesAt: 1_800_000_000_000 }),
+              automationLink('a-event', { on: [{ kind: 'made-up' }], wakesAt: 7 }),
+              automationLink('a-off', { active: false, wakesAt: 8 }),
+              automationLink('a-odd', { wakesAt: 'mai' }),
+              { kind: 'automation', active: true },
+              workerLink('ctx_a'),
+              null,
+            ],
+            updatedAt: 2,
+          }),
+          item({ uid: 'plain', links: null, updatedAt: 1 }),
+        ],
+      },
+    })
+    const [waits, plain] = await source.listItems(MAI, 0)
+    expect(waits).toMatchObject({
+      line: 'Dòng một',
+      note: 'Dòng một\nDòng hai 3/1',
+      wakes: [
+        { ref: 'a-time', at: 1_800_000_000_000, onEvent: false },
+        { ref: 'a-event', at: 7, onEvent: true },
+        { ref: 'a-odd', at: null, onEvent: false },
+      ],
+    })
+    expect(plain).toMatchObject({ note: null, wakes: [] })
+  })
+
+  it('the note is the one of its status: the whole question of an item that needs its owner, else what it waits for', async () => {
+    const question = { text: 'Bạn làm giúp, 9:00 ngày 29/12.\nTới 12/02/2027 thì thôi', gist: 'Tóm tắt 5/1', decisions: [{ question: 'Làm chứ?' }] }
+    const wait = { text: 'Đợi khách 3/1', at: 5 }
+    const of = (uid: string, status: string, over: Record<string, unknown>) => item({ uid, status, ...over })
+    start({
+      bots: [{ id: 'bot-1', name: 'Mai' }],
+      items: {
+        '|Mai': [
+          of('asks', 'needs_you', { question, wait: null }),
+          of('asks, both', 'needs_you', { question, wait }),
+          of('asks, no question', 'needs_you', { question: null, wait }),
+          of('waits, both', 'waiting', { question, wait }),
+          of('waits, no wait', 'waiting', { question, wait: null }),
+          of('masked', 'needs_you', { question: { text: `Khoá ${token('hoi1')} dùng tới 3/1` } }),
+          of('odd', 'needs_you', { question: { text: 7 }, wait: 'x' }),
+        ],
+      },
+    })
+    const notes = Object.fromEntries((await source.listItems(MAI, 0)).map((one) => [one.id, one.note]))
+    expect(notes).toEqual({
+      asks: question.text,
+      'asks, both': question.text,
+      'asks, no question': wait.text,
+      'waits, both': wait.text,
+      'waits, no wait': null,
+      masked: 'Khoá [đã che] dùng tới 3/1',
+      odd: null,
+    })
+  })
+
+  it('of an automation the id and when it runs, and nothing else', async () => {
+    start({
+      bots: [],
+      automations: {
+        '': [
+          automation('a-1', { rrule: '*/10 * * * *', prompt: SECRET, name: SECRET }),
+          automation('a-2', { once: { by: 1 }, prompt: SECRET }),
+          automation('a-3', { rrule: { text: SECRET }, once: false }),
+          { prompt: SECRET },
+          SECRET,
+        ],
+        'May Phu': [automation('b-1', { rrule: '0 8 * * 1' })],
+      },
+    })
+    expect(await source.listAutomations(null)).toEqual([
+      { id: 'a-1', rrule: '*/10 * * * *', once: false },
+      { id: 'a-2', rrule: null, once: true },
+      { id: 'a-3', rrule: null, once: false },
+    ])
+    expect(await source.listAutomations(OTHER)).toEqual([{ id: 'b-1', rrule: '0 8 * * 1', once: false }])
+    expect(fake.calls().map((call) => call.args)).toEqual([
+      ['automations', 'list', '--json'],
+      ['automations', 'list', '--json', '--environment', 'May Phu'],
+    ])
+  })
+
+  it('a failed read says how it failed, and never a word of the answer', async () => {
+    const automations = { '': [automation('a-1', { prompt: SECRET })] }
+    const said: [string, unknown][] = []
+    for (const mode of ['fail', 'fail-stderr', 'crash', 'garbage', 'cut'] as const) {
+      start({ bots: [], automations, automationsMode: { '': mode }, says: SECRET })
+      const err = await failure(source.listAutomations(null))
+      said.push([mode, err.reason])
+      expect([mode, err.message, err.code]).toEqual([mode, 'the automations could not be read', null])
+      expect(`${err.stack} ${JSON.stringify(err)} ${String(err.cause)}`).not.toContain(SECRET)
+      fake.remove()
+    }
+    expect(said).toEqual([['fail', 'failed'], ['fail-stderr', 'failed'], ['crash', 'failed'], ['garbage', 'bad-output'], ['cut', 'bad-output']])
+    // An answer of another shape.
+    start({ bots: [], automations: { '': { [SECRET]: SECRET } as unknown as unknown[] } })
+    expect(await failure(source.listAutomations(null))).toMatchObject({ reason: 'bad-output', message: 'the automations could not be read' })
+  })
+
+  it('it waits in the queue of the detail commands, with their time limit', async () => {
+    start({ bots: [], automationsMode: { '': 'hang' } }, 60_000, 400)
+    expect((await failure(source.listAutomations(null))).reason).toBe('timeout')
+    fake.set({ bots: [], slowMs: 150 })
+    await Promise.all([1, 2, 3, 4].map(() => source.listAutomations(null).catch(() => null)))
+    const spans = fake.spans()
+    const atOnce = spans.map((one) => spans.filter((other) => other.start <= one.start && one.start < other.end).length)
+    expect(Math.max(...atOnce)).toBeLessThanOrEqual(2)
   })
 })

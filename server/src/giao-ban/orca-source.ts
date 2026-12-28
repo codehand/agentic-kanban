@@ -7,6 +7,10 @@
  *   orca bot item list --bot <name> --all --limit 100 --json
  *        [--environment <machine>] [--cursor <c>]
  *
+ * after a round of the board, for what the waiting items wait for:
+ *
+ *   orca automations list --json [--environment <machine>]
+ *
  * and, only while somebody has a card open, for what is inside that item:
  *
  *   orca bot item show <item> --json [--after <entry>] [--environment <machine>]
@@ -17,6 +21,10 @@
  * `worker-show` is also run for the view by project, a few per round of the
  * board: of its answer only the workspace is looked at then, and of that only
  * the name of the repository's folder (repoOfWorkspace).
+ *
+ * Of `automations list` only the id of an automation and when it runs are
+ * taken. What it is told to do is private: nothing else of that answer is
+ * kept, and a failed read says only how it failed, not what Orca said.
  *
  * Arguments go straight to the program (no shell), so names with spaces or
  * quotes are safe. Every command has a time limit; a command that passes it is
@@ -41,11 +49,14 @@ import { createHash } from 'node:crypto'
 import { mask } from './mask.js'
 import {
   SourceError,
+  type AutomationSource,
   type BoardSource,
   type DetailSource,
+  type ItemWake,
   type ItemWorker,
   type PlaceSource,
   type SourceAsk,
+  type SourceAutomation,
   type SourceBot,
   type SourceDetail,
   type SourceEvent,
@@ -94,7 +105,7 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 
 const OPEN_STATUSES = ['planned', 'in_progress', 'waiting', 'needs_you']
 
-export interface OrcaSource extends BoardSource, DetailSource, PlaceSource {
+export interface OrcaSource extends BoardSource, DetailSource, PlaceSource, AutomationSource {
   /** Kill the commands that are still running (for shutdown). */
   stop(): void
 }
@@ -199,6 +210,25 @@ function itemWorkers(links: unknown): ItemWorker[] {
   })
 }
 
+/** The automations of an item that are on, in the order of its links. */
+function itemWakes(links: unknown): ItemWake[] {
+  return (Array.isArray(links) ? links : []).flatMap((link: unknown) =>
+    isObject(link) && link.kind === 'automation' && link.active === true && typeof link.ref === 'string'
+      ? [{ ref: link.ref, at: time(link.wakesAt), onEvent: link.on !== undefined && link.on !== null }]
+      : [],
+  )
+}
+
+/** Of every automation its id and when it runs. One without an id is left out. */
+function parseAutomations(result: Json): SourceAutomation[] {
+  if (!Array.isArray(result.automations)) throw badOutput('list of automations')
+  return result.automations.flatMap((row: unknown) =>
+    isObject(row) && typeof row.id === 'string'
+      ? [{ id: row.id, rrule: typeof row.rrule === 'string' ? row.rrule : null, once: isObject(row.once) || row.once === true }]
+      : [],
+  )
+}
+
 /** The first line of a text, trimmed; null when there is none. */
 function firstLine(value: unknown): string | null {
   if (typeof value !== 'string') return null
@@ -224,6 +254,12 @@ function waitLine(wait: unknown): string | null {
   return isObject(wait) ? firstLine(wait.text) : null
 }
 
+/** The whole text for the dates of an item: its question when it needs its owner, else what it waits for. */
+function itemNote(row: Json): string | null {
+  const asked = row.status === 'needs_you' && isObject(row.question) ? text(row.question.text) : null
+  return asked ?? (isObject(row.wait) ? text(row.wait.text) : null)
+}
+
 function parseItem(row: unknown): SourceItem & { changedAt: number } {
   if (
     !isObject(row) ||
@@ -246,6 +282,8 @@ function parseItem(row: unknown): SourceItem & { changedAt: number } {
     project: text(projectFromLinks(row.links)),
     repos: reposFromLinks(row.links).flatMap((repo) => text(repo) ?? []),
     workers: itemWorkers(row.links),
+    note: itemNote(row),
+    wakes: itemWakes(row.links),
     updatedAt: row.updatedAt,
     closedAt: row.closedAt,
     // The list is ordered by one of these two; the newer one is a safe bound for both.
@@ -734,6 +772,15 @@ export function createOrcaSource(
     async workerPlace(machine, ctx): Promise<WorkerPlace | null> {
       const result = await detail(machine, ['orchestration', 'worker-show', '--dispatch', known(ctx), '--json'])
       return typeof result.workspace === 'string' ? { repo: repoOfWorkspace(result.workspace) } : null
+    },
+
+    // In the same queue. Orca's own words never get out of here: they could hold what an automation is told to do.
+    async listAutomations(machine) {
+      try {
+        return parseAutomations(await detail(machine, ['automations', 'list', '--json']))
+      } catch (err) {
+        throw new SourceError(err instanceof SourceError ? err.reason : 'failed', 'the automations could not be read')
+      }
     },
 
     stop() {

@@ -162,9 +162,10 @@ and the end-to-end proof (`scripts/e2e-thin-client.sh`) are documented in
 ## Giao ban board (macOS)
 
 "Giao ban" (the daily stand-up) is a read-only page that shows the work items
-of every Orca bot of one Mac, in Vietnamese: five columns by status (`Sắp làm`,
-`Đang làm`, `Đang đợi`, `Cần bạn`, `Xong 24 giờ`), or one list with a row per
-bot or per project ([below](#the-lists-by-bot-and-by-project)).
+of every Orca bot of one Mac, in Vietnamese. What needs you (`Cần bạn`) is on
+top of every tab. Below it are five columns by status
+([below](#the-columns-by-status)), or a table with a row per bot or per project
+([below](#the-lists-by-bot-and-by-project)).
 
 It is a small server of its own (`server/src/giao-ban/`, page in `giao-ban/`),
 apart from the Task Hub above: no database, no token, and none of the hub's
@@ -175,8 +176,9 @@ build that module.
   `orca bot item list`, every 30 seconds, and three more only while a card is
   open ([below](#what-is-inside-a-card)). One of those three,
   `orca orchestration worker-show`, is also run a few times after a round, to
-  learn in which repository a worker runs ([below](#the-view-by-project)). It
-  creates, changes, answers and closes nothing. If you say so, it also reads
+  learn in which repository a worker runs ([below](#the-view-by-project)), and
+  `orca automations list` once per machine, to learn what a waiting card waits
+  for ([below](#what-a-waiting-card-waits-for)). It creates, changes, answers and closes nothing. If you say so, it also reads
   the runs of a tool from one
   address of another machine ([below](#the-runs-of-a-tool-on-another-machine)).
 - **This Mac only**, unless you open it to your own tailnet for your phone
@@ -199,9 +201,11 @@ build that module.
   it opens the card. An item Orca gives no number for has a card without one.
 
 Pictures of the page, with made-up data: [`docs/ui/giao-ban/`](docs/ui/giao-ban/).
-Those named `bot-…` and `project-…` show the two lists, as they are at the
-start when nothing needs you and, with `-open` in the name, with one row open. The four named
-`detail-phone-…` were taken before the items had numbers.
+Those named `status-…`, `bot-…` and `project-…` show the three tabs, with the
+width of the window and its colours in the name: three cards that need you by
+status, one by bot, none by project. `panel-…` is the board beside an open
+card. They are all of the same made-up morning, with one bot that could not be
+read.
 
 ### The number on a card
 `#54` is item 54 of this Mac. An item of another machine has a mark in place
@@ -228,37 +232,106 @@ for a while after a restart of the board during which Orca does not list such
 a machine at all, and when one of two machines with the very same name is
 away during a restart: the board cannot know of them then.
 
-### The lists by bot and by project
-`Theo bot` and `Theo project` show the cards of the board in one list, as wide
-as the page. Each bot or project is a row that a press opens and closes. The
-row says its name, how many of its cards are not done yet, and how many cards
-have which status.
+### The columns by status
+`Đang làm`, `Đợi người khác`, `Đợi đến ngày`, `Sắp làm` and `Xong 24 giờ`, in
+this order at every size. The board follows the width it has, also when an open
+card takes a part of it: columns without room go to the next row, and nothing
+scrolls sideways.
 
-- **Open**, a row shows all its cards: what needs you first, then what is at
-  work, waiting and planned, last what was done in the last 24 hours. They
-  stand in up to three columns, as many as there is room for (one on a phone),
-  and are read line by line, from left to right.
-- **At the start** the rows with a card that needs you (`Cần bạn`) are open,
-  and the others are closed. What you open or close is kept in this browser
-  (its `localStorage`: names of bots and projects and ids of items, no
-  titles), for each view by itself. A card that newly needs you opens its row
-  once, also one you had closed.
-- **`Mở hết`** above the list opens every row with work left; when all of them
-  are open it says `Thu gọn hết` and closes every row.
-- **Order**: the rows with a card that needs you first, then the others.
-- **Without work left** a bot or project is not in the list. It is behind the
-  last row, `Không còn việc: N bot` or `Đã xong hết: N project`, which is
-  closed at the start.
-- **A bot that could not be read** is never counted as one without work. It
-  stays in the list, and its row says so, also while it is closed.
+- **`Cần bạn`** is no column. Those cards stand above the tabs' content, all of
+  them, in every tab. Without any, one line says so.
+- **The two columns of waiting cards** show five cards each, the others three.
+  `+N việc nữa` shows the rest. What a card waits for decides its column
+  ([below](#what-a-waiting-card-waits-for)).
+- **The date** is above the title: `Hôm nay 17:00`, `Mai 9:00`, then
+  `30/12 10:00`, and `hạn 10/1` for a due date. The words change at midnight by
+  themselves.
+
+### The lists by bot and by project
+`Theo bot` and `Theo project` are tables as wide as the page. Each bot or
+project is a row that a press opens and closes. The row says its name, which
+work has the nearest date (`Việc gần hạn nhất`: the earliest of the next dates
+and due dates of what is not done), and how many cards have which status, in
+six columns. A faint `–` is none.
+
+- **Open**, a row shows its cards, one line each: what needs you first, then
+  what is at work, waiting and planned. What was done in the last 24 hours is
+  behind `N việc xong trong 24 giờ`.
+- **Every time the page is opened** all rows are closed. What you open stays
+  open while the page is, also when it reads again. Nothing of it is kept in
+  the browser.
+- **The arrow** at the start of the table's head opens every row with work
+  left; when all of them are open it closes every row. A phone has none.
+- **Order**: the bots as Orca lists them, the projects as
+  [below](#the-view-by-project).
+- **Without work left** a bot or project has no row. The last row names them
+  all, and opens to show what they finished.
+- **A bot that could not be read** is never counted as one without work. It has
+  its row, which says so in place of its nearest date and has no counts, and
+  its cards are marked `dữ liệu cũ`.
+
+**The address** of a tab is `#bot` or `#project` at its end, and nothing for the
+first one. Another one put into the address of the open page switches the tab.
+A click on a tab is a step for the browser's Back, which goes to the tab
+before. With a card open Back closes the card first and the tab stays.
+
+### What a waiting card waits for
+The board's server tells of every card which date is next and until when it has
+to be done, and puts the waiting cards into two groups, the columns
+`Đợi người khác` and `Đợi đến ngày`. `/api/board` gives this:
+
+| Field | On | What it says |
+|-------|----|--------------|
+| `waitsFor` | an item | `"somebody"` or `"day"` for a waiting card, else `null`. |
+| `next` | an item | The next date of a card that waits or needs you: `{ "at", "hasHour" }`, or `null`. |
+| `due` | an item | The due date of a card that is not done: `{ "at", "hasHour" }`, or `null`. |
+| `waiting` | the answer | `{ "somebody": […], "day": […] }`: the waiting cards of all bots in their order, each as `{ "bot": <key of the bot>, "id": <id of the item> }`. |
+
+`at` is in milliseconds; when `hasHour` is `false` it is the beginning of that
+day. All of it goes by the clock and the time zone of the Mac.
+
+- **The two groups.** An automation that is on wakes the card's bot. One that
+  runs once, or once a day or less often, is a date. One that runs more often,
+  or whose schedule the board does not understand, only watches something. A
+  card with one that watches, or with one that an event starts, waits for
+  somebody. Any other card waits for a day when it has a next date, and for
+  somebody when it has none.
+- **The next date** is the earliest moment still ahead among those wake-ups and
+  the dates with an hour in the note. When there is none, it is the earliest
+  day in the note after today. The note of a card that needs you is its whole
+  question, and what it waits for when it has none.
+- **The due date** is a date right after `hạn`, `trước` or `xong` in the title
+  or the note, with at most three words between (an hour and a day of the week
+  are not counted) and no full stop, comma or semicolon. Of several it is the
+  earliest still ahead; today still is.
+- **The order** in both groups: the nearer next date first, cards without one
+  last, then the newest change first.
+- **Dates in a text** are a day and a month, with or without a year of four
+  digits: `3/1`, `18/1/2027`, `9:00–10:00 sáng thứ Ba 29/12`, `30/12 sau 07:15`,
+  `9h30 ngày 3/1`. `chiều` and `tối` add 12 to an hour below 12. Without a year
+  it is the nearest one ahead, at most 200 days away: at the end of December
+  `3/1` is next year's, and `đã gửi 20/12` is over and no date. A date with a
+  year is what it says. Pieces of paths, addresses, versions and longer
+  numbers, counts (`1/2 trang`, `bước 1/2`) and `24/7` are no dates. The first
+  4000 characters of a text are looked at.
+- **What it cannot tell.** A count without a word that says so (`đã sửa 3/5`)
+  reads as a date, and so does an address without one (`12/3 Hoa Sen`).
+  `18/1/27` is not read at all, and a day without a year that is meant for more
+  than 200 days ahead is taken for one that is over.
+- **The automations are read** with `orca automations list` after a round, in
+  the queue and with the time limit of the commands of an open card: no round
+  waits for it. When it cannot be read, the last answer stays in use. Before
+  the first one, a wake-up that no event starts counts as a date.
+- **What an automation is told to do is private.** Of the answer only `id`,
+  `rrule` and whether there is a `once` are taken. Nothing of it is in
+  `/api/board` or in the log, and a failed read is logged without Orca's words.
 
 ### The view by project
-Every card stands in exactly one project, with its bot, its status and its
-number on it. The projects of your own table come first, in its order; then the
+Every card stands in exactly one project, with its bot and its number on it. The projects of your own table come first, in its order; then the
 projects that are not in it, by name; last `Chưa có project`, with every card
-that has none. Those with a card that needs you are moved to the front, in the
-same order among themselves. A project without cards has no row. The other two
-views show the repositories of an item's links on their cards instead.
+that has none. A project without cards has no row. `Theo bot` shows the same
+project on the line of a card; by status a card shows the repositories of the
+item's links instead.
 
 **Which project a card belongs to** is decided by the board's server, in this
 order. The first step that gives an answer wins:

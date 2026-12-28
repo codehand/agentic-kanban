@@ -29,6 +29,9 @@ export interface Scenario {
   shows?: Record<string, 'fail' | 'fail-stderr' | 'garbage' | 'hang' | 'gone' | 'other-item'>
   /** Keyed '<machine>|<worker handle>'. */
   workers?: Record<string, FakeWorker>
+  /** What `automations list` answers. Keyed by the machine. */
+  automations?: Record<string, unknown[]>
+  automationsMode?: Record<string, 'fail' | 'fail-stderr' | 'crash' | 'garbage' | 'hang' | 'cut'>
   /** Every read of an item or a worker takes this long. */
   slowMs?: number
   /** What a refusal says, instead of 'made-up failure'. */
@@ -125,6 +128,26 @@ export function entry(kind: string, data: Record<string, unknown> = {}, over: Re
     at: 1_700_000_000_000 + number * 60_000,
     ...over,
   }
+}
+
+/** An automation as `orca automations list --json` prints it, as far as it matters here: with what it is told to do. */
+export function automation(id: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id,
+    name: `Hẹn giờ ${id}`,
+    prompt: 'Xem lại việc này',
+    precheck: null,
+    once: null,
+    timezone: 'Asia/Ho_Chi_Minh',
+    rrule: null,
+    enabled: true,
+    ...over,
+  }
+}
+
+/** A link from an item to an automation, as `orca bot item list --json` prints it. */
+export function automationLink(ref: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return { kind: 'automation', ref, name: `Hẹn giờ ${ref}`, active: true, ...over }
 }
 
 /** A link from an item to a worker, as `orca bot item show --json` prints it. */

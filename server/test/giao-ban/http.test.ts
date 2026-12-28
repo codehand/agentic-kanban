@@ -38,6 +38,7 @@ const snapshot: BoardSnapshot = {
   away: [],
   unknownStatus: 0,
   projects: { names: [], unread: null },
+  waiting: { somebody: [{ bot: '["","bot-1"]', id: 'item-1' }], day: [] },
   bots: [
     {
       key: '["","bot-1"]',
@@ -47,7 +48,7 @@ const snapshot: BoardSnapshot = {
       readAt: 1_800_000_000_000,
       stale: false,
       error: null,
-      items: [{ id: 'item-1', number: 54, title: SECRET_TITLE, status: 'waiting', line: 'Đợi bản dựng', project: null, belongsTo: null, at: 1 }],
+      items: [{ id: 'item-1', number: 54, title: SECRET_TITLE, status: 'waiting', line: 'Đợi bản dựng', project: null, belongsTo: null, waitsFor: 'somebody', next: null, due: null, at: 1 }],
     },
   ],
 }
