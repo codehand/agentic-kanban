@@ -20,6 +20,7 @@ createServer((req, res) => {
     hosts: process.env.GIAO_BAN_EXTRA_HOSTS ?? null,
     orcaBin: process.env.GIAO_BAN_ORCA_BIN ?? null,
     runsUrl: process.env.GIAO_BAN_RUNS_URL ?? null,
+    projectsFile: process.env.GIAO_BAN_PROJECTS_FILE ?? null,
     cwd: process.cwd(),
     script: process.argv[1],
   }

@@ -14,6 +14,10 @@
  *   orca orchestration worker-read --dispatch <worker> --source transcript --limit 50 --json
  *        [--environment <machine>]
  *
+ * `worker-show` is also run for the view by project, a few per round of the
+ * board: of its answer only the workspace is looked at then, and of that only
+ * the name of the repository's folder (repoOfWorkspace).
+ *
  * Arguments go straight to the program (no shell), so names with spaces or
  * quotes are safe. Every command has a time limit; a command that passes it is
  * killed together with anything it started. Orca's data files are never read.
@@ -39,6 +43,8 @@ import {
   SourceError,
   type BoardSource,
   type DetailSource,
+  type ItemWorker,
+  type PlaceSource,
   type SourceAsk,
   type SourceBot,
   type SourceDetail,
@@ -51,6 +57,7 @@ import {
   type SourceWorker,
   type SourceWorkerLog,
   type SourceWorkerState,
+  type WorkerPlace,
 } from './source.js'
 
 export const DEFAULT_ORCA_BIN = '/Applications/Orca.app/Contents/Resources/bin/orca'
@@ -87,7 +94,7 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 
 const OPEN_STATUSES = ['planned', 'in_progress', 'waiting', 'needs_you']
 
-export interface OrcaSource extends BoardSource, DetailSource {
+export interface OrcaSource extends BoardSource, DetailSource, PlaceSource {
   /** Kill the commands that are still running (for shutdown). */
   stop(): void
 }
@@ -141,13 +148,9 @@ function repoOfPr(ref: unknown, url: unknown): string | null {
   return typeof url === 'string' ? repoOfUrl(url) : null
 }
 
-/**
- * The project of an item: the repositories its links name, and nothing else.
- * Titles, chats and file paths are not used, so an item without such a link
- * has no project rather than a guessed one.
- */
-export function projectFromLinks(links: unknown): string | null {
-  if (!Array.isArray(links)) return null
+/** The repositories the links of an item name, each once, in the order of the links. */
+export function reposFromLinks(links: unknown): string[] {
+  if (!Array.isArray(links)) return []
   const repos: string[] = []
   for (const link of links) {
     if (!isObject(link)) continue
@@ -160,7 +163,40 @@ export function projectFromLinks(links: unknown): string | null {
     else if (link.kind === 'dispatch') repo = repoOfPr(pr.ref, pr.url) // the pull request a worker opened
     if (repo && !repos.includes(repo)) repos.push(repo)
   }
+  return repos
+}
+
+/**
+ * The project of an item: the repositories its links name, and nothing else.
+ * Titles, chats and file paths are not used, so an item without such a link
+ * has no project rather than a guessed one.
+ */
+export function projectFromLinks(links: unknown): string | null {
+  const repos = reposFromLinks(links)
   return repos.length > 0 ? repos.join(', ') : null
+}
+
+/**
+ * The repository a workspace of Orca belongs to. A workspace is named
+ * '<id>::<path>', and Orca keeps the checkouts of a repository in a folder of
+ * its name: '…/orca/workspaces/<repo>/<name>' or '…/orca/projects/<repo>'.
+ * That folder's name is the repository; nothing else of the path is taken.
+ * null for anything else: a plain folder ('folder:<id>') is no repository.
+ */
+export function repoOfWorkspace(workspace: string): string | null {
+  const at = workspace.indexOf('::')
+  const found = at === -1 ? null : /[\\/]orca[\\/](?:workspaces|projects)[\\/]([^\\/]+)/.exec(workspace.slice(at + 2))
+  // A name that the mask would change is none.
+  return found ? plain(found[1], /^[^\p{Cc}]{1,100}$/u) : null
+}
+
+/** The workers an item was handed to, in the order of its links. One whose handle is none of Orca's is left out. */
+function itemWorkers(links: unknown): ItemWorker[] {
+  return (Array.isArray(links) ? links : []).flatMap((link: unknown) => {
+    if (!isObject(link) || link.kind !== 'dispatch') return []
+    const ctx = handle(link.latest) ?? handle(link.ref)
+    return ctx === null ? [] : [{ ctx, ended: time(link.settledAt) !== null }]
+  })
 }
 
 /** The first line of a text, trimmed; null when there is none. */
@@ -208,6 +244,8 @@ function parseItem(row: unknown): SourceItem & { changedAt: number } {
     status: row.status,
     line: text(questionLine(row.question) ?? waitLine(row.wait)),
     project: text(projectFromLinks(row.links)),
+    repos: reposFromLinks(row.links).flatMap((repo) => text(repo) ?? []),
+    workers: itemWorkers(row.links),
     updatedAt: row.updatedAt,
     closedAt: row.closedAt,
     // The list is ordered by one of these two; the newer one is a safe bound for both.
@@ -690,6 +728,12 @@ export function createOrcaSource(
           '--source', 'transcript', '--limit', String(LOG_ROWS), '--json',
         ]),
       )
+    },
+
+    // In the queue of the detail commands, with their time limit: a card that is open waits for a place at most.
+    async workerPlace(machine, ctx): Promise<WorkerPlace | null> {
+      const result = await detail(machine, ['orchestration', 'worker-show', '--dispatch', known(ctx), '--json'])
+      return typeof result.workspace === 'string' ? { repo: repoOfWorkspace(result.workspace) } : null
     },
 
     stop() {

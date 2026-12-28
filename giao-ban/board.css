@@ -211,6 +211,7 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
   overflow-wrap: anywhere;
 }
 .card .who > span:nth-child(2) { flex: 1 1 5em; min-width: 0; } /* with less room than that the number goes below */
+.card .who .st { color: inherit; font-weight: inherit; } /* the status beside the bot, in the view by project */
 .card .who .old-word { flex-basis: 100%; color: var(--ev_warn); font-weight: 600; } /* a row of its own */
 
 /* An item's number: '#54', or 'M127' on another machine. Text to read on a phone and to copy:
@@ -364,7 +365,7 @@ body.with-detail { padding-right: var(--detail); }
 @media (max-width: 640px) {
   .top { padding: 14px 12px 6px; }
   .views { width: 100%; }
-  .views button { flex: 1; }
+  .views button { flex: 1 1 auto; padding-inline: 6px; } /* three in a row down to 360 px, each as wide as its words need */
   .strip { margin: 0 12px 10px; }
   .board { grid-auto-flow: row; grid-template-columns: 1fr; padding: 0 12px 20px; overflow-x: visible; }
   /* The detail takes the whole screen; the page behind it does not move. */

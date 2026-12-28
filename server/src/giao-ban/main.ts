@@ -14,6 +14,9 @@
  *   GIAO_BAN_RUNS_URL     the address at which another machine gives the numbers
  *                         of the runs of a tool (default: none, and then no such
  *                         request is ever made); see runs-source.ts
+ *   GIAO_BAN_PROJECTS_FILE  the file with the table of projects, an absolute
+ *                         path (default: none, and then a repository is a
+ *                         project of its own); see projects.ts
  *
  * Run:  node dist/giao-ban/main.js     (from the repository root, after pnpm build)
  */
@@ -24,14 +27,26 @@ import { createBoard } from './board.js'
 import { createDetail } from './detail.js'
 import { parseExtraHosts, startBoardServer } from './http.js'
 import { createOrcaSource } from './orca-source.js'
+import { createProjects } from './projects.js'
 import { createRuns, keepFileOf, keptFrom } from './runs.js'
 import { parseRunsUrl, readRuns } from './runs-source.js'
 
 const port = Number(process.env.GIAO_BAN_PORT ?? 4780)
 
 const source = createOrcaSource({ bin: process.env.GIAO_BAN_ORCA_BIN })
+// Which project a card belongs to. Of a table that cannot be used only what is
+// wrong with the file is logged: never its path, and never what stands in it.
+const projects = createProjects({
+  source,
+  file: process.env.GIAO_BAN_PROJECTS_FILE || undefined,
+  onChange: (reason) => {
+    if (reason === null) logger.info({ what: 'table of projects' }, 'read again')
+    else logger.warn({ what: 'table of projects', reason }, 'not read; the board keeps the last table')
+  },
+})
 const board = createBoard({
   source,
+  projects,
   onChange: (what, error) => {
     if (error === null) logger.info({ what }, 'read again')
     else {

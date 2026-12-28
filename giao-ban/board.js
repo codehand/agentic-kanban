@@ -38,7 +38,8 @@
 
   let snapshot = null;  // the last answer of the board's server
   let lost = false;     // the last request to that server failed
-  let view = location.hash === '#bot' ? 'bot' : 'status';
+  const VIEWS = ['status', 'bot', 'project']; // the first is the one without a '#…' in the address
+  let view = VIEWS.find((name) => location.hash === '#' + name) || 'status';
   let drawn = '';       // what the columns show now
   const expanded = new Set(); // columns opened with '+N việc nữa'
 
@@ -137,7 +138,7 @@
     if (opts.status) node.dataset.status = opts.status;
 
     const head = el('header');
-    head.appendChild(opts.mark);
+    if (opts.mark) head.appendChild(opts.mark);
     const title = el('h2', '', opts.title);
     if (opts.subtitle) title.appendChild(el('small', '', opts.subtitle));
     head.appendChild(title);
@@ -238,18 +239,59 @@
     });
   }
 
+  /**
+   * One section per project, in the order the server gives: the projects of
+   * the owner's table first, then the others by name. Last, the cards that
+   * have no project. Every card of the board stands in exactly one section,
+   * and a project without cards has none. Inside a section the cards are in
+   * the order of a bot's column; the bot and the status are on the card.
+   */
+  function projectColumns(bots, faces) {
+    const NONE = {}; // stands for 'no project' among the names
+    const sections = new Map(snapshot.projects.names.map((name) => [name, []]));
+    bots.forEach((bot) => bot.items.forEach((item) => {
+      const name = item.belongsTo === null ? NONE : item.belongsTo;
+      if (!sections.has(name)) sections.set(name, []);
+      sections.get(name).push({ item, bot });
+    }));
+    const none = sections.get(NONE) || [];
+    sections.delete(NONE);
+    const shown = [...sections].filter(([, found]) => found.length > 0);
+    // Without any card the last section is there alone, to say so.
+    if (none.length > 0 || shown.length === 0) shown.push([NONE, none]);
+    return shown.map(([name, found]) => {
+      found.sort((a, b) =>
+        OWNER_FIRST.indexOf(a.item.status) - OWNER_FIRST.indexOf(b.item.status) || b.item.at - a.item.at);
+      return column({
+        id: name === NONE ? 'no-project' : 'project:' + name,
+        title: name === NONE ? 'Chưa có project' : name,
+        count: found.length,
+        note: found.length === 0 ? { text: 'Không có việc' } : null,
+        cards: found.map(({ item, bot }) => {
+          const who = el('span', '', faces[bot.key].label + ' · ');
+          who.appendChild(statusWord(item.status));
+          return { node: card(item, bot, [avatar(faces[bot.key]), who]), keep: item.status === 'needs_you' };
+        }),
+      });
+    });
+  }
+
   /** The line that says what could not be read. Empty when all is well. */
   function problemText() {
     if (!snapshot) return lost ? 'Chưa kết nối được với bảng. Trang tự thử lại.' : '';
     if (lost) {
       return 'Mất kết nối với bảng trên máy Mac. Dữ liệu dưới đây là của lần đọc cuối và đã cũ. Trang tự thử lại.';
     }
+    // The table of projects, said in the view by project only: the names of its sections come from it.
+    const table = view !== 'project' || !snapshot.projects.unread ? ''
+      : snapshot.projects.unread === 'last' ? ' Không đọc được bảng project, đang dùng bản trước.'
+        : ' Không đọc được bảng project, chưa có bản nào dùng được.';
     const every = Math.round(snapshot.pollMs / 1000) + ' giây';
     if (snapshot.state === 'never') {
-      return 'Chưa đọc được Orca; có thể Orca chưa chạy. Bảng tự thử lại sau mỗi ' + every + '.';
+      return 'Chưa đọc được Orca; có thể Orca chưa chạy. Bảng tự thử lại sau mỗi ' + every + '.' + table;
     }
     if (snapshot.state === 'old') {
-      return 'Không đọc được Orca. Dữ liệu dưới đây là của lần đọc cuối và đã cũ. Bảng tự thử lại sau mỗi ' + every + '.';
+      return 'Không đọc được Orca. Dữ liệu dưới đây là của lần đọc cuối và đã cũ. Bảng tự thử lại sau mỗi ' + every + '.' + table;
     }
     const parts = [];
     const faces = botFaces(snapshot.bots);
@@ -263,14 +305,14 @@
     if (snapshot.unknownStatus > 0) {
       parts.push(snapshot.unknownStatus + ' việc có trạng thái bảng chưa biết nên không hiện.');
     }
+    if (table) parts.push(table.trim());
     return parts.join(' ');
   }
 
   function draw() {
     const today = new Date();
     $('today').textContent = WEEKDAYS[today.getDay()] + ' ' + two(today.getDate()) + '/' + two(today.getMonth() + 1);
-    $('view-status').setAttribute('aria-pressed', String(view === 'status'));
-    $('view-bot').setAttribute('aria-pressed', String(view === 'bot'));
+    VIEWS.forEach((name) => $('view-' + name).setAttribute('aria-pressed', String(view === name)));
 
     const problem = problemText();
     $('strip').dataset.state = lost ? 'lost' : !snapshot ? 'ok' : problem && snapshot.state === 'ok' ? 'partial' : snapshot.state;
@@ -281,12 +323,12 @@
     // Rebuild the columns only when what they show has changed. The time of a
     // read is shown for a bot that was not read; for the others only whether
     // they were read at all matters.
-    const next = JSON.stringify([view, phone.matches, snapshot.bots.map((bot) =>
+    const next = JSON.stringify([view, phone.matches, snapshot.projects.names, snapshot.bots.map((bot) =>
       [bot.key, bot.name, bot.machine, bot.mark, bot.error, bot.stale ? bot.readAt : bot.readAt !== null, bot.items])]);
     if (next !== drawn) {
       drawn = next;
       const faces = botFaces(snapshot.bots);
-      const columns = view === 'bot' ? botColumns(snapshot.bots, faces) : statusColumns(snapshot.bots, faces);
+      const columns = { status: statusColumns, bot: botColumns, project: projectColumns }[view](snapshot.bots, faces);
       // The card the keyboard is on is built again with the others: the focus goes to its new one.
       const focused = document.activeElement && document.activeElement.closest('#board .card');
       const picked = pickedNumber(); // and a number that is selected is selected again in its new card
@@ -304,12 +346,11 @@
 
   function setView(next) {
     view = next;
-    history.replaceState(history.state, '', next === 'bot' ? '#bot' : location.pathname);
+    history.replaceState(history.state, '', next === VIEWS[0] ? location.pathname : '#' + next);
     draw();
     $('board').scrollLeft = 0; // other columns: start at the first
   }
-  $('view-status').addEventListener('click', () => setView('status'));
-  $('view-bot').addEventListener('click', () => setView('bot'));
+  VIEWS.forEach((name) => $('view-' + name).addEventListener('click', () => setView(name)));
   phone.addEventListener('change', draw); // a phone turned on its side, a window made narrow
 
   // ---- what is inside one item: the card that is open ----

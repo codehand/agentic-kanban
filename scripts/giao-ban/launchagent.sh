@@ -7,12 +7,17 @@
 #   scripts/giao-ban/launchagent.sh runs-on <address>
 #                                               show the runs of a tool on another machine, read at that address
 #   scripts/giao-ban/launchagent.sh runs-off    stop reading them, and forget the last ones
+#   scripts/giao-ban/launchagent.sh projects-on <file>
+#                                               take the projects of the view by project from the table in that file
+#   scripts/giao-ban/launchagent.sh projects-off
+#                                               use no table any more; the file is left as it is
 #   scripts/giao-ban/launchagent.sh off         stop it, and keep it off after a restart
 #   scripts/giao-ban/launchagent.sh remove      stop it, delete the LaunchAgent and its log
 #
 # `install` also switches a board that is `off` on again, and picks up a new
-# build or a new port. A phone that was switched on stays on, and so does the
-# address of `runs-on`. It needs the built board: run `pnpm build` first.
+# build or a new port. A phone that was switched on stays on, and so do the
+# address of `runs-on` and the file of `projects-on`.
+# It needs the built board: run `pnpm build` first.
 #
 # The LaunchAgent runs `node dist/giao-ban/main.js` from this checkout, starts
 # it again when it stops, and writes its log to ~/Library/Logs/<label>.log.
@@ -47,6 +52,13 @@
 # board keeps the last numbers it read in
 #     ~/Library/Application Support/giao-ban/runs-<port>.json
 # for the user alone; `runs-off` and `remove` delete that file.
+#
+# The table of projects. `projects-on <file>` writes the whole path of the
+# file into the LaunchAgent as GIAO_BAN_PROJECTS_FILE: the view by project
+# then takes the names of its sections and their order from that file (its
+# shape is in the README). The board reads the file again by itself when it
+# changes. The file is the owner's: no command of this script writes to it or
+# deletes it.
 #
 # Env (optional):
 #   GIAO_BAN_PORT      port on 127.0.0.1 (default 4780)
@@ -131,6 +143,18 @@ runs_address() {
     try { url = new URL(process.argv[1].trim()) } catch { process.exit(1) }
     if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash) process.exit(1)
     console.log(url.href)
+  ' -- "$1"
+}
+
+# The file $1 as the board takes it for GIAO_BAN_PROJECTS_FILE (projects.ts): its whole path.
+# Fails when there is no such file, and for a path with a backslash or a line break in it,
+# which a line of the plist would not carry as it is.
+projects_path() {
+  "$NODE_BIN" -e '
+    const file = require("path").resolve(process.argv[1])
+    if (process.argv[1] === "" || /[\\\x00-\x1f]/.test(file)) process.exit(1)
+    try { if (!require("fs").statSync(file).isFile()) process.exit(1) } catch { process.exit(1) }
+    console.log(file)
   ' -- "$1"
 }
 
@@ -401,11 +425,13 @@ install() {
   [ -f "$REPO/dist/giao-ban/main.js" ] || { echo "The board is not built yet: run \`pnpm build\` in $REPO first." >&2; exit 1; }
   [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "GIAO_BAN_PORT must be a number." >&2; exit 1; }
 
-  # The phone stays as it was: on when the plist holds the names. So does the address of the runs.
-  local hosts old_port phone="" runs
+  # The phone stays as it was: on when the plist holds the names. So do the address of the runs
+  # and the file of the projects.
+  local hosts old_port phone="" runs projects
   hosts="$(plist_value GIAO_BAN_EXTRA_HOSTS)"
   old_port="$(plist_value GIAO_BAN_PORT)"
   runs="$(plist_value GIAO_BAN_RUNS_URL)"
+  projects="$(plist_value GIAO_BAN_PROJECTS_FILE)"
   if [ -n "$hosts" ]; then
     if phone_ready "$PORT" "${old_port:-$PORT}"; then
       phone=1
@@ -444,9 +470,11 @@ install() {
   <dict>
     <key>GIAO_BAN_PORT</key><string>$PORT</string>
 PLIST
-    # As the script wrote them into the plist before: the names for the phone, the address of the runs.
+    # As the script wrote them into the plist before: the names for the phone, the address of the
+    # runs, the file of the projects.
     [ -z "$hosts" ] || echo "    <key>GIAO_BAN_EXTRA_HOSTS</key><string>$hosts</string>"
     [ -z "$runs" ] || echo "    <key>GIAO_BAN_RUNS_URL</key><string>$runs</string>"
+    [ -z "$projects" ] || echo "    <key>GIAO_BAN_PROJECTS_FILE</key><string>$projects</string>"
     if [ -n "${GIAO_BAN_ORCA_BIN:-}" ]; then
       echo "    <key>GIAO_BAN_ORCA_BIN</key><string>$(xml "$GIAO_BAN_ORCA_BIN")</string>"
     fi
@@ -559,6 +587,47 @@ runs_off() {
   fi
 }
 
+projects_on() {
+  [ -f "$PLIST" ] || { echo "The board is not installed yet: run \`$0 install\` first." >&2; exit 1; }
+  need_node
+  local file
+  if ! file="$(projects_path "${1:-}")"; then
+    {
+      echo "Nothing was changed: give the JSON file with the table of projects. There must be such a"
+      echo "file, and no backslash or line break in its path. For example:"
+      echo "    $0 projects-on ~/giao-ban-projects.json"
+    } >&2
+    exit 1
+  fi
+  PORT="$(plist_value GIAO_BAN_PORT)"
+  set_value GIAO_BAN_PROJECTS_FILE "$(xml "$file")"
+  # A board that runs must take the file; one that is off takes it with the next install.
+  if loaded; then
+    stop
+    start
+  fi
+  echo "The view by project takes its projects from that file. Change the file as you like: the board reads it again by itself."
+  echo "A table it cannot use is named in the log and on the page. Use no table again with: $0 projects-off"
+}
+
+projects_off() {
+  local was port
+  was="$(plist_value GIAO_BAN_PROJECTS_FILE)"
+  port="$(plist_value GIAO_BAN_PORT)"
+  PORT="${port:-$PORT}"
+  if [ -z "$was" ]; then
+    echo "The board was not using a table of projects."
+    return
+  fi
+  set_value GIAO_BAN_PROJECTS_FILE ""
+  # A board that runs must forget the table.
+  if loaded; then
+    stop
+    start
+  fi
+  echo "The board uses no table of projects any more. The file is left as it is."
+}
+
 off() {
   local hosts port
   hosts="$(plist_value GIAO_BAN_EXTRA_HOSTS)"
@@ -598,7 +667,9 @@ case "${1:-}" in
   phone-off) phone_off ;;
   runs-on) runs_on "${2:-}" ;;
   runs-off) runs_off ;;
+  projects-on) projects_on "${2:-}" ;;
+  projects-off) projects_off ;;
   off) off ;;
   remove) remove ;;
-  *) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

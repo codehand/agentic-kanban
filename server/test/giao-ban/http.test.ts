@@ -37,6 +37,7 @@ const snapshot: BoardSnapshot = {
   roster: { readAt: 1_800_000_000_000, error: null },
   away: [],
   unknownStatus: 0,
+  projects: { names: [], unread: null },
   bots: [
     {
       key: '["","bot-1"]',
@@ -46,7 +47,7 @@ const snapshot: BoardSnapshot = {
       readAt: 1_800_000_000_000,
       stale: false,
       error: null,
-      items: [{ id: 'item-1', number: 54, title: SECRET_TITLE, status: 'waiting', line: 'Đợi bản dựng', project: null, at: 1 }],
+      items: [{ id: 'item-1', number: 54, title: SECRET_TITLE, status: 'waiting', line: 'Đợi bản dựng', project: null, belongsTo: null, at: 1 }],
     },
   ],
 }
@@ -453,6 +454,7 @@ describe('the page', () => {
     expect(html.match(/<button\b[^>]*>[^<]*/g)).toEqual([
       '<button type="button" id="view-status" aria-pressed="true">Theo trạng thái',
       '<button type="button" id="view-bot" aria-pressed="false">Theo bot',
+      '<button type="button" id="view-project" aria-pressed="false">Theo project',
       '<button type="button" id="detail-close" class="close">Đóng ',
       '<button type="button" role="tab" id="tab-runs" aria-controls="panel-runs" aria-selected="false" tabindex="-1" hidden>',
       '<button type="button" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="true">Lịch sử',

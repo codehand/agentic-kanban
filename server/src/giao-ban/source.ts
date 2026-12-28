@@ -39,9 +39,21 @@ export interface SourceItem {
   line: string | null
   /** Only from something sure (a repository the item links to); null when unknown. */
   project: string | null
+  /** The repositories the item's links name, each once, in the order of the links: for the view by project. */
+  repos: string[]
+  /** The workers the item was handed to, in the order of its links: for the view by project. */
+  workers: ItemWorker[]
   /** Milliseconds since the epoch. */
   updatedAt: number
   closedAt: number | null
+}
+
+/** A worker of an item, as far as the list of items tells: enough to ask where it runs. */
+export interface ItemWorker {
+  /** The handle to read it with (its newest run). Never leaves the server. */
+  ctx: string
+  /** True when it has ended. */
+  ended: boolean
 }
 
 /** Why a read failed: no answer in time, an answer that says no, or an answer that cannot be read. */
@@ -67,6 +79,21 @@ export interface BoardSource {
    * bot cannot be read.
    */
   listItems(bot: SourceBot, closedSince: number): Promise<SourceItem[]>
+}
+
+/**
+ * Where a worker runs: `repo` is the name of the repository its workspace
+ * belongs to, null for a workspace that is no repository. That does not
+ * change for as long as the worker exists.
+ */
+export interface WorkerPlace {
+  repo: string | null
+}
+
+/** Reads for the view by project: a few per round of the board, never for a page that waits. A source only reads. */
+export interface PlaceSource {
+  /** null: the source names no workspace for the worker (yet). Rejects with a SourceError when it cannot be read. */
+  workerPlace(machine: SourceMachine | null, ctx: string): Promise<WorkerPlace | null>
 }
 
 // ---- what is inside one item: read only while somebody has its card open ----

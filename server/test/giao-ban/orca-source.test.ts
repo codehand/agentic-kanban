@@ -14,14 +14,19 @@
  *    is read all the same;
  *  - failures: refused (the reason is read from stdout or from stderr),
  *    broken JSON, a command that hangs (killed, with what it started), a
- *    missing command, an answer for another bot.
+ *    missing command, an answer for another bot;
+ *  - for the view by project: the repositories of an item's links as a list,
+ *    its workers with the handle to ask them by and whether they have ended,
+ *    and where a worker runs: of its workspace the name of the repository's
+ *    folder and nothing else, read in the queue of the detail commands.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createOrcaSource, projectFromLinks, type OrcaSource } from '../../src/giao-ban/orca-source.js'
+import { createOrcaSource, projectFromLinks, repoOfWorkspace, reposFromLinks, type OrcaSource } from '../../src/giao-ban/orca-source.js'
 import { SourceError, type SourceBot } from '../../src/giao-ban/source.js'
-import { makeFakeOrca, item, type FakeOrca } from './fake-orca.js'
+import { makeFakeOrca, item, workerLink, type FakeOrca, type Scenario } from './fake-orca.js'
+import { token } from './made-up-tokens.js'
 
 const MAI: SourceBot = { id: 'bot-1', name: 'Mai', machine: null }
 const OTHER = { name: 'Máy phụ', on: 'May Phu' }
@@ -30,9 +35,9 @@ const DAY = 24 * 60 * 60 * 1000
 let fake: FakeOrca
 let source: OrcaSource
 
-function start(scenario: Parameters<typeof makeFakeOrca>[0], timeoutMs = 5000): void {
+function start(scenario: Parameters<typeof makeFakeOrca>[0], timeoutMs = 5000, detailTimeoutMs?: number): void {
   fake = makeFakeOrca(scenario)
-  source = createOrcaSource({ bin: fake.bin, timeoutMs })
+  source = createOrcaSource({ bin: fake.bin, timeoutMs, detailTimeoutMs })
 }
 
 afterEach(() => {
@@ -375,5 +380,160 @@ describe('a read that fails', () => {
   it('a command that is not there: failed', async () => {
     source = createOrcaSource({ bin: '/made/up/no-such-orca', timeoutMs: 2000 })
     expect((await failure(source.listBots())).reason).toBe('failed')
+  })
+})
+
+describe('for the view by project', () => {
+  const ID = '11111111-1111-4111-8111-111111111111'
+
+  it('the repositories of the links as a list: each once, in the order of the links', () => {
+    const pr = (ref: string) => ({ kind: 'pr', ref, pr: { ref } })
+    expect(
+      reposFromLinks([
+        { kind: 'url', ref: 'https://gitlab.com/nhom/kho-so-lieu' },
+        pr('acme/bang-viec#12'),
+        { kind: 'url', ref: 'https://github.com/acme/bang-viec' },
+        { kind: 'dispatch', ref: 'ctx_1', pr: { ref: 'acme/tro-choi#7' } },
+        { kind: 'url', ref: 'https://example.com/acme/khong-phai-kho' },
+      ]),
+    ).toEqual(['kho-so-lieu', 'bang-viec', 'tro-choi'])
+    expect(reposFromLinks([])).toEqual([])
+    expect(reposFromLinks(undefined)).toEqual([])
+    expect(reposFromLinks('https://github.com/acme/bang-viec')).toEqual([])
+  })
+
+  it('an item comes with the repositories of its links and with its workers: the newest handle, and whether it has ended', async () => {
+    start({
+      bots: [{ id: 'bot-1', name: 'Mai' }],
+      items: {
+        '|Mai': [
+          item({
+            uid: 'both',
+            links: [
+              { kind: 'url', ref: 'https://github.com/acme/bang-viec/issues/4' },
+              workerLink('ctx_first', { latest: 'ctx_newest', pr: { ref: 'acme/tro-choi#7' } }),
+              workerLink('ctx_running', { state: 'working', settledAt: null }),
+              { kind: 'automation', ref: 'ctx_timer', active: true, wakesAt: 1 },
+              { kind: 'pr', ref: 'acme/bang-viec#12', pr: { ref: 'acme/bang-viec#12' } },
+            ],
+            updatedAt: 3,
+          }),
+          // A handle that could be taken for a flag, or is no handle at all: left out, the rest is read.
+          item({
+            uid: 'odd',
+            links: [workerLink('--help'), workerLink('ctx 1'), workerLink(''), workerLink('ctx_ok', { latest: '-x' }), workerLink('x'.repeat(200)), { kind: 'dispatch' }, 'dispatch', null],
+            updatedAt: 2,
+          }),
+          item({ uid: 'plain', updatedAt: 1 }),
+        ],
+      },
+    })
+    const items = Object.fromEntries((await source.listItems(MAI, 0)).map((i) => [i.id, i]))
+    expect(items.both).toMatchObject({
+      project: 'bang-viec, tro-choi', // as before
+      repos: ['bang-viec', 'tro-choi'],
+      workers: [{ ctx: 'ctx_newest', ended: true }, { ctx: 'ctx_running', ended: false }],
+    })
+    expect(items.odd).toMatchObject({ project: null, repos: [], workers: [{ ctx: 'ctx_ok', ended: true }] })
+    expect(items.plain).toMatchObject({ project: null, repos: [], workers: [] })
+  })
+
+  it('of a workspace the name of the repository\'s folder, and nothing else of the path', () => {
+    expect(repoOfWorkspace(`${ID}::/Users/nguoi-dung-bia/orca/workspaces/bang-viec/nhanh-thu`)).toBe('bang-viec')
+    expect(repoOfWorkspace(`${ID}::/Users/nguoi-dung-bia/orca/projects/bang-viec`)).toBe('bang-viec')
+    expect(repoOfWorkspace(`${ID}::/home/nguoi-dung-bia/orca/workspaces/Kho Số Liệu/nhanh thu`)).toBe('Kho Số Liệu')
+    expect(repoOfWorkspace(`${ID}::/Users/nguoi-dung-bia/orca/projects/bang-viec/`)).toBe('bang-viec')
+    expect(repoOfWorkspace(`${ID}::C:\\Users\\nguoi-dung-bia\\orca\\workspaces\\bang-viec\\nhanh-thu`)).toBe('bang-viec')
+    // A repository that is itself called like one of Orca's folders.
+    expect(repoOfWorkspace(`${ID}::/Users/nguoi-dung-bia/orca/workspaces/orca/projects`)).toBe('orca')
+    expect(repoOfWorkspace(`${ID}::/Users/orca/orca/projects/workspaces`)).toBe('workspaces')
+
+    // No repository: a plain folder, a path that is laid out in another way, nothing at all.
+    for (const none of [
+      `folder:${ID}`,
+      'folder:/Users/nguoi-dung-bia/orca/workspaces/bang-viec/nhanh-thu',
+      '/Users/nguoi-dung-bia/orca/workspaces/bang-viec/nhanh-thu', // without the id before it
+      `${ID}::/Users/nguoi-dung-bia/viec/bang-viec`,
+      `${ID}::/Users/nguoi-dung-bia/orca/workspaces`,
+      `${ID}::/Users/nguoi-dung-bia/orca/workspaces/`,
+      `${ID}::/Users/nguoi-dung-bia/orca/khac/bang-viec`,
+      `${ID}::/Users/nguoi-dung-bia/xorca/projects/bang-viec`,
+      `${ID}::`,
+      '',
+    ]) {
+      expect([none, repoOfWorkspace(none)]).toEqual([none, null])
+    }
+    // A name that reads like a key, or is longer than a name is, is none.
+    expect(repoOfWorkspace(`${ID}::/Users/nguoi-dung-bia/orca/projects/${token('kho1')}`)).toBeNull()
+    expect(repoOfWorkspace(`${ID}::/Users/nguoi-dung-bia/orca/projects/${'k'.repeat(101)}`)).toBeNull()
+    expect(repoOfWorkspace(`${ID}::/Users/nguoi-dung-bia/orca/projects/${'k'.repeat(100)}`)).toBe('k'.repeat(100))
+  })
+
+  it('where a worker runs: one read of the worker, on its machine; of the answer the repository and nothing else', async () => {
+    start({
+      bots: [],
+      workers: {
+        '|ctx_repo': { live: true, show: { workspace: `${ID}::/Users/nguoi-dung-bia/orca/workspaces/bang-viec/nhanh-thu`, cwd: '/Users/nguoi-dung-bia/bi-mat', title: 'không được gửi' } },
+        'May Phu|ctx_repo': { live: false, show: { workspace: `${ID}::/home/nguoi-dung-bia/orca/projects/kho-so-lieu` } },
+        '|ctx_folder': { live: false, show: { workspace: `folder:${ID}` } },
+        '|ctx_none': { live: false, show: { workspace: null } },
+        '|ctx_silent': { live: false },
+        '|ctx_odd': { live: false, show: { workspace: { path: '/Users/nguoi-dung-bia/orca/projects/bang-viec' } } },
+      },
+    })
+    expect(await source.workerPlace(null, 'ctx_repo')).toEqual({ repo: 'bang-viec' })
+    expect(await source.workerPlace(OTHER, 'ctx_repo')).toEqual({ repo: 'kho-so-lieu' })
+    // A workspace that is no repository: said as such. No workspace (yet): nothing is said.
+    expect(await source.workerPlace(null, 'ctx_folder')).toEqual({ repo: null })
+    expect(await source.workerPlace(null, 'ctx_none')).toBeNull()
+    expect(await source.workerPlace(null, 'ctx_silent')).toBeNull()
+    expect(await source.workerPlace(null, 'ctx_odd')).toBeNull()
+    expect(fake.calls().map((call) => call.args).slice(0, 2)).toEqual([
+      ['orchestration', 'worker-show', '--dispatch', 'ctx_repo', '--json'],
+      ['orchestration', 'worker-show', '--dispatch', 'ctx_repo', '--json', '--environment', 'May Phu'],
+    ])
+    expect(fake.calls()).toHaveLength(6)
+  })
+
+  it('a handle that is none of Orca is refused before any command runs', async () => {
+    start({ bots: [] })
+    for (const ctx of ['--help', '-x', 'ctx 1', '', 'ctx_1\n--json', 'x'.repeat(200), '../ctx']) {
+      expect([ctx, (await failure(source.workerPlace(null, ctx))).reason]).toEqual([ctx, 'failed'])
+    }
+    expect(fake.calls()).toEqual([])
+  })
+
+  it('a worker Orca does not know, an answer that cannot be read, a machine that does not answer: a failed read', async () => {
+    start(
+      { bots: [], workers: { '|ctx_broken': { mode: 'garbage' }, '|ctx_refused': { mode: 'fail' }, 'May Phu|ctx_hang': { mode: 'hang' } } },
+      5000,
+      400,
+    )
+    expect(await failure(source.workerPlace(null, 'ctx_unknown'))).toMatchObject({ reason: 'failed', code: 'dispatch_not_found' })
+    expect((await failure(source.workerPlace(null, 'ctx_refused'))).reason).toBe('failed')
+    expect((await failure(source.workerPlace(null, 'ctx_broken'))).reason).toBe('bad-output')
+    // The short time limit of the detail commands, not that of the board's own reads.
+    const started = Date.now()
+    expect((await failure(source.workerPlace(OTHER, 'ctx_hang'))).reason).toBe('timeout')
+    expect(Date.now() - started).toBeLessThan(4000)
+  })
+
+  it('is read in the queue of the detail commands: two at a time per machine, together with what an open card reads', async () => {
+    const workers: Scenario['workers'] = {}
+    for (let n = 0; n < 4; n++) workers[`|ctx_m${n}`] = { live: false, show: { workspace: `${ID}::/Users/nguoi-dung-bia/orca/projects/bang-viec` } }
+    start({ bots: [], workers, slowMs: 300 })
+    const started = Date.now()
+    const places = await Promise.all([
+      source.workerPlace(null, 'ctx_m0'),
+      source.showWorker(null, 'ctx_m1'), // what a card that is open reads
+      source.workerPlace(null, 'ctx_m2'),
+      source.workerPlace(null, 'ctx_m3'),
+    ])
+    expect(places[0]).toEqual({ repo: 'bang-viec' })
+    // Four reads of 0.3 s, two at a time: two rounds. All at once would take one.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(600)
+    const spans = fake.spans()
+    expect(spans).toHaveLength(4)
+    expect(Math.max(...spans.map((span) => spans.filter((other) => other.start <= span.start && span.start < other.end).length))).toBeLessThanOrEqual(2)
   })
 })
