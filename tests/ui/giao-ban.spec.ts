@@ -56,7 +56,8 @@
  *
  * The view by project (the fifth part): a third button after 'Theo bot',
  * pressed, kept in the address and reached by the keyboard like the other
- * two; one list at every width, a row per project that opens and closes, with
+ * two; one list as wide as the page, its cards in up to three columns, a row
+ * per project that opens and closes, with
  * the number of its cards and how many have which status; first the projects
  * that need the owner, open at the start, then the others, each part in the
  * order the server gives and the cards without a project last; projects with
@@ -730,22 +731,14 @@ test.describe('Giao ban board', () => {
       expect(new Set(seen.lefts.filter((left) => left > 0)).size).toBe(1);
       expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
       expect(seen.boardWidth).toBeLessThanOrEqual(seen.boardRoom);
-      // Every row is as wide as the list, up to 960 px; the cards of an open one stand below each other.
+      // Every row is as wide as the page; how the cards of an open one stand is a test of its own, by project.
       const wide = await page.evaluate(() => {
         const board = document.getElementById('board')!;
         const style = getComputedStyle(board);
         const room = board.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-        const cards = [...document.querySelectorAll('.card')].filter((card) => card.getClientRects().length > 0).map((card) => card.getBoundingClientRect());
-        return {
-          room: Math.min(960, room),
-          rows: [...document.querySelectorAll('.rows > section.col')].map((col) => col.getBoundingClientRect().width),
-          cardLefts: new Set(cards.map((card) => Math.round(card.left))).size,
-          cardTops: cards.map((card) => Math.round(card.top)),
-        };
+        return { room, rows: [...document.querySelectorAll('.rows > section.col')].map((col) => col.getBoundingClientRect().width) };
       });
       expect(wide.rows).toEqual(wide.rows.map(() => wide.room));
-      expect(rising(wide.cardTops)).toBe(true);
-      if (wide.cardTops.length > 0) expect(wide.cardLefts).toBe(1);
       for (const px of await heights(page, '.row:visible')) expect(px).toBeGreaterThanOrEqual(44);
       if (touch) for (const px of await heights(page, '.all')) expect(px).toBeGreaterThanOrEqual(44);
       expect(await outOfPlace(page)).toEqual({ numbers: 0, cards: 0, squeezed: 0 });
@@ -3762,6 +3755,126 @@ test.describe('Giao ban board: the view by project', () => {
       }
     });
   }
+
+  /**
+   * The open rows with cards, in the order of the page: how many cards stand in each line, and what is
+   * wrong with where they stand. The cards must fill the lines in the order of the page, left to right.
+   */
+  async function linesOfCards(page: Page) {
+    return page.evaluate(() => {
+      const wrong: string[] = [];
+      const near = (a: number, b: number) => Math.abs(a - b) <= 0.5;
+      const groups = [...document.querySelectorAll('.rows .group:not(.finished) > .inside:not([hidden])')].filter((list) => list.getClientRects().length > 0);
+      const lines = groups.map((list) => {
+        const style = getComputedStyle(list);
+        const box = list.getBoundingClientRect();
+        const left = box.left + parseFloat(style.paddingLeft);
+        const right = box.right - parseFloat(style.paddingRight);
+        const rows: { card: DOMRect; foot: DOMRect; above: DOMRect }[][] = [];
+        for (const node of list.querySelectorAll('.card')) {
+          const who = node.querySelector('.who')!;
+          const foot = document.createRange(); // what the last line holds, without the room above it
+          foot.selectNodeContents(who);
+          const one = { card: node.getBoundingClientRect(), foot: foot.getBoundingClientRect(), above: who.previousElementSibling!.getBoundingClientRect() };
+          const line = rows.at(-1);
+          if (line && near(line[0]!.card.top, one.card.top)) line.push(one);
+          else rows.push([one]);
+        }
+        rows.forEach((line, nth) => {
+          const say = (what: string) => wrong.push(`${list.previousElementSibling!.textContent}, line ${nth + 1}: ${what}`);
+          if (!near(line[0]!.card.left, left)) say('does not begin at the left');
+          if (line.length === rows[0]!.length && !near(line.at(-1)!.card.right, right)) say('a full line leaves room at the right');
+          if (line.some((one) => !near(one.card.width, line[0]!.card.width))) say('not equally wide');
+          if (line.some((one) => !near(one.card.height, line[0]!.card.height))) say('not equally high');
+          if (line.some((one) => !near(one.card.bottom - one.foot.bottom, 13))) say('the last row of a card is not at its bottom'); // 12 px and the border
+          const gaps = line.map((one) => one.foot.top - one.above.bottom);
+          if (!near(Math.min(...gaps), 8)) say(`${Math.min(...gaps)} px above the last row of the fullest card`);
+          line.slice(1).forEach((one, at) => { if (!near(one.card.left - line[at]!.card.right, 8)) say('not 8 px beside each other'); });
+          if (nth > 0 && !near(line[0]!.card.top - rows[nth - 1]![0]!.card.bottom, 8)) say('not 8 px below the line before');
+        });
+        return rows.map((line) => line.length);
+      });
+      return { lines, wrong };
+    });
+  }
+
+  /** Seven cards, two, one, and four that are done: the same in a bot and in a project of its own. Long and short texts and numbers. */
+  function sevenTwoOneFour(): BoardSnapshot {
+    const long = 'Đợi người ở kho gửi lại danh sách đã sửa, rồi so từng dòng với sổ cũ trước khi nhập vào máy và báo cho mọi người cùng biết';
+    const some = (name: string, count: number, status: BoardItem['status']) =>
+      bot(name, Array.from({ length: count }, (_, n) =>
+        item(status, n % 3 === 1 ? `Việc ${n + 1} của ${name}, với một cái tên dài hơn hẳn các việc đứng bên cạnh nó` : `Việc ${n + 1} của ${name}`, {
+          number: [7, 1234, 348][n % 3]!, line: n % 3 === 0 ? long : null, project: 'kho-sach-cu', belongsTo: `phan-${name}`,
+        })), { machine: 'Máy phụ' });
+    return snapshotOf([some('An', 7, 'waiting'), some('Bình', 2, 'in_progress'), some('Chi', 1, 'needs_you'), some('Dung', 4, 'done')]);
+  }
+
+  /** The cards of these rows (one, seven, two, and behind the last row four) in lines of at most `columns`, behind the last row `behind`. */
+  const inLinesOf = (most: number, behind: number) => [[1, most], [7, most], [2, most], [4, behind]].map(([cards, columns]) => {
+    const full = Array<number>(Math.floor(cards! / columns!)).fill(columns!);
+    return cards! % columns! > 0 ? [...full, cards! % columns!] : full;
+  });
+
+  // [the window, columns, columns with the detail open; on a phone it covers the list]. What is behind the
+  // last row has 26 px less, so near a limit it has a column less: at 1440 px beside the detail.
+  for (const [width, columns, beside, behind] of [[390, 1, null, null], [1280, 2, 1, 1], [1440, 3, 2, 1], [1920, 3, 3, 3], [2560, 3, 3, 3]] as const) {
+    test(`${width} px wide: the list takes the page, the cards of a row stand in ${columns} column(s)${beside ? `, ${beside} beside the detail` : ''}, equally high in a line`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      current = sevenTwoOneFour();
+      for (const view of ['bot', 'project'] as const) {
+        await show(page, view);
+        await openAllRows(page);
+        const check = async (most: number, last: number) => {
+          expect(await linesOfCards(page)).toEqual({ lines: inLinesOf(most, last), wrong: [] });
+          expect(await textsThatCollide(page)).toEqual([]);
+          expect(await outOfPlace(page)).toEqual({ numbers: 0, cards: 0, squeezed: 0 });
+          const seen = await layout(page);
+          expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
+          expect(seen.boardWidth).toBeLessThanOrEqual(seen.boardRoom);
+          // The rows stay below each other, also those behind the last one.
+          expect(rising(seen.tops)).toBe(true);
+          const list = (await page.locator('.rows > .group').first().boundingBox())!;
+          const { board } = await places(page);
+          const side = width <= 640 ? 12 : 20;
+          expect(Math.abs(list.x - (board.left + side))).toBeLessThanOrEqual(0.5);
+          expect(Math.abs(list.x + list.width - (board.right - side))).toBeLessThanOrEqual(0.5);
+        };
+        await check(columns, columns);
+        if (beside === null) continue;
+        await openCard(page, 'Việc 3 của An');
+        const { board, detail } = await places(page);
+        expect(board.right).toBeLessThanOrEqual(detail.left);
+        await check(beside, behind);
+        expect(await violations(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(panel(page)).toBeHidden();
+      }
+    });
+  }
+
+  test('at every width between, with the detail and without, the cards fill their lines and there are never more than three columns', async ({ page }) => {
+    current = sevenTwoOneFour();
+    await show(page, 'project');
+    await openAllRows(page);
+    for (const open of [false, true]) {
+      if (open) await openCard(page, 'Việc 3 của An');
+      let before = 1;
+      for (let width = 641; width <= 2600; width += 53) {
+        await page.setViewportSize({ width, height: 900 });
+        const { lines, wrong } = await linesOfCards(page);
+        const columns = lines[1]![0]!;
+        const behind = lines[3]![0]!;
+        expect([width, wrong, lines]).toEqual([width, [], inLinesOf(columns, behind)]);
+        expect([columns, columns - 1]).toContain(behind);
+        expect(columns).toBeGreaterThanOrEqual(before); // a wider window never has fewer
+        expect(columns).toBeLessThanOrEqual(3);
+        expect(await textsThatCollide(page)).toEqual([]);
+        expect(await outOfPlace(page)).toEqual({ numbers: 0, cards: 0, squeezed: 0 });
+        before = columns;
+      }
+      expect(before).toBe(3);
+    }
+  });
 
   test('360 px wide: M with three digits stands beside the longest status, and a number without room there goes below it', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
