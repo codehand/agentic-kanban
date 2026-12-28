@@ -3689,6 +3689,100 @@ test.describe('Giao ban board: the view by project', () => {
     });
   }
 
+  /**
+   * The texts of a card's last row that run into each other, or out of their card. The words themselves
+   * are measured, not their boxes: a text that does not wrap can be wider than the box it is in.
+   */
+  async function textsThatCollide(page: Page): Promise<string[]> {
+    return page.evaluate(() =>
+      [...document.querySelectorAll('.card .who')].flatMap((who) => {
+        const card = who.closest('.card')!.getBoundingClientRect();
+        const texts: { text: string; lines: DOMRect[] }[] = [];
+        const walker = document.createTreeWalker(who, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(walker.currentNode);
+          texts.push({ text: walker.currentNode.textContent!, lines: [...range.getClientRects()] });
+        }
+        const meet = (a: DOMRect, b: DOMRect) =>
+          Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+        const out = texts.filter((t) => t.lines.length === 0 || t.lines.some((line) => line.left < card.left - 0.5 || line.right > card.right + 0.5));
+        return [
+          ...out.map((t) => `${who.textContent}: '${t.text}' is out of the card or not in sight`),
+          ...texts.flatMap((a, at) => texts.slice(at + 1)
+            .filter((b) => a.lines.some((x) => b.lines.some((y) => meet(x, y))))
+            .map((b) => `${who.textContent}: '${a.text}' and '${b.text}'`)),
+        ];
+      }));
+  }
+
+  /** Short and long names, one of them not read, each with every status and with numbers of one to four digits, in `sections` projects. */
+  function everyFoot(sections: number): BoardSnapshot {
+    const statuses = ['planned', 'in_progress', 'waiting', 'needs_you', 'done'] as const;
+    let nth = 0;
+    const items = () => [7, 54, 348, 1234].flatMap((number) => statuses.map((status) => {
+      nth += 1;
+      return item(status, `Việc thử ${nth}`, { number, project: `kho-${nth % sections}`, belongsTo: `du-an-${nth % sections}` });
+    }));
+    const far = { machine: 'Máy phụ' };
+    return snapshotOf([
+      bot('Mai', items()),
+      bot('Hoa', items(), far),
+      bot('Linh', items(), far),
+      bot('Người gác thư viện ban đêm', items(), far),
+      bot('Nguyễnthịhoànganhthư', items(), { ...far, stale: true, error: 'timeout', readAt: NOW - 5 * MINUTE }),
+    ], { state: 'partial' });
+  }
+
+  // With 11 projects the columns are at their narrowest from 1100 to 1920 px, and nearly so at 2560;
+  // with 8 they just fit in 1920 px. The five columns by status and by bot are at their narrowest
+  // at 1100 px. On a phone there is one column.
+  for (const scheme of ['light', 'dark'] as const) {
+    test(`${scheme}: no text in the last row of a card runs into another, whatever the name, the status, the number and the window`, async ({ browser }) => {
+      const context = await browser.newContext({ colorScheme: scheme });
+      const page = await context.newPage();
+      try {
+        for (const [view, sections] of [['project', 8], ['project', 11], ['status', 11], ['bot', 11]] as const) {
+          current = everyFoot(sections);
+          await show(page, view);
+          // Every card in sight, also those behind '+N việc nữa'; they stay so when the window changes.
+          await page.locator('.more').evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).click()));
+          for (const width of [360, 390, 1100, 1280, 1440, 1920, 2560]) {
+            await page.setViewportSize({ width, height: 900 });
+            await expect(page.locator('.card:visible')).toHaveCount(100);
+            expect.soft(await textsThatCollide(page), `${view}, ${sections} projects, ${width} px`).toEqual([]);
+            expect(await outOfPlace(page)).toEqual({ numbers: 0, cards: 0, squeezed: 0 });
+            const seen = await layout(page);
+            expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
+            if (width <= 640) expect(seen.boardWidth).toBeLessThanOrEqual(seen.boardRoom);
+          }
+          expect(await violations(page)).toEqual([]);
+        }
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  test('three letters and M with three digits: the number stays beside the status in the narrowest column; the other views keep their 210 px', async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 900 });
+    current = snapshotOf([
+      ...eightBots(true).bots,
+      bot('Kim', [item('done', 'Đếm lại sách trong kho', { number: 348, belongsTo: 'so-kho' })], { machine: 'Máy phụ' }),
+    ]);
+    await show(page, 'project');
+    const row = await cardOf(page, 'Đếm lại sách trong kho').locator('.who').evaluate((who) => {
+      const status = who.querySelector('.st')!.getBoundingClientRect(); // as wide as its words: they do not wrap
+      const number = who.querySelector('.num')!.getBoundingClientRect();
+      return { beside: number.top < status.bottom, gap: number.left - status.right };
+    });
+    expect(row.beside).toBe(true);
+    expect(row.gap).toBeGreaterThanOrEqual(7.5);
+    await viewButton(page, 'bot').click();
+    await expect(viewButton(page, 'bot')).toHaveAttribute('aria-pressed', 'true');
+    expect(await page.locator('section.col').first().evaluate((col) => col.getBoundingClientRect().width)).toBe(210);
+  });
+
   // The pictures of the board in docs/ui/giao-ban/, with the made-up data of this file. Not a check: it runs only when asked to,
   // GIAO_BAN_PICTURES=docs/ui/giao-ban npx playwright test tests/ui/giao-ban.spec.ts -g "pictures of the board"
   test('pictures of the board, for the docs', async ({ browser }) => {
