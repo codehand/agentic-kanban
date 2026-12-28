@@ -120,6 +120,8 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
   padding: 0 20px 24px;
   overflow-x: auto;
 }
+/* By project: room for the longest status beside a number like M127. */
+.board:has(.who .st) { grid-auto-columns: minmax(224px, 1fr); }
 .col {
   min-width: 0;
   padding: 12px;
@@ -211,6 +213,7 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
   overflow-wrap: anywhere;
 }
 .card .who > span:nth-child(2) { flex: 1 1 5em; min-width: 0; } /* with less room than that the number goes below */
+.card .who > span:has(.st) { min-width: min-content; } /* the status does not wrap: a longer number goes below, not over it */
 .card .who .st { color: inherit; font-weight: inherit; } /* the status beside the bot, in the view by project */
 .card .who .old-word { flex-basis: 100%; color: var(--ev_warn); font-weight: 600; } /* a row of its own */
 
