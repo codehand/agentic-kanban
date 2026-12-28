@@ -163,7 +163,8 @@ and the end-to-end proof (`scripts/e2e-thin-client.sh`) are documented in
 
 "Giao ban" (the daily stand-up) is a read-only page that shows the work items
 of every Orca bot of one Mac, in Vietnamese: five columns by status (`Sắp làm`,
-`Đang làm`, `Đang đợi`, `Cần bạn`, `Xong 24 giờ`) or one column per bot.
+`Đang làm`, `Đang đợi`, `Cần bạn`, `Xong 24 giờ`), one column per bot, or one
+section per project ([below](#the-view-by-project)).
 
 It is a small server of its own (`server/src/giao-ban/`, page in `giao-ban/`),
 apart from the Task Hub above: no database, no token, and none of the hub's
@@ -172,8 +173,11 @@ build that module.
 
 - **Read only.** It runs two Orca commands, `orca bot list` and
   `orca bot item list`, every 30 seconds, and three more only while a card is
-  open ([below](#what-is-inside-a-card)). It creates, changes, answers and
-  closes nothing. If you say so, it also reads the runs of a tool from one
+  open ([below](#what-is-inside-a-card)). One of those three,
+  `orca orchestration worker-show`, is also run a few times after a round, to
+  learn in which repository a worker runs ([below](#the-view-by-project)). It
+  creates, changes, answers and closes nothing. If you say so, it also reads
+  the runs of a tool from one
   address of another machine ([below](#the-runs-of-a-tool-on-another-machine)).
 - **This Mac only**, unless you open it to your own tailnet for your phone
   ([below](#on-your-phone-tailscale)). It listens on `127.0.0.1` and has no
@@ -195,8 +199,8 @@ build that module.
   it opens the card. An item Orca gives no number for has a card without one.
 
 Pictures of the page, with made-up data: [`docs/ui/giao-ban/`](docs/ui/giao-ban/).
-The two named `numbers-…` show the numbers; the others were taken before the
-cards had them.
+The two named `project-…` show the view by project. The four named
+`detail-phone-…` were taken before the items had numbers.
 
 ### The number on a card
 `#54` is item 54 of this Mac. An item of another machine has a mark in place
@@ -223,6 +227,84 @@ for a while after a restart of the board during which Orca does not list such
 a machine at all, and when one of two machines with the very same name is
 away during a restart: the board cannot know of them then.
 
+### The view by project
+`Theo project`, the third button, shows the cards of the board in one section
+per project: its name, the number of its cards, and the cards in the order of
+a bot's column, each with its bot, its status and its number. The projects of
+your own table come first, in its order; then the projects that are not in
+it, by name; last `Chưa có project`, with every card that has none. Every
+card stands in exactly one section, and a project without cards has none. The
+other two views are as they were, with the repositories of an item's links on
+their cards.
+
+**Which project a card belongs to** is decided by the board's server, in this
+order. The first step that gives an answer wins:
+
+1. the repositories the item's links name (a pull request, an address at
+   GitHub or GitLab);
+2. the repository its workers run in: the folder in which Orca keeps the
+   checkouts of that repository;
+3. a repository name of your table that stands in the title;
+4. a key word of your table that stands in the title.
+
+- **A repository becomes a project with your table.** One that is not in the
+  table is a project of its own, under the repository's name (or the project
+  of the table that has that very name). Repository names are compared
+  without upper and lower case.
+- **Several projects in step 1 or 2 are no answer.** The title is asked next
+  (steps 3 and 4), and only when it has no answer either the first project
+  that was found is taken.
+- **Steps 3 and 4 read the title and nothing else**, so a card does not move
+  when its note changes. Upper and lower case are alike, and so are the two
+  ways Unicode has of writing a letter with its marks; accents count (`vuon`
+  is not `vườn`). Only whole words match: `tank` is not in `tanker`, a letter
+  or a digit of any language beside it is enough. When several match, the one
+  that starts first in the title wins, then the longest; the order of the
+  table plays no part in it. The name of a project is not looked for by
+  itself: put it among the key words when it should be.
+- **Step 2 asks Orca where a worker runs**, with
+  `orca orchestration worker-show`: once per worker, only for an item whose
+  links name no repository, at most 8 workers per machine after a round, in the
+  queue and with the time limit of the commands of an open card. The board's
+  own reads never wait for it: until the answer is there, the card stands
+  where the other steps put it. What was found is kept until the board
+  restarts, for the 2000 workers that were needed last. A worker that has no
+  workspace yet and a read that failed are asked again after 5 minutes; a
+  worker that has ended, 3 times at most. Of the answer only the name of the
+  repository's folder is taken: the path and Orca's handle of the worker
+  never leave the Mac.
+
+**The table** is a JSON file of your own, outside this checkout. The names in
+this one are made up:
+```json
+{ "projects": [
+  { "name": "Blue Garden", "repos": ["blue-garden", "garden-tools"], "words": ["blue garden", "greenhouse"] },
+  { "name": "Cookbook", "repos": ["cookbook"] }
+] }
+```
+`name` must be there; `repos` and `words` are lists that may be left out.
+Nothing else may stand in the file, and no name, no repository and no key
+word twice (upper and lower case alike).
+```bash
+scripts/giao-ban/launchagent.sh projects-on ~/giao-ban-projects.json   # take the projects from this file
+scripts/giao-ban/launchagent.sh projects-off                            # use no table; the file is left as it is
+```
+or `GIAO_BAN_PROJECTS_FILE` for a board started by hand. `install` keeps the
+setting. The file is yours: no command changes or deletes it, `projects-off`
+and `remove` neither.
+
+- **Change the file whenever you like.** The board looks at it again when the
+  page asks for its data, every 10 seconds: no restart is needed.
+- **Without a table** the view works with steps 1 and 2, and every repository
+  is a project under its own name.
+- **A file the board cannot use** (not there, larger than 128 KB, not JSON, not
+  in this shape, something twice) changes nothing: the last good table stays
+  in use, or none when there never was one. The log says once what is wrong,
+  naming a project by its place in the file and never by a word of it, and the
+  view by project says `Không đọc được bảng project, đang dùng bản trước.` The
+  rest of the board goes on as before.
+- **Names are text.** A name of the table is never put in the page as HTML.
+
 ### What is inside a card
 A click on a card (or Enter while it has the focus) opens the item: beside the
 board on a computer, over the whole screen on a phone. `Đóng`, Esc and the
@@ -243,7 +325,7 @@ browser's Back close it.
 While a card is open the page reads it again every 10 seconds, and keeps the
 tab, the place and what was opened.
 
-- **Orca is asked only while a card is open**, with `orca bot item show`,
+- **Orca is asked for it only while a card is open**, with `orca bot item show`,
   `orca orchestration worker-show` and `orca orchestration worker-read`: all
   reads. Pages that show the same card share one read, an answer is reused for
   8 seconds (a minute for a worker that has ended), at most two of these
@@ -473,6 +555,7 @@ in the tailnet from `tailscale status --json` (a short and a full one, say
 | `GIAO_BAN_ORCA_BIN` | the `orca` inside `/Applications/Orca.app` | The Orca command to read with. |
 | `GIAO_BAN_EXTRA_HOSTS` | none | Host names the board answers to besides `127.0.0.1` and `localhost`: plain names with commas, no port. `phone-on` sets it. A value that is not such a list stops the board at start. |
 | `GIAO_BAN_RUNS_URL` | none | The address at which another machine gives [the runs of a tool](#the-runs-of-a-tool-on-another-machine): `http` or `https`, without a name, a password, a `?` or a `#`. `runs-on` sets it. Anything else stops the board at start. |
+| `GIAO_BAN_PROJECTS_FILE` | none | The file with [the table of projects](#the-view-by-project): an absolute path. `projects-on` sets it. A file that cannot be used does not stop the board: the view by project says so. |
 | `GIAO_BAN_LABEL` | `com.agentic-kanban.giao-ban` | Label of the LaunchAgent (script only). |
 | `NODE` | first `node` on `PATH` | The Node the LaunchAgent runs (script only). |
 

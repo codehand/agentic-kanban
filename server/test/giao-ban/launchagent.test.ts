@@ -33,6 +33,10 @@
  *    its own options); `install` keeps it; `runs-off` takes it away; the
  *    numbers the board kept are deleted by `runs-off` and `remove`, and those
  *    of another board are not;
+ *  - `projects-on` writes the whole path of the file with the table of
+ *    projects into the LaunchAgent, and only of a file that is there;
+ *    `install` keeps it; `projects-off` takes it away; no command ever
+ *    changes or deletes the file, which is the owner's;
  *  - the LaunchAgent is written whole or not at all: when the new one cannot
  *    be written, whatever the reason, the old one stays as it is, byte for
  *    byte and with its mode, and the board runs on.
@@ -61,7 +65,7 @@ import {
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 vi.setConfig({ testTimeout: 90_000 })
@@ -112,6 +116,7 @@ interface Started {
   hosts: string | null
   orcaBin: string | null
   runsUrl: string | null
+  projectsFile: string | null
   cwd: string
 }
 
@@ -200,18 +205,22 @@ class Mac {
     if (there) symlinkSync(join(COMMANDS, 'tailscale'), join(this.bin, 'tailscale'))
   }
 
-  /** `command` may come with what follows it on the command line: 'runs-on http://…'. */
-  run(command: string, env: Record<string, string> = {}): Promise<{ code: number | string | null; out: string; err: string }> {
+  /**
+   * `command` may come with what follows it on the command line: 'runs-on http://…'. As a
+   * list it is the words themselves, for one with a space in it.
+   */
+  run(command: string | string[], env: Record<string, string> = {}): Promise<{ code: number | string | null; out: string; err: string }> {
     const all = { HOME: this.home, PATH: this.bin, NODE: process.execPath, GIAO_BAN_LABEL: LABEL, GIAO_BAN_PORT: String(this.port), ...env }
+    const words = typeof command === 'string' ? command.split(' ') : command
     return new Promise((done) => {
-      execFile('/bin/bash', [this.script, ...command.split(' ')], { env: all, encoding: 'utf8', timeout: 60_000 }, (error, out, err) =>
+      execFile('/bin/bash', [this.script, ...words], { env: all, encoding: 'utf8', timeout: 60_000 }, (error, out, err) =>
         done({ code: error ? (error.code ?? null) : 0, out, err }),
       )
     })
   }
 
   /** Run a command that must work; gives what it printed. */
-  async ok(command: string, env: Record<string, string> = {}): Promise<string> {
+  async ok(command: string | string[], env: Record<string, string> = {}): Promise<string> {
     const result = await this.run(command, env)
     expect([command, result.code, result.err]).toEqual([command, 0, ''])
     return result.out
@@ -347,7 +356,9 @@ describe('without the phone', () => {
   it('prints how it is used when no command is given', async ({ mac }) => {
     const { code, out } = await mac.run('')
     expect(code).toBe(2)
-    for (const command of ['install', 'phone-on', 'phone-off', 'runs-on <address>', 'runs-off', 'off', 'remove']) expect(out).toContain(`launchagent.sh ${command}`)
+    for (const command of ['install', 'phone-on', 'phone-off', 'runs-on <address>', 'runs-off', 'projects-on <file>', 'projects-off', 'off', 'remove']) {
+      expect(out).toContain(`launchagent.sh ${command}`)
+    }
     expect(out.trimEnd().endsWith('It needs the built board: run `pnpm build` first.')).toBe(true) // the head of the script, whole and no more
   })
 })
@@ -537,6 +548,149 @@ describe('the runs of a tool on another machine', () => {
     await mac.ok('runs-off')
     expect(mac.board()).toMatchObject({ hosts: NAMES, runsUrl: null })
     expect(mac.tailscale().serve).toEqual(entry(mac.port))
+  })
+})
+
+describe('the table of projects', () => {
+  const TABLE = '{ "projects": [ { "name": "Vườn Xanh", "repos": ["vuon-xanh"] } ] }\n'
+  /** A table of the owner's, somewhere in the home folder of this Mac. */
+  function tableIn(mac: Mac, name = 'bang-du-an.json'): string {
+    const file = join(mac.home, name)
+    writeFileSync(file, TABLE)
+    return file
+  }
+  const untouched = (file: string) => [existsSync(file) && readFileSync(file, 'utf8'), statSync(file).mtimeMs]
+
+  it('projects-on gives the board the file; install keeps it, also on a new port; projects-off takes it away; the file is never touched', async ({ mac }) => {
+    const file = tableIn(mac)
+    const before = untouched(file)
+    expect((await mac.run(`projects-on ${file}`)).err).toContain('The board is not installed yet')
+    await mac.ok('install')
+    const first = mac.board()!
+    expect(first.projectsFile).toBeNull()
+    expect(mac.plist()).not.toContain('GIAO_BAN_PROJECTS_FILE')
+
+    expect(await mac.ok(`projects-on ${file}`)).toContain('takes its projects from that file')
+    expect(mac.board()).toMatchObject({ port: mac.port, projectsFile: file, hosts: null, runsUrl: null })
+    expect(mac.board()!.pid).not.toBe(first.pid) // started again, with the file
+    expect(mac.plist()).toContain(`<key>GIAO_BAN_PROJECTS_FILE</key><string>${file}</string>`)
+
+    // A new version, a new port, off and on again: the file stays.
+    await mac.ok('install')
+    expect(mac.board()!.projectsFile).toBe(file)
+    mac.port = await freePort()
+    await mac.ok('install')
+    expect(mac.board()).toMatchObject({ port: mac.port, projectsFile: file })
+    await mac.ok('off')
+    await mac.ok('install')
+    expect(mac.board()!.projectsFile).toBe(file)
+
+    // Another file replaces the first.
+    const other = tableIn(mac, 'bang-khac.json')
+    const otherBefore = untouched(other)
+    await mac.ok(`projects-on ${other}`)
+    expect(mac.board()!.projectsFile).toBe(other)
+    expect(mac.plist()!.match(/GIAO_BAN_PROJECTS_FILE/g)).toHaveLength(1)
+
+    const running = mac.board()!.pid
+    expect(await mac.ok('projects-off')).toContain('uses no table of projects any more. The file is left as it is.')
+    expect(mac.board()).toMatchObject({ port: mac.port, projectsFile: null })
+    expect(mac.board()!.pid).not.toBe(running)
+    expect(mac.plist()).not.toContain('GIAO_BAN_PROJECTS_FILE')
+    const again = mac.board()!.pid
+    expect(await mac.ok('projects-off')).toContain('was not using a table of projects')
+    expect(mac.board()!.pid).toBe(again) // nothing to change: not started again
+
+    // Whatever was done, also remove: both files are as the owner left them.
+    await mac.ok(`projects-on ${file}`)
+    await mac.ok('remove')
+    expect([mac.plist(), untouched(file), untouched(other)]).toEqual([null, before, otherBefore])
+    expect(mac.calls()).toEqual([]) // and Tailscale has no part in any of it
+  })
+
+  it('projects-on takes a file that is there, and only that: it says so, and changes nothing else', async ({ mac }) => {
+    const file = tableIn(mac)
+    await mac.ok('install')
+    await mac.ok(`projects-on ${file}`)
+    const before = [mac.plist(), mac.board()!.pid]
+    mkdirSync(join(mac.home, 'thu-muc'))
+    writeFileSync(join(mac.home, 'co\\gach.json'), TABLE)
+    const refused = [
+      [],
+      [''],
+      [join(mac.home, 'khong-co.json')],
+      [join(mac.home, 'thu-muc')],
+      [join(mac.home, 'co\\gach.json')], // a backslash: a line of the plist would not carry it as it is
+      ['khong-co.json'],
+      // A word that node would take for an option of its own is the name of a file that is not there.
+      ['--help'],
+      ['-v'],
+      ['--'],
+      ['-e'],
+      ['--eval=process.exit(0)'],
+    ]
+    for (const words of refused) {
+      const { code, out, err } = await mac.run(['projects-on', ...words])
+      expect([words, code, out]).toEqual([words, 1, ''])
+      expect(err).toContain('Nothing was changed: give the JSON file with the table of projects')
+      expect(err.trim().split('\n')).toHaveLength(3) // the three lines of the script, and no word of node
+      expect([words, mac.plist(), mac.board()!.pid]).toEqual([words, ...before])
+    }
+    expect(mac.agentsFolder()).toEqual([`${LABEL}.plist`])
+  })
+
+  it('a path with a space, with signs that mean something in a plist, or given from where the file is, reaches the board whole and stays whole through install', async ({ mac }) => {
+    await mac.ok('install')
+    const odd = tableIn(mac, 'bảng dự án & <thử> $HOME `x` "y".json')
+    await mac.ok(['projects-on', odd])
+    expect(mac.board()!.projectsFile).toBe(odd)
+    expect(mac.plist()).toContain('bảng dự án &amp; &lt;thử&gt; $HOME `x` "y".json</string>')
+    await mac.ok('install')
+    await mac.ok('install')
+    expect(mac.board()!.projectsFile).toBe(odd)
+    expect(readFileSync(odd, 'utf8')).toBe(TABLE)
+
+    // A path from the folder the command is run in becomes the whole path.
+    const file = tableIn(mac)
+    await mac.ok(['projects-on', relative(process.cwd(), file)])
+    expect(mac.board()!.projectsFile).toBe(file)
+  })
+
+  it('a board that is off takes the file with the next install; the phone and the runs are not touched by it', async ({ mac }) => {
+    const file = tableIn(mac)
+    await mac.ok('install')
+    await mac.ok('phone-on')
+    await mac.ok('runs-on http://may-xuong.example/runs.json')
+    await mac.ok('off')
+    await mac.ok(`projects-on ${file}`)
+    expect(mac.board()).toBeNull() // not switched on by it
+    await mac.ok('install')
+    expect(mac.board()).toMatchObject({ hosts: NAMES, runsUrl: 'http://may-xuong.example/runs.json', projectsFile: file })
+    await mac.ok('runs-off')
+    await mac.ok('phone-off')
+    expect(mac.board()).toMatchObject({ hosts: null, runsUrl: null, projectsFile: file })
+    await mac.ok('phone-on')
+    await mac.ok('projects-off')
+    expect(mac.board()).toMatchObject({ hosts: NAMES, runsUrl: null, projectsFile: null })
+    expect(readFileSync(file, 'utf8')).toBe(TABLE)
+  })
+
+  it('when the LaunchAgent cannot be written, projects-on and projects-off leave it as it was, and the board runs on', async ({ mac }) => {
+    const file = tableIn(mac)
+    await mac.ok('install')
+    await mac.ok(`projects-on ${file}`)
+    const before = [mac.plist(), mac.board()!.pid]
+    mac.agentsFolder(0o555)
+    for (const command of [`projects-on ${tableIn(mac, 'bang-khac.json')}`, 'projects-off']) {
+      const { code, out, err } = await mac.run(command)
+      expect([command, code, out]).toEqual([command, 1, ''])
+      expect(err).toContain('The LaunchAgent could not be written')
+      expect([command, mac.plist(), mac.board()?.pid]).toEqual([command, ...before])
+    }
+    mac.agentsFolder(0o755)
+    expect(mac.agentsFolder()).toEqual([`${LABEL}.plist`])
+    await mac.ok('projects-off')
+    expect(mac.board()!.projectsFile).toBeNull()
   })
 })
 

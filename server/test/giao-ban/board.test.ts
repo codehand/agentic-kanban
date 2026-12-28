@@ -16,18 +16,26 @@
  *  - an item is found only while it is on the board, under its own bot;
  *  - the number of every item, in /api/board, and what stands before it: '#'
  *    on this Mac, letters of its name for another machine. Two machines never
- *    get the same letters, and a machine that is away changes nobody's.
+ *    get the same letters, and a machine that is away changes nobody's;
+ *  - the project of every item, for the view by project: in /api/board with
+ *    the sections in their order, from the links, from where the workers run
+ *    (asked of Orca after a round, a few at a time, on the machine of the
+ *    item, with the newest handle of the worker), and from the title with
+ *    the owner's table, which is read again when its file changes; a worker
+ *    that does not answer holds no round back; what Orca calls a worker and
+ *    where it runs never leave the server.
  */
 import { describe, it, expect, afterEach } from 'vitest'
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createBoard, machineMarks, type Board, type BoardBot, type BoardSnapshot } from '../../src/giao-ban/board.js'
 import { startBoardServer } from '../../src/giao-ban/http.js'
 import { createOrcaSource, type OrcaSource } from '../../src/giao-ban/orca-source.js'
+import { createProjects } from '../../src/giao-ban/projects.js'
 import type { BoardSource, SourceBot } from '../../src/giao-ban/source.js'
-import { makeFakeOrca, item, type FakeOrca, type Scenario } from './fake-orca.js'
+import { makeFakeOrca, item, workerLink, type FakeOrca, type Scenario } from './fake-orca.js'
 
 const HOUR = 60 * 60 * 1000
 // Every read starts a process. A calm pace keeps this file from taking the
@@ -640,4 +648,252 @@ describe('titles with HTML in them', () => {
     expect(snapshot.bots[0]!.name).toBe('<b>Mai</b>')
     expect(snapshot.bots[0]!.items[0]).toMatchObject({ title: hostile, line: '<i>đợi</i>' })
   })
+})
+
+describe('the project of every item', () => {
+  const TABLE = {
+    projects: [
+      { name: 'Vườn Xanh', repos: ['vuon-xanh'], words: ['nhà kính'] },
+      { name: 'Thư viện sách', repos: ['thu-vien-sach'], words: ['mã vạch'] },
+      { name: 'Sổ tay nấu ăn', repos: ['so-tay-nau-an'] },
+    ],
+  }
+  const linkTo = (repo: string) => ({ kind: 'url', ref: `https://github.com/ban-be/${repo}/issues/1` })
+  /** A workspace as Orca names it: an id, and the path of a checkout in the folder of its repository. */
+  const workspaceOf = (repo: string) => `11111111-1111-4111-8111-111111111111::/Users/nguoi-dung-bia/orca/workspaces/${repo}/nhanh-thu`
+  const runsIn = (repo: string, over: Record<string, unknown> = {}) => ({ live: false, show: { workspace: workspaceOf(repo) }, ...over })
+
+  /** Start a board that places its items; `table` goes into a file beside the made-up command, and is the setting. */
+  function startPlacing(
+    scenario: Scenario,
+    opts: { table?: unknown; detailTimeoutMs?: number; perRound?: number; retryMs?: number; endedTries?: number } = {},
+  ): { tableFile: string } {
+    fake = makeFakeOrca(scenario)
+    const tableFile = join(fake.dir, 'projects.json')
+    if (opts.table !== undefined) writeFileSync(tableFile, JSON.stringify(opts.table))
+    source = createOrcaSource({ bin: fake.bin, timeoutMs: 4000, detailTimeoutMs: opts.detailTimeoutMs })
+    const projects = createProjects({
+      source,
+      file: opts.table === undefined ? undefined : tableFile,
+      checkMs: 0,
+      perRound: opts.perRound,
+      retryMs: opts.retryMs,
+      endedTries: opts.endedTries,
+    })
+    board = createBoard({ source, projects, pollMs: POLL_MS, staleAfterMs: 60_000 })
+    board.start()
+    return { tableFile }
+  }
+
+  const placed = (snapshot: BoardSnapshot) => Object.fromEntries(snapshot.bots.flatMap((b) => b.items.map((i) => [i.title, i.belongsTo])))
+  /** The reads of where a worker runs, as the made-up command saw them. */
+  const shows = () => fake.calls().map((call) => call.args).filter((args) => args[1] === 'worker-show')
+  const rounds = (name: string) => fake.calls().filter((call) => call.args[2] === 'list' && call.args.includes(name)).length
+  /** These tests wait for several rounds, each of which starts a few processes: more time than the usual five seconds. */
+  const LONG = 30_000
+
+  it('/api/board gives every item its project and the sections in their order; the text of the other views stays', async () => {
+    startPlacing(
+      {
+        bots: [MAI, LAN],
+        items: {
+          '|Mai': [
+            item({ title: 'có liên kết', links: [linkTo('thu-vien-sach')], updatedAt: 9 }),
+            item({ title: 'worker chạy trong kho', links: [workerLink('ctx_a1')], updatedAt: 8 }),
+            item({ title: 'dựng nhà kính', updatedAt: 7 }),
+            item({ title: 'kho không có trong bảng', links: [linkTo('kho-anh')], updatedAt: 6 }),
+            item({ title: 'không có gì', updatedAt: 5 }),
+            item({ title: 'hai kho', links: [linkTo('so-tay-nau-an'), linkTo('kho-anh')], updatedAt: 4 }),
+          ],
+          'May Phu|Lan Anh': [item({ title: 'ở máy phụ', links: [workerLink('ctx_a1')], updatedAt: 3 })],
+        },
+        workers: { '|ctx_a1': runsIn('vuon-xanh'), 'May Phu|ctx_a1': runsIn('an-pha') },
+      },
+      { table: TABLE },
+    )
+    const all = { 'có liên kết': 'Thư viện sách', 'worker chạy trong kho': 'Vườn Xanh', 'dựng nhà kính': 'Vườn Xanh', 'kho không có trong bảng': 'kho-anh', 'không có gì': null, 'hai kho': 'Sổ tay nấu ăn', 'ở máy phụ': 'an-pha' }
+    await until((s) => s.bots.length === 2 && everyBotRead(s) && JSON.stringify(placed(s)) === JSON.stringify(all), LONG)
+
+    const server = await startBoardServer({
+      port: 0,
+      webDir: fileURLToPath(new URL('../../../giao-ban', import.meta.url)),
+      snapshot: board.snapshot,
+    })
+    try {
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/board`)
+      const text = await res.text()
+      const answer = JSON.parse(text) as BoardSnapshot
+      expect(placed(answer)).toEqual(all)
+      // The table's own order, then the others by name. No section for a project without an item.
+      expect(answer.projects).toEqual({ names: ['Vườn Xanh', 'Thư viện sách', 'Sổ tay nấu ăn', 'an-pha', 'kho-anh'], unread: null })
+      // What the cards of the other two views show is as it was: the repositories of the links, and nothing else.
+      expect(Object.fromEntries(answer.bots.flatMap((b) => b.items.map((i) => [i.title, i.project])))).toEqual({
+        'có liên kết': 'thu-vien-sach', 'worker chạy trong kho': null, 'dựng nhà kính': null, 'kho không có trong bảng': 'kho-anh',
+        'không có gì': null, 'hai kho': 'so-tay-nau-an, kho-anh', 'ở máy phụ': null,
+      })
+      // Of an item exactly these fields, and of a worker nothing: not its handle, not where it runs.
+      for (const one of answer.bots.flatMap((b) => b.items)) {
+        expect(Object.keys(one).sort()).toEqual(['at', 'belongsTo', 'id', 'line', 'number', 'project', 'status', 'title'])
+      }
+      for (const never of ['ctx_a1', 'nguoi-dung-bia', 'orca/workspaces', 'nhanh-thu', '11111111-1111']) expect(text).not.toContain(never)
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((done) => server.close(() => done()))
+    }
+
+    // Asked once per worker, on the machine of its item, and only where the links did not say it.
+    // (The two machines are read side by side: which of them asked first is open.)
+    expect(shows().sort((a, b) => a.length - b.length)).toEqual([
+      ['orchestration', 'worker-show', '--dispatch', 'ctx_a1', '--json'],
+      ['orchestration', 'worker-show', '--dispatch', 'ctx_a1', '--json', '--environment', 'May Phu'],
+    ])
+  }, LONG)
+
+  it('the worker is asked by its newest handle; a handle that is none of Orca never becomes an argument', async () => {
+    startPlacing({
+      bots: [MAI],
+      items: {
+        '|Mai': [
+          item({ title: 'chạy lại một lần', links: [workerLink('ctx_first', { latest: 'ctx_newest' })], updatedAt: 3 }),
+          item({ title: 'tên lạ', links: [workerLink('--help'), workerLink('ctx a'), workerLink('ctx_ok', { latest: '--environment' }), workerLink('x'.repeat(200))], updatedAt: 2 }),
+          item({ title: 'không phải worker', links: [{ kind: 'automation', ref: 'ctx_timer', active: true }], updatedAt: 1 }),
+        ],
+      },
+      workers: { '|ctx_newest': runsIn('vuon-xanh'), '|ctx_first': runsIn('thu-vien-sach'), '|ctx_ok': runsIn('kho-anh') },
+    })
+    const snapshot = await until((s) => everyBotRead(s) && placed(s)['tên lạ'] === 'kho-anh' && placed(s)['chạy lại một lần'] === 'vuon-xanh')
+    expect(placed(snapshot)).toEqual({ 'chạy lại một lần': 'vuon-xanh', 'tên lạ': 'kho-anh', 'không phải worker': null })
+    expect(shows().map((args) => args[3]).sort()).toEqual(['ctx_newest', 'ctx_ok']) // two at a time: either may be first
+  }, LONG)
+
+  it('a table that changes is in use without a restart; one that breaks leaves the last good one in use, and says so', async () => {
+    const { tableFile } = startPlacing(
+      { bots: [MAI], items: { '|Mai': [item({ title: 'có liên kết', links: [linkTo('thu-vien-sach')] }), item({ title: 'dựng nhà kính' })] } },
+      { table: TABLE },
+    )
+    expect((await until(everyBotRead)).projects).toEqual({ names: ['Vườn Xanh', 'Thư viện sách'], unread: null })
+
+    writeFileSync(tableFile, JSON.stringify({ projects: [{ name: 'Sách', repos: ['thu-vien-sach'] }, { name: 'Vườn', words: ['nhà kính'] }] }))
+    expect(board.snapshot().projects).toEqual({ names: ['Sách', 'Vườn'], unread: null })
+    expect(placed(board.snapshot())).toEqual({ 'có liên kết': 'Sách', 'dựng nhà kính': 'Vườn' })
+
+    writeFileSync(tableFile, '{ "projects": [ { "name": "Sách", ')
+    expect(board.snapshot().projects).toEqual({ names: ['Sách', 'Vườn'], unread: 'last' })
+    expect(board.snapshot().state).toBe('ok') // the board itself is as well as before
+  })
+
+  it('a board that places nothing: no item has a project, and there are no sections', async () => {
+    start({ bots: [MAI], items: { '|Mai': [item({ title: 'có liên kết', links: [linkTo('thu-vien-sach'), workerLink('ctx_a1')] })] }, workers: { '|ctx_a1': runsIn('vuon-xanh') } })
+    const snapshot = await until(everyBotRead)
+    expect([placed(snapshot), snapshot.projects]).toEqual([{ 'có liên kết': null }, { names: [], unread: null }])
+    expect(shows()).toEqual([])
+  })
+
+  it('a worker that does not answer holds no round back: the items are read as often, and the cards use what is known', async () => {
+    startPlacing(
+      {
+        bots: [MAI],
+        items: {
+          '|Mai': [
+            item({ title: 'worker không trả lời', links: [workerLink('ctx_hang')], updatedAt: 3 }),
+            item({ title: 'worker trả lời', links: [workerLink('ctx_ok')], updatedAt: 2 }),
+            item({ title: 'có liên kết', links: [linkTo('thu-vien-sach')], updatedAt: 1 }),
+          ],
+        },
+        workers: { '|ctx_hang': { mode: 'hang' }, '|ctx_ok': runsIn('vuon-xanh') },
+      },
+      { detailTimeoutMs: 20_000 },
+    )
+    const started = Date.now()
+    // Five more rounds while that read is still out: it has a time limit of 20 s.
+    await until((s) => everyBotRead(s) && rounds('Mai') >= 6 && placed(s)['worker trả lời'] === 'vuon-xanh', LONG)
+    expect(Date.now() - started).toBeLessThan(15_000)
+    const snapshot = board.snapshot()
+    expect(placed(snapshot)).toEqual({ 'worker không trả lời': null, 'worker trả lời': 'vuon-xanh', 'có liên kết': 'thu-vien-sach' })
+    expect([snapshot.state, bot(snapshot, 'Mai').stale]).toEqual(['ok', false])
+    // Asked once each: not again on every round.
+    expect(shows().map((args) => args[3]).sort()).toEqual(['ctx_hang', 'ctx_ok'])
+  }, LONG)
+
+  it('a few workers per round, and each of them once', async () => {
+    const workers: Scenario['workers'] = {}
+    const items = Array.from({ length: 6 }, (_, n) => {
+      workers[`|ctx_${n}`] = runsIn('vuon-xanh')
+      return item({ title: `việc ${n}`, links: [workerLink(`ctx_${n}`)] })
+    })
+    startPlacing({ bots: [MAI], items: { '|Mai': items }, workers }, { perRound: 2 })
+    // At every look: never more reads than two for each round that was started.
+    const known = (s: BoardSnapshot) => Object.values(placed(s)).filter((name) => name !== null).length
+    await until((s) => {
+      expect(shows().length).toBeLessThanOrEqual(2 * rounds('Mai'))
+      return known(s) === 6
+    }, LONG)
+    const needed = rounds('Mai')
+    expect(needed).toBeGreaterThanOrEqual(3)
+    // Two rounds later nothing was asked a second time.
+    await until(() => rounds('Mai') >= needed + 2, LONG)
+    expect(shows().map((args) => args[3]).sort()).toEqual(items.map((_, n) => `ctx_${n}`).sort())
+  }, LONG)
+
+  it('a read that fails is tried again later, and for a worker that has ended only a few times', async () => {
+    startPlacing(
+      {
+        bots: [MAI],
+        items: {
+          '|Mai': [
+            item({ title: 'đã xong', links: [workerLink('ctx_ended')], updatedAt: 2 }),
+            item({ title: 'đang chạy', links: [workerLink('ctx_running', { state: 'working', settledAt: null })], updatedAt: 1 }),
+          ],
+        },
+        workers: { '|ctx_ended': { mode: 'fail' }, '|ctx_running': { mode: 'fail' } },
+      },
+      { retryMs: 1, endedTries: 2 }, // "later" is the next round here
+    )
+    const times = (ctx: string) => shows().filter((args) => args[3] === ctx).length
+    await until(() => times('ctx_running') >= 5, LONG)
+    expect(times('ctx_ended')).toBe(2)
+    const snapshot = board.snapshot()
+    expect([placed(snapshot), snapshot.state]).toEqual([{ 'đã xong': null, 'đang chạy': null }, 'ok'])
+  }, LONG)
+
+  it('only for what is on the board, and not on a machine while it gives no answer', async () => {
+    const now = Date.now()
+    const scenario: Scenario = {
+      bots: [MAI, LAN],
+      items: {
+        '|Mai': [
+          item({ title: 'đang mở', links: [workerLink('ctx_open')], updatedAt: now }),
+          item({ title: 'xong hôm qua', status: 'done', closedAt: now - HOUR, links: [workerLink('ctx_done')], updatedAt: now - HOUR }),
+          item({ title: 'xong lâu rồi', status: 'done', closedAt: now - 30 * HOUR, links: [workerLink('ctx_old')], updatedAt: now - 30 * HOUR }),
+          item({ title: 'đã huỷ', status: 'canceled', closedAt: now, links: [workerLink('ctx_cancelled')], updatedAt: now }),
+        ],
+        'May Phu|Lan Anh': [item({ title: 'ở máy phụ', links: [workerLink('ctx_far', { state: 'working', settledAt: null })], updatedAt: now })],
+      },
+      // The worker of the other machine has no workspace yet: it is asked again, here with every round.
+      workers: { '|ctx_open': runsIn('vuon-xanh'), '|ctx_done': runsIn('vuon-xanh'), 'May Phu|ctx_far': { live: true, show: { workspace: null } } },
+    }
+    startPlacing(scenario, { retryMs: 1 })
+    const far = () => shows().filter((args) => args[3] === 'ctx_far').length
+    await until((s) => s.bots.length === 2 && far() >= 2 && placed(s)['xong hôm qua'] === 'vuon-xanh' && placed(s)['đang mở'] === 'vuon-xanh', LONG)
+    expect(new Set(shows().map((args) => args[3]))).toEqual(new Set(['ctx_open', 'ctx_done', 'ctx_far']))
+
+    // The machine stops answering: its items stay on the board, and it is not asked about their workers.
+    fake.set({ ...scenario, machines: { 'May Phu': 'fail' } })
+    await until((s) => bot(s, 'Lan Anh').stale, LONG)
+    const failedAt = rounds('Lan Anh')
+    await until(() => rounds('Lan Anh') >= failedAt + 1, LONG) // what an earlier round started has run by now
+    const before = far()
+    await until(() => rounds('Lan Anh') >= failedAt + 4, LONG)
+    expect(far()).toBe(before)
+    expect(placed(board.snapshot())['ở máy phụ']).toBeNull()
+
+    // It answers again, and the worker has its workspace: asked, and placed.
+    fake.set({ ...scenario, workers: { ...scenario.workers, 'May Phu|ctx_far': runsIn('vuon-xanh') } })
+    const snapshot = await until((s) => placed(s)['ở máy phụ'] === 'vuon-xanh', LONG)
+    expect(placed(snapshot)).toEqual({ 'đang mở': 'vuon-xanh', 'xong hôm qua': 'vuon-xanh', 'ở máy phụ': 'vuon-xanh' })
+    expect(far()).toBeGreaterThan(before)
+    // Never for an item that has left the board, and once for a worker whose repository was found.
+    const asked = shows().map((args) => args[3])
+    expect(asked.filter((ctx) => ctx !== 'ctx_far').sort()).toEqual(['ctx_done', 'ctx_open'])
+  }, LONG)
 })

@@ -31,6 +31,7 @@ import { insertTask } from '../../src/db/repositories/task.js'
 import { _clearClients, broadcastCreated, sseBus } from '../../src/api/stream.js'
 import { createBoard, type Board } from '../../src/giao-ban/board.js'
 import { startBoardServer } from '../../src/giao-ban/http.js'
+import { createProjects } from '../../src/giao-ban/projects.js'
 import type { BoardSource } from '../../src/giao-ban/source.js'
 
 const SRC = fileURLToPath(new URL('../../src', import.meta.url))
@@ -118,6 +119,8 @@ describe('a board at work next to a running hub', () => {
         status: 'needs_you',
         line: `Câu hỏi ${SENTINEL}?`,
         project: `du-an-${SENTINEL}`,
+        repos: [`kho-${SENTINEL}`], // the project of the view by project is made of it
+        workers: [],
         updatedAt: Date.now(),
         closedAt: null,
       },
@@ -173,7 +176,7 @@ describe('a board at work next to a running hub', () => {
       }
     })()
 
-    board = createBoard({ source, pollMs: 10 })
+    board = createBoard({ source, projects: createProjects({ source: { workerPlace: async () => null } }), pollMs: 10 })
     boardServer = await startBoardServer({ port: 0, webDir: join(ROOT, 'giao-ban'), snapshot: board.snapshot })
     boardUrl = `http://127.0.0.1:${(boardServer.address() as AddressInfo).port}`
     board.start()
@@ -194,7 +197,7 @@ describe('a board at work next to a running hub', () => {
     // The board has read the marked items several times over, and serves them itself.
     await expect
       .poll(async () => (await (await fetch(`${boardUrl}/api/board`)).text()).split(SENTINEL).length - 1, { timeout: 5000 })
-      .toBeGreaterThanOrEqual(6)
+      .toBeGreaterThanOrEqual(9) // its project among them, on the item and as a section
     await new Promise((done) => setTimeout(done, 100))
 
     // The stream is alive: an event of the hub itself comes through…

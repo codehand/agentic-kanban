@@ -19,7 +19,12 @@
  * Every item has a number, and each machine counts on its own. So a bot comes
  * with what stands before the numbers of its items: '#' on this Mac, letters
  * of the machine's name for another machine (machineMarks).
+ *
+ * For the view by project every item comes with the project it belongs to.
+ * That is decided in projects.ts; here its reads of Orca are started, after a
+ * round and never as a part of it.
  */
+import type { Projects } from './projects.js'
 import {
   SourceError,
   type BoardSource,
@@ -46,6 +51,8 @@ export interface BoardItem {
   status: Status
   line: string | null
   project: string | null
+  /** The project it stands under in the view by project (projects.ts); null when it has none. */
+  belongsTo: string | null
   /** When it was closed (done) or last changed (open), ms since the epoch. */
   at: number
 }
@@ -86,6 +93,12 @@ export interface BoardSnapshot {
   away: string[]
   /** Items left out because their status is not one the board knows (cancelled ones are not counted). */
   unknownStatus: number
+  /**
+   * For the view by project: the projects that have an item, in the order of
+   * their sections, and whether the table of projects cannot be read (the last
+   * good one is in use, or there is none); null when it was read or none is set.
+   */
+  projects: { names: string[]; unread: 'last' | 'none' | null }
   bots: BoardBot[]
 }
 
@@ -193,6 +206,8 @@ function closedLongAgo(item: SourceItem, at: number): boolean {
 
 export function createBoard(opts: {
   source: BoardSource
+  /** Which project an item belongs to. Without it no item has one. */
+  projects?: Projects
   pollMs?: number
   /**
    * A bot whose last good read is older than this is shown as old even
@@ -254,7 +269,9 @@ export function createBoard(opts: {
   }
 
   async function readMachine(machine: string): Promise<void> {
-    for (const state of [...bots.values()].filter((s) => machineOf(s.bot) === machine)) {
+    const states = [...bots.values()].filter((s) => machineOf(s.bot) === machine)
+    let read = false
+    for (const state of states) {
       if (stopped) return
       try {
         const items = await source.listItems(state.bot, now() - DONE_WINDOW_MS)
@@ -262,11 +279,18 @@ export function createBoard(opts: {
         state.items = items
         state.readAt = now()
         state.error = null
+        read = true
       } catch (err) {
         if (stopped) return // the read was cut off by the shutdown, not by a failure
         report(`items of ${state.bot.name}`, state.error, err)
         state.error = reasonOf(err)
       }
+    }
+    // Where the workers of the items on the board run, for the view by project. Only started
+    // here: the round does not wait for it, and a machine that gave no answer is not asked.
+    if (read) {
+      const onBoard = (item: SourceItem) => STATUSES.some((s) => s === item.status) && !closedLongAgo(item, now())
+      opts.projects?.learn(states[0]!.bot.machine, states.flatMap((state) => state.items.filter(onBoard)))
     }
   }
 
@@ -327,6 +351,7 @@ export function createBoard(opts: {
     const machines = new Map<string, SourceMachine>()
     for (const { bot } of bots.values()) if (bot.machine) machines.set(bot.machine.on, bot.machine)
     const marks = machineMarks([...machines.values()], away)
+    const shown: { made: BoardItem; machine: SourceMachine | null; item: SourceItem }[] = []
     const out = [...bots.entries()].map(([key, state]): BoardBot => {
       const { bot } = state
       const items: BoardItem[] = []
@@ -337,15 +362,18 @@ export function createBoard(opts: {
           continue
         }
         if (closedLongAgo(item, at)) continue
-        items.push({
+        const made: BoardItem = {
           id: item.id,
           number: item.number,
           title: item.title,
           status,
           line: item.line,
           project: item.project,
+          belongsTo: null,
           at: status === 'done' ? item.closedAt! : item.updatedAt,
-        })
+        }
+        items.push(made)
+        shown.push({ made, machine: bot.machine, item })
       }
       items.sort((a, b) => b.at - a.at)
       return {
@@ -358,6 +386,12 @@ export function createBoard(opts: {
         error: state.error,
         items,
       }
+    })
+
+    // All items at once: which sections there are is a matter of all of them.
+    const placed = opts.projects?.place(shown) ?? { of: [], names: [], unread: null }
+    placed.of.forEach((project, n) => {
+      shown[n]!.made.belongsTo = project
     })
 
     const notRead = out.filter((bot) => bot.stale).length
@@ -377,6 +411,7 @@ export function createBoard(opts: {
       roster: { readAt: rosterReadAt, error: rosterError },
       away,
       unknownStatus,
+      projects: { names: placed.names, unread: placed.unread },
       bots: out,
     }
   }
