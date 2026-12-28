@@ -1068,6 +1068,15 @@ test.describe('Giao ban board', () => {
         const box = node.getBoundingClientRect();
         if (inSight(node) && !node.matches('.said') && (box.right > board.right + 0.5 || box.left < board.left - 0.5)) wrong.push(`${node.className || node.tagName} is out of the board: ${node.textContent!.slice(0, 40)}`);
       });
+      // The dots of the table's head stand in one line, also when the words below some take two; so do the date and the number of a work.
+      const dots = [...document.querySelectorAll('.head .k .dot')].map((dot) => dot.getBoundingClientRect().top);
+      if (dots.some((top) => Math.abs(top - dots[0]!) > 0.5)) wrong.push(`the dots of the head: ${dots.join(' ')}`);
+      document.querySelectorAll('.work').forEach((work) => {
+        const [when, num] = ['.when', '.num'].map((part) => work.querySelector(part)?.getBoundingClientRect());
+        if (!when || !num || !inSight(work)) return;
+        const lower = when.top + when.height / 2 - num.top - num.height / 2;
+        if (Math.abs(lower) > 0.5) wrong.push(`the number stands ${lower} px above the middle of the date`);
+      });
       // The parts of a card and of a row, by their boxes: none over another, none out of its card.
       const parts = '.when, .num, .avatar, h3, .line, .who > .cut, .old-word, .name > .cut, .next > .cut, .next > .note, .n, .k';
       document.querySelectorAll('.card, .row, .head').forEach((whole) => {
@@ -1088,7 +1097,7 @@ test.describe('Giao ban board', () => {
   }
 
   // [width, height, columns by status in the first line, a touch screen]
-  const SIZES = [[360, 740, 1, true], [390, 844, 1, true], [560, 900, 2, false], [760, 900, 2, false], [860, 900, 3, false], [956, 440, 3, true], [1100, 800, 4, false], [1440, 900, 5, false], [1920, 1080, 5, false]] as const;
+  const SIZES = [[360, 740, 1, true], [390, 844, 1, true], [560, 900, 2, false], [700, 900, 2, false], [760, 900, 2, false], [860, 900, 3, false], [956, 440, 3, true], [1100, 800, 4, false], [1440, 900, 5, false], [1920, 1080, 5, false]] as const;
   for (const [width, height, columns, touch] of SIZES) {
     test(`${width}x${height}: every tab, folded and open: nothing scrolls sideways, nothing is cut or lies over another`, async ({ browser }) => {
       const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
@@ -3142,6 +3151,8 @@ test.describe('Giao ban board: the numbers of the items', () => {
     const page = await context.newPage();
     try {
       await page.goto(baseUrl);
+      // The browser lights up what was tapped, over everything and for a moment: not in the pictures compared below.
+      await page.evaluate(() => document.documentElement.style.setProperty('-webkit-tap-highlight-color', 'transparent'));
       const [x, y] = await middleOf(numberOn(page, COVER));
       await page.touchscreen.tap(x, y);
       // The engines differ: one selects the number with a tap, another gives the tap to the card. It is one of the two.
