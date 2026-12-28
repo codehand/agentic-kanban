@@ -14,19 +14,27 @@
   'use strict';
 
   const PAGE_POLL_MS = 10000; // how often the visible page asks its own server
-  const VISIBLE = 3;          // cards a column shows before '+N việc nữa'
 
-  const STATUSES = [
-    { id: 'planned', label: 'Sắp làm' },
-    { id: 'in_progress', label: 'Đang làm' },
-    { id: 'waiting', label: 'Đang đợi' },
-    { id: 'needs_you', label: 'Cần bạn' },
-    { id: 'done', label: 'Xong 24 giờ' },
+  // The columns by status, in this order at every size, and how many cards each shows before '+N việc nữa'.
+  const COLUMNS = [
+    { kind: 'in_progress', visible: 3 },
+    { kind: 'somebody', visible: 5 },
+    { kind: 'day', visible: 5 },
+    { kind: 'planned', visible: 3 },
+    { kind: 'done', visible: 3 },
   ];
-  const LABELS = Object.fromEntries(STATUSES.map((s) => [s.id, s.label]));
-  // What needs the owner first, what is finished last: the items of a bot or
-  // a project, and the status columns of a phone, which are below each other.
-  const OWNER_FIRST = ['needs_you', 'in_progress', 'waiting', 'planned', 'done'];
+  // The counts of a row by bot and by project, and the order of the works in it.
+  const COUNTS = [
+    ['needs_you', 'Cần bạn'], ['in_progress', 'Đang làm'], ['somebody', 'Đợi người'],
+    ['day', 'Đợi ngày'], ['planned', 'Sắp làm'], ['done', 'Xong'],
+  ];
+  const KIND_ORDER = COUNTS.map(([kind]) => kind);
+  // 'waiting' is what the history of an item says; an item that waits now is one of the two after it.
+  const LABELS = {
+    planned: 'Sắp làm', in_progress: 'Đang làm', waiting: 'Đang đợi', somebody: 'Đợi người khác', day: 'Đợi đến ngày',
+    needs_you: 'Cần bạn', done: 'Xong 24 giờ',
+  };
+  const NO_PROJECT = 'Chưa có project';
   const phone = matchMedia('(max-width: 640px)'); // the phone width of board.css
   const REASONS = {
     timeout: 'hết thời gian chờ',
@@ -34,7 +42,7 @@
     'bad-output': 'câu trả lời không đọc được',
   };
   const WEEKDAYS = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
-  const HUES = 8; // [data-hue] rules in board.css
+  const HUES = 10; // [data-hue] rules in board.css
 
   let snapshot = null;  // the last answer of the board's server
   let lost = false;     // the last request to that server failed
@@ -42,8 +50,8 @@
   const viewOfAddress = () => VIEWS.find((name) => location.hash === '#' + name) || VIEWS[0];
   let view = viewOfAddress();
   let drawn = '';       // what the board shows now
-  const expanded = new Set(); // columns opened with '+N việc nữa'
-  const folds = keptFolds();  // what is open by bot and by project
+  const expanded = new Set(); // what is open: rows, columns with '+N việc nữa', finished work. Nothing, when the page is opened
+  try { localStorage.removeItem('giao-ban.rows'); } catch (_) { /* what an older version of this page kept there; no storage, nothing kept */ }
 
   const $ = (id) => document.getElementById(id);
 
@@ -99,106 +107,154 @@
     return item.number === null ? '' : bot.mark + item.number;
   }
 
+  /** 'cut' puts '…' where a text is too long for its place; the whole of it is in `title`. */
+  function cut(tag, className, text) {
+    const node = el(tag, className ? className + ' cut' : 'cut', text);
+    node.title = text;
+    return node;
+  }
+
+  function dot(kind) {
+    const node = el('span', kind === 'day' ? 'dot ring' : 'dot');
+    node.dataset.status = kind;
+    return node;
+  }
+
+  const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+  const dayMonth = (ms) => new Date(ms).getDate() + '/' + (new Date(ms).getMonth() + 1);
+
   /**
-   * One work item. `foot` is the last row: who and where, or the status, and
-   * at its end the item's number. Its title is a button that opens what is
-   * inside the item; the whole card can be clicked for it (board.css). The
-   * number is no part of that button: it can be selected and copied.
+   * The label of a moment and of a due date: 'Hôm nay 17:00', 'Mai 9:00', '30/12 10:00 hạn 10/1'.
+   * A due date on the day of the moment itself is not said again. null without either.
    */
-  function card(item, bot, foot) {
-    const node = el('article', bot.stale ? 'card old' : 'card');
+  function dateLabel(next, due) {
+    if (!next && !due) return null;
+    const node = el('span', 'when');
+    if (next) {
+      const d = new Date(next.at);
+      const today = new Date();
+      const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+      const soon = sameDay(d, today) ? 'Hôm nay' : sameDay(d, tomorrow) ? 'Mai' : '';
+      node.append((soon || dayMonth(next.at)) + (next.hasHour ? ' ' + d.getHours() + ':' + two(d.getMinutes()) : ''));
+      if (soon) node.classList.add('soon');
+    }
+    if (due && !(next && sameDay(next.at, due.at))) node.append(next ? ' ' : '', el('i', '', 'hạn ' + dayMonth(due.at)));
+    return node;
+  }
+
+  /** Which column an item stands in: its status, and for a waiting one what it waits for. */
+  const kindOf = (item) => (item.status === 'waiting' ? item.waitsFor || 'somebody' : item.status);
+
+  /** The nearer next date first, those without one last, then the newest change. */
+  const byDate = (a, b) => {
+    const [first, second] = [a, b].map(({ item }) => (item.next ? item.next.at : Infinity));
+    return first === second ? b.item.at - a.item.at : first - second;
+  };
+  const byChange = (a, b) => b.item.at - a.item.at;
+  /** The lines of a row: what needs the owner first, what is finished last. */
+  const inRow = (a, b) =>
+    KIND_ORDER.indexOf(kindOf(a.item)) - KIND_ORDER.indexOf(kindOf(b.item)) ||
+    (a.item.status === 'waiting' ? byDate(a, b) : byChange(a, b));
+
+  /**
+   * One work item. Its title is a button that opens what is inside the item; the whole card can
+   * be clicked for it (board.css). The number is no part of that button: it can be selected and
+   * copied. `zone` tells the two cards of one item apart: at the top ('owner') and in the board.
+   */
+  function shell(item, bot, className, zone) {
+    const node = el('article', 'card' + (className ? ' ' + className : '') + (bot.stale ? ' old' : ''));
     node.dataset.item = item.id;
     node.dataset.bot = bot.key;
+    node.dataset.zone = zone;
     const title = el('h3');
     const opener = el('button', 'open', item.title);
     opener.type = 'button';
     opener.setAttribute('aria-haspopup', 'dialog');
     title.appendChild(opener);
-    node.appendChild(title);
-    if (item.line) node.appendChild(el('p', 'line', item.line));
-    const who = el('p', 'who');
-    foot.forEach((part) => who.appendChild(part));
     const number = numberOf(item, bot);
-    if (number) who.appendChild(el('span', 'num', number));
-    if (bot.stale) who.appendChild(el('span', 'old-word', 'dữ liệu cũ'));
-    node.appendChild(who);
-    return node;
+    return { node, title, opener, number: number ? [el('span', 'num', number)] : [], old: bot.stale ? [el('span', 'old-word', 'dữ liệu cũ')] : [] };
   }
+
+  const twoLines = (item) => (item.line ? [el('p', 'line two', item.line)] : []);
+  const labelOf = (item) => { const label = dateLabel(item.next, item.due); return label ? [label] : []; };
 
   /** `text · project`, the project only when it is known. */
-  function withProject(text, item) {
-    return el('span', '', item.project ? text + ' · ' + item.project : text);
-  }
+  const withProject = (text, item) => (item.project ? text + ' · ' + item.project : text);
 
-  /**
-   * A column. `cards` is [{ node, keep }]: a card with `keep` is always
-   * shown, of the others the first VISIBLE; the rest waits behind a button.
-   */
-  function column(opts) {
-    const node = el('section', 'col');
-    node.dataset.col = opts.id;
-    node.dataset.status = opts.status;
-
-    const head = el('header');
-    head.appendChild(el('span', 'dot'));
-    head.appendChild(el('h2', '', opts.title));
-    head.appendChild(el('span', 'count', String(opts.count)));
-    node.appendChild(head);
-
-    if (opts.note) node.appendChild(el('p', 'note', opts.note));
-
-    const list = el('div', 'cards');
-    const extra = [];
-    let shown = 0;
-    opts.cards.forEach((entry) => {
-      if (!entry.keep && ++shown > VISIBLE) extra.push(entry.node);
-      list.appendChild(entry.node);
-    });
-    node.appendChild(list);
-
-    if (extra.length > 0) {
-      const more = el('button', 'more');
-      more.type = 'button';
-      const sync = () => {
-        const open = expanded.has(opts.id);
-        extra.forEach((cardNode) => { cardNode.hidden = !open; });
-        more.textContent = open ? 'Thu gọn' : '+' + extra.length + ' việc nữa';
-        more.setAttribute('aria-expanded', String(open));
-      };
-      more.addEventListener('click', () => {
-        if (!expanded.delete(opts.id)) expanded.add(opts.id);
-        sync();
-      });
-      sync();
-      node.appendChild(more);
-    }
+  /** A card of a column. */
+  function card({ item, bot }, faces) {
+    const { node, title, number, old } = shell(item, bot, '', 'board');
+    const who = el('p', 'who');
+    who.append(avatar(faces[bot.key]), cut('span', '', withProject(faces[bot.key].label, item)), ...number);
+    node.append(...labelOf(item), title, ...twoLines(item), who, ...old);
     return node;
   }
 
-  function statusColumns(bots, faces) {
-    // The columns are put in the page in the order they are seen, so the
-    // keyboard and a screen reader go through them in that order too.
-    const statuses = phone.matches
-      ? STATUSES.slice().sort((a, b) => OWNER_FIRST.indexOf(a.id) - OWNER_FIRST.indexOf(b.id))
-      : STATUSES;
-    return statuses.map((status) => {
-      const found = [];
-      bots.forEach((bot) => bot.items.forEach((item) => {
-        if (item.status === status.id) found.push({ item, bot });
-      }));
-      found.sort((a, b) => b.item.at - a.item.at);
-      return column({
-        id: 'status:' + status.id,
-        status: status.id,
-        title: status.label,
-        count: found.length,
-        note: found.length === 0 ? 'Không có việc' : '',
-        cards: found.map(({ item, bot }) => ({
-          node: card(item, bot, [avatar(faces[bot.key]), withProject(faces[bot.key].label, item)]),
-          keep: status.id === 'needs_you',
-        })),
-      });
+  /** What needs the owner, on top in every view. */
+  function ownerStrip(bots, faces) {
+    const asks = everyCard(bots).filter(({ item }) => item.status === 'needs_you').sort(byDate);
+    if (asks.length === 0) {
+      // Before any bot was read there is nothing to say about it.
+      return bots.some((bot) => bot.readAt !== null) ? [el('p', 'owner none', 'Không có việc nào cần bạn.')] : [];
+    }
+    const box = el('section', 'owner');
+    const head = el('h2');
+    head.append(dot('needs_you'), LABELS.needs_you + ' ', el('span', 'count', String(asks.length)));
+    const list = el('div', asks.length === 1 ? 'asks one' : 'asks');
+    asks.forEach(({ item, bot }) => {
+      const { node, title, number, old } = shell(item, bot, '', 'owner');
+      const words = el('div');
+      words.append(title, ...twoLines(item));
+      const who = el('span', 'who');
+      who.append(avatar(faces[bot.key]), cut('span', '', faces[bot.key].label));
+      const side = el('div', 'side');
+      side.append(...labelOf(item), who, ...number, ...old);
+      node.append(words, side);
+      list.appendChild(node);
     });
+    box.append(head, list);
+    return [box];
+  }
+
+  const everyCard = (bots) => bots.flatMap((bot) => bot.items.map((item) => ({ item, bot })));
+
+  /** A button that shows and hides `nodes`. `key` stays open in this page, also when the board is drawn again. */
+  function moreButton(key, nodes, closed, opened) {
+    const more = el('button', 'more');
+    more.type = 'button';
+    more.dataset.fold = key;
+    const sync = () => {
+      const open = expanded.has(key);
+      nodes.forEach((node) => { node.hidden = !open; });
+      more.textContent = open ? opened : closed;
+      more.setAttribute('aria-expanded', String(open));
+    };
+    more.addEventListener('click', () => {
+      if (!expanded.delete(key)) expanded.add(key);
+      sync();
+    });
+    sync();
+    return more;
+  }
+
+  /** By status: a column each. What needs the owner has none, it stands above them. */
+  function statusColumns(bots, faces) {
+    const node = el('div', 'cols');
+    COLUMNS.forEach(({ kind, visible }) => {
+      const found = everyCard(bots).filter(({ item }) => kindOf(item) === kind).sort(kind === 'done' ? byChange : byDate);
+      const col = el('section', 'col');
+      col.dataset.col = 'status:' + kind;
+      const head = el('header');
+      head.append(dot(kind), el('h2', '', LABELS[kind]), el('span', 'count', String(found.length)));
+      const list = el('div', 'cards');
+      const cards = found.map((one) => card(one, faces));
+      list.append(...cards);
+      col.append(head, found.length > 0 ? list : el('p', 'note', 'Không có việc'));
+      const extra = cards.slice(visible);
+      if (extra.length > 0) col.appendChild(moreButton(col.dataset.col, extra, '+' + extra.length + ' việc nữa', 'Thu gọn'));
+      node.appendChild(col);
+    });
+    return node;
   }
 
   /** What to say on a bot's row that was not read; a bot that was not read never looks like one without work. */
@@ -213,65 +269,20 @@
     return null;
   }
 
-  // ---- by bot and by project: one list, each bot or project a row that opens and closes ----
+  // ---- by bot and by project: a table, each bot or project a row that opens and closes ----
 
-  const botId = (bot) => 'bot:' + bot.key;
   const projectId = (item) => (item.belongsTo === null ? 'no-project' : 'project:' + item.belongsTo);
 
-  /**
-   * What is open. `now` is this page's: every row it has shown. The other two are also kept
-   * in this browser, for the next load: `chosen` is what the owner opened or closed, and
-   * `asked` the cards that needed the owner when the board was last read, by bot.
-   */
-  function keptFolds() {
-    const kept = { now: new Map(), chosen: new Map(), asked: new Map(), saved: '' };
-    try {
-      const { chosen, asked } = JSON.parse(localStorage.getItem('giao-ban.rows'));
-      Object.entries(chosen).forEach(([id, open]) => kept.chosen.set(id, open === true));
-      Object.entries(asked).forEach(([bot, ids]) => kept.asked.set(bot, Array.from(ids)));
-    } catch (_) { /* nothing kept, not readable, or no storage: the page starts afresh */ }
-    return kept;
-  }
-
-  function saveFolds() {
-    const next = JSON.stringify({ chosen: Object.fromEntries(folds.chosen), asked: Object.fromEntries(folds.asked) });
-    if (next === folds.saved) return;
-    folds.saved = next;
-    try { localStorage.setItem('giao-ban.rows', next); } catch (_) { /* no storage: it holds until the page is loaded again */ }
-  }
-
-  function setFold(id, open) {
-    folds.now.set(id, open);
-    folds.chosen.set(id, open);
-  }
-
-  /** After every read, in whatever view: a card that did not need the owner before opens its bot and its project, once. */
-  function openForNewAsks() {
-    snapshot.bots.forEach((bot) => {
-      if (bot.readAt === null) return; // not read since the board started: it says nothing about its cards
-      const before = folds.asked.get(bot.key) || [];
-      const asks = bot.items.filter((item) => item.status === 'needs_you');
-      asks.filter((item) => !before.includes(item.id)).forEach((item) => [botId(bot), projectId(item)].forEach((id) => {
-        folds.now.set(id, true);
-        if (folds.chosen.get(id) === false) folds.chosen.delete(id);
-      }));
-      folds.asked.set(bot.key, asks.map((item) => item.id));
-    });
-    saveFolds();
-  }
-
-  /** A row that opens and closes what is below it. `words` stand in its button; `start`: open when nothing is known of it yet. */
-  function foldRow(id, words, inside, start) {
-    if (!folds.now.has(id)) folds.now.set(id, folds.chosen.has(id) ? folds.chosen.get(id) : start);
-    const node = el('section', 'col group');
+  /** A row that opens and closes `inside`, the part below it. Closed when the page is opened. */
+  function foldRow(id, words, inside) {
+    const node = el('section', 'group');
     node.dataset.col = id;
     const row = el('button', 'row');
     row.type = 'button';
     row.dataset.fold = id;
-    words.forEach((part) => row.appendChild(part));
+    row.append(...words);
     row.addEventListener('click', () => {
-      setFold(id, !folds.now.get(id));
-      saveFolds();
+      if (!expanded.delete(id)) expanded.add(id);
       syncFolds();
     });
     const title = el('h2');
@@ -281,133 +292,176 @@
     return node;
   }
 
-  /** Show every row as open or closed as it is now, and what the button above the list does next. */
+  /** Show every row as open or closed as it is now, and the arrow above them. */
   function syncFolds(root = $('board')) {
     root.querySelectorAll('.row').forEach((row) => {
-      const open = folds.now.get(row.dataset.fold);
+      const open = expanded.has(row.dataset.fold);
       row.setAttribute('aria-expanded', String(open));
       row.closest('.group').querySelector('.inside').hidden = !open;
     });
     const all = root.querySelector('.all');
-    if (all) all.textContent = workRows(root).every((row) => folds.now.get(row.dataset.fold)) ? 'Thu gọn hết' : 'Mở hết';
+    if (all) all.setAttribute('aria-expanded', String(workRows(root).every((row) => expanded.has(row.dataset.fold))));
   }
 
-  /** The rows of the list itself, without the last one and what is behind it. */
-  const workRows = (root) => [...root.querySelectorAll('.rows > .group:not(.finished) > h2 > .row')];
+  /** The rows with work left, without the last one. */
+  const workRows = (root) => [...root.querySelectorAll('.group:not(.last) .row')];
 
-  /** 'Mở hết' opens the rows with work left; 'Thu gọn hết' closes every row, the finished ones too. */
+  /** The arrow opens the rows with work left; when all of them are open it closes every row, the last one too. */
   function toggleAll() {
     const rows = workRows($('board'));
-    const open = rows.some((row) => !folds.now.get(row.dataset.fold));
-    (open ? rows : [...document.querySelectorAll('#board .row')]).forEach((row) => setFold(row.dataset.fold, open));
-    saveFolds();
+    const open = rows.some((row) => !expanded.has(row.dataset.fold));
+    if (open) rows.forEach((row) => expanded.add(row.dataset.fold));
+    else document.querySelectorAll('#board .row').forEach((row) => expanded.delete(row.dataset.fold));
     syncFolds();
   }
 
-  /** `node`, or when it is inside a closed row the outermost such row: what the keyboard can stand on. */
+  /** `node`, or while it is folded away the outermost button that shows it: what the keyboard can stand on. */
   function reachable(node) {
     let shut;
-    while ((shut = node.closest('.inside[hidden]'))) node = shut.closest('.group').querySelector('.row');
+    while ((shut = node.closest('#board [hidden]'))) {
+      node = shut.matches('.inside') ? shut.closest('.group').querySelector('.row') : shut.closest('.inside, .col').querySelector('.more');
+    }
     return node;
   }
 
+  /** One work as a line below its row. `side` is what the row does not say: the project, or the bot. */
+  function workLine({ item, bot }, side) {
+    const { node, title, opener, number, old } = shell(item, bot, 'work', 'board');
+    opener.title = item.title;
+    title.classList.add('cut');
+    const words = el('div', 'words');
+    words.append(title, ...old);
+    const who = el('span', 'who');
+    who.append(...side);
+    node.append(dot(kindOf(item)), words, el('span', 'line cut', item.line || ''), labelOf(item)[0] || el('span', 'when-none'), who,
+      number[0] || el('span', 'num-none'));
+    return node;
+  }
+
+  /** What a row says about its work with the earliest moment, a next date or a due date. */
+  function nearest(left) {
+    const found = left.flatMap((one) => {
+      const { next, due } = one.item;
+      const at = Math.min(next ? next.at : Infinity, due ? due.at : Infinity);
+      if (at === Infinity) return [];
+      // On one and the same day the next date is said: it may have an hour.
+      const byNext = next && (next.at === at || sameDay(next.at, due.at));
+      return [{ ...one, at, label: byNext ? [next, null] : [null, due] }];
+    }).sort((a, b) => a.at - b.at || byChange(a, b))[0];
+    return found ? [dateLabel(...found.label), cut('span', '', found.item.title)] : [];
+  }
+
   /**
-   * The list. `groups` is [{ id, mark, name, small, note, unread, cards: [{ item, bot }], foot }],
-   * in the order the server gives. First the groups with a card that needs the owner, open at
-   * the start, then the others with work left; the finished ones stand together behind one last
-   * row. A group that could not be read (`unread`) is never called finished, and has no number:
-   * the one it had is old too. Inside a group: what needs the owner first, what is done last.
+   * The table. `groups` is [{ id, name, title, mark, note, unread, cards: [{ item, bot }], side }],
+   * in the order the server gives. The groups without work left stand together in one last row. A
+   * group that could not be read (`unread`) is never one of them, and has no counts: those it had
+   * are old too.
    */
   function rowList(groups, opts) {
-    const asking = [];
-    const working = [];
-    const finished = [];
-    groups.forEach((group) => {
-      const { cards, note } = group;
-      cards.sort((a, b) =>
-        OWNER_FIRST.indexOf(a.item.status) - OWNER_FIRST.indexOf(b.item.status) || b.item.at - a.item.at);
-      const left = cards.filter(({ item }) => item.status !== 'done').length;
-      const name = el('span', 'name', group.name + ' ');
-      if (group.small) name.append(el('small', '', group.small), ' ');
-      if (!group.unread) name.appendChild(el('span', 'count', left + ' việc'));
-      const words = group.mark ? [group.mark, name] : [name];
-      const counts = el('span', 'counts');
-      OWNER_FIRST.forEach((status) => {
-        const n = cards.filter(({ item }) => item.status === status).length;
-        if (n > 0) counts.appendChild(statusWord(status, n));
-      });
-      if (cards.length > 0) words.push(counts);
-      if (note) words.push(el('span', note.warn ? 'note warn' : 'note', note.text));
+    const node = el('div', 'list');
+    const [live, over] = [[], []];
+    groups.forEach((group) => (group.unread || group.cards.some(({ item }) => item.status !== 'done') ? live : over).push(group));
+    // The column of the numbers is as wide as the longest one, so that all lines are alike.
+    const longest = Math.max(0, ...groups.flatMap((group) => group.cards.map(({ item, bot }) => numberOf(item, bot).length)));
+    node.style.setProperty('--num', Math.max(44, Math.min(longest, 14) * 10) + 'px');
 
-      const list = el('div', 'cards');
-      cards.forEach(({ item, bot }) => list.appendChild(card(item, bot, group.foot(item, bot))));
-      if (cards.length === 0) list.appendChild(el('p', 'note', group.unread ? 'Chưa có gì để hiện.' : 'Không có việc'));
-
-      const asks = cards.length > 0 && cards[0].item.status === 'needs_you';
-      const part = asks ? asking : left > 0 || group.unread ? working : finished;
-      part.push(foldRow(group.id, words, list, asks));
-    });
-
-    const node = el('div', 'rows');
-    if (asking.length + working.length > 0) {
+    if (live.length > 0) {
+      const head = el('div', 'head');
       const all = el('button', 'all');
       all.type = 'button';
       all.dataset.fold = 'all';
+      all.title = 'Mở hoặc thu gọn tất cả các dòng';
+      all.setAttribute('aria-label', all.title);
       all.addEventListener('click', toggleAll);
-      node.append(all, ...asking, ...working);
+      head.append(all, el('span', 'x', opts.head), el('span', 'x', 'Việc gần hạn nhất'), ...COUNTS.map(([kind, label]) => {
+        const cell = el('span', 'k');
+        cell.append(dot(kind), label);
+        return cell;
+      }));
+      node.appendChild(head);
     } else {
       node.appendChild(el('p', 'note', opts.nothing));
     }
-    if (finished.length > 0) {
-      const list = el('div', 'cards');
-      list.append(...finished);
-      const last = foldRow(opts.lastId, [el('span', 'name', opts.last(finished.length))], list, false);
-      last.classList.add('finished');
+
+    live.forEach((group) => {
+      const cards = group.cards.sort(inRow);
+      const left = cards.filter(({ item }) => item.status !== 'done');
+      const done = cards.filter(({ item }) => item.status === 'done');
+      const name = el('span', 'name');
+      name.append(...group.mark, cut('span', '', group.name));
+      name.lastChild.title = group.title;
+      const next = el('span', 'next');
+      next.append(...(group.note ? [el('span', group.note.warn ? 'note warn' : 'note', group.note.text)] : nearest(left)));
+      const counts = COUNTS.map(([kind, label]) => {
+        const n = cards.filter(({ item }) => kindOf(item) === kind).length;
+        const cell = el('span', 'n');
+        cell.dataset.status = kind;
+        if (group.unread) return cell;
+        if (n > 0) cell.append(String(n), el('span', 'said', ' ' + label));
+        else {
+          cell.classList.add('zero');
+          cell.append('–');
+          cell.setAttribute('aria-hidden', 'true');
+        }
+        return cell;
+      });
+
+      const works = el('div', 'works');
+      works.append(...left.map((one) => workLine(one, group.side(one))));
+      if (done.length > 0) {
+        const finished = el('div', 'dones');
+        finished.append(...done.map((one) => workLine(one, group.side(one))));
+        works.append(finished, moreButton('done:' + group.id, [finished], done.length + ' việc xong trong 24 giờ', 'Thu gọn việc đã xong'));
+      }
+      if (cards.length === 0) works.appendChild(el('p', 'note', 'Chưa có gì để hiện.')); // not read: another group without cards is in the last row
+      node.appendChild(foldRow(group.id, [name, next, ...counts], works));
+    });
+
+    if (over.length > 0) {
+      const works = el('div', 'works');
+      over.forEach((group) => {
+        works.append(el('h3', 'of', group.name), ...(group.cards.length > 0
+          ? group.cards.sort(inRow).map((one) => workLine(one, group.side(one))) : [el('p', 'note', 'Không có việc')]));
+      });
+      const last = foldRow(opts.lastId, [cut('span', 'name', opts.last + over.map((group) => group.name).join(', '))], works);
+      last.classList.add('last');
       node.appendChild(last);
     }
     syncFolds(node);
-    return [node];
+    return node;
   }
 
-  /** One row per bot; the status and the repositories are on the card. */
+  /** One row per bot; the project is on the line of the work. */
   function botList(bots, faces) {
     return rowList(bots.map((bot) => ({
-      id: botId(bot),
-      mark: avatar(faces[bot.key]),
+      id: 'bot:' + bot.key,
       name: faces[bot.key].label,
-      small: bot.machine ? 'máy ' + bot.machine : '',
+      title: faces[bot.key].label + (bot.machine ? ', máy ' + bot.machine : ''),
+      mark: [avatar(faces[bot.key])],
       note: botNote(bot),
       unread: bot.readAt === null || bot.stale,
       cards: bot.items.map((item) => ({ item, bot })),
-      foot: (item) => {
-        const dot = el('span', 'dot');
-        dot.dataset.status = item.status;
-        return [dot, withProject(LABELS[item.status], item)];
-      },
-    })), { nothing: 'Không có bot nào còn việc.', lastId: 'bots-finished', last: (n) => 'Không còn việc: ' + n + ' bot' });
+      side: ({ item }) => [cut('span', '', item.belongsTo === null ? NO_PROJECT : item.belongsTo)],
+    })), { head: 'Bot', nothing: 'Không có bot nào còn việc.', lastId: 'bots-finished', last: 'Không còn việc: ' });
   }
 
   /**
    * One row per project: the projects of the owner's table first, then the others by name,
-   * last the cards without a project. Every card of the board stands in exactly one project,
-   * and a project without cards has no row. The bot and the status are on the card.
+   * last the works without a project. Every work of the board stands in exactly one project,
+   * and a project without works has no row. The bot is on the line of the work.
    */
   function projectList(bots, faces) {
-    const foot = (item, bot) => {
-      const who = el('span', '', faces[bot.key].label + ' · ');
-      who.appendChild(statusWord(item.status));
-      return [avatar(faces[bot.key]), who];
-    };
-    const group = (id, name) => ({ id, name, cards: [], foot });
+    const side = ({ bot }) => [avatar(faces[bot.key]), cut('span', '', faces[bot.key].label)];
+    const group = (id, name) => ({ id, name, title: name, mark: [], cards: [], side });
     const found = new Map(snapshot.projects.names.map((name) => ['project:' + name, group('project:' + name, name)]));
-    const none = group('no-project', 'Chưa có project');
-    bots.forEach((bot) => bot.items.forEach((item) => {
-      const id = projectId(item);
-      if (item.belongsTo !== null && !found.has(id)) found.set(id, group(id, item.belongsTo));
-      (item.belongsTo === null ? none : found.get(id)).cards.push({ item, bot });
-    }));
+    const none = group('no-project', NO_PROJECT);
+    everyCard(bots).forEach((one) => {
+      const id = projectId(one.item);
+      if (one.item.belongsTo !== null && !found.has(id)) found.set(id, group(id, one.item.belongsTo));
+      (one.item.belongsTo === null ? none : found.get(id)).cards.push(one);
+    });
     return rowList([...found.values(), none].filter(({ cards }) => cards.length > 0),
-      { nothing: 'Không có project nào còn việc.', lastId: 'projects-finished', last: (n) => 'Đã xong hết: ' + n + ' project' });
+      { head: 'Project', nothing: 'Không có project nào còn việc.', lastId: 'projects-finished', last: 'Đã xong hết: ' });
   }
 
   /** The line that says what could not be read. Empty when all is well. */
@@ -454,25 +508,26 @@
     if ($('problem').textContent !== problem) $('problem').textContent = problem; // announced only when it changes
 
     if (!snapshot) return drawDetail();
-    // Rebuild the board only when what they show has changed. The time of a
+    // Rebuild the board only when what it shows has changed. The time of a
     // read is shown for a bot that was not read; for the others only whether
-    // they were read at all matters.
-    const next = JSON.stringify([view, phone.matches, snapshot.projects.names, snapshot.bots.map((bot) =>
+    // they were read at all matters. 'Hôm nay' and 'Mai' change with the day.
+    const next = JSON.stringify([today.toDateString(), view, snapshot.projects.names, snapshot.bots.map((bot) =>
       [bot.key, bot.name, bot.machine, bot.mark, bot.error, bot.stale ? bot.readAt : bot.readAt !== null, bot.items])]);
     if (next !== drawn) {
       drawn = next;
       const faces = botFaces(snapshot.bots);
-      const nodes = { status: statusColumns, bot: botList, project: projectList }[view](snapshot.bots, faces);
+      const show = { status: statusColumns, bot: botList, project: projectList }[view];
+      const nodes = [...ownerStrip(snapshot.bots, faces), show(snapshot.bots, faces)];
       // The card the keyboard is on is built again with the others: the focus goes to its new one.
       const focused = document.activeElement && document.activeElement.closest('#board .card');
-      const fold = document.activeElement && document.activeElement.dataset.fold; // or a row
+      const fold = document.activeElement && document.activeElement.dataset.fold; // or a button that opens and closes
       const picked = pickedNumber(); // and a number that is selected is selected again in its new card
-      // One step, with no layout in between: the board stays where it was scrolled to.
+      // One step, with no layout in between: the page stays where it was scrolled to.
       $('board').replaceChildren(...nodes);
-      const again = focused && cardOf({ bot: focused.dataset.bot, id: focused.dataset.item });
+      const again = focused && cardOf({ bot: focused.dataset.bot, id: focused.dataset.item, zone: focused.dataset.zone });
       if (again) reachable(again.querySelector('.open')).focus({ preventScroll: true });
-      const row = fold && [...document.querySelectorAll('#board [data-fold]')].find((node) => node.dataset.fold === fold);
-      if (row) reachable(row).focus({ preventScroll: true });
+      const button = fold && [...document.querySelectorAll('#board [data-fold]')].find((node) => node.dataset.fold === fold);
+      if (button) reachable(button).focus({ preventScroll: true });
       const numbered = picked && cardOf(picked);
       const number = numbered && numbered.querySelector('.num');
       if (number && number.textContent === picked.text) getSelection().selectAllChildren(number);
@@ -485,7 +540,6 @@
     if (next === view) return;
     view = next;
     draw();
-    $('board').scrollLeft = 0; // other columns: start at the first
   }
 
   /**
@@ -497,11 +551,10 @@
     if (next === view) return;
     const address = next === VIEWS[0] ? location.pathname : '#' + next;
     if (open) history.replaceState({}, '', address);
-    history.pushState(open ? { detail: { bot: open.bot, id: open.id } } : {}, '', address);
+    history.pushState(open ? { detail: refOf({ detail: open }) } : {}, '', address);
     showView(next);
   }
   VIEWS.forEach((name) => $('view-' + name).addEventListener('click', () => setView(name)));
-  phone.addEventListener('change', draw); // a phone turned on its side, a window made narrow
 
   // ---- what is inside one item: the card that is open ----
 
@@ -522,26 +575,27 @@
   const unfolded = new Set(); // long texts opened with 'Xem thêm'
   let parts = {};      // what each part of the detail shows now
 
-  /** `{ bot, id }` out of a history entry of the browser; null when it holds no card. */
+  /** `{ bot, id, zone }` out of a history entry of the browser; null when it holds no card. `zone`: which card of the item was pressed. */
   function refOf(state) {
     const ref = state && state.detail;
-    return ref && typeof ref.bot === 'string' && typeof ref.id === 'string' ? { bot: ref.bot, id: ref.id } : null;
+    return ref && typeof ref.bot === 'string' && typeof ref.id === 'string' ? { bot: ref.bot, id: ref.id, zone: ref.zone } : null;
   }
 
-  /** The card of an item on the board as it is drawn now, or null. */
+  /** The card of an item as it is drawn now, or null. Of two the one in `zone`, else one that is in sight. */
   function cardOf(ref) {
-    return [...document.querySelectorAll('#board .card')]
-      .find((node) => node.dataset.bot === ref.bot && node.dataset.item === ref.id) || null;
+    const cards = [...document.querySelectorAll('#board .card')]
+      .filter((node) => node.dataset.bot === ref.bot && node.dataset.item === ref.id);
+    return cards.find((node) => node.dataset.zone === ref.zone) || cards.find((node) => node.getClientRects().length > 0) || cards[0] || null;
   }
 
-  /** The number on the board that is selected, with its card: { bot, id, text }. null when the selection is anything else. */
+  /** The number on the board that is selected, with its card: { bot, id, zone, text }. null when the selection is anything else. */
   function pickedNumber() {
     const picked = getSelection();
     if (picked.isCollapsed) return null;
     const numbers = [...document.querySelectorAll('#board .num')].filter((node) => picked.containsNode(node, true));
     if (numbers.length !== 1 || picked.toString().trim() !== numbers[0].textContent) return null;
     const card = numbers[0].closest('.card');
-    return { bot: card.dataset.bot, id: card.dataset.item, text: numbers[0].textContent };
+    return { bot: card.dataset.bot, id: card.dataset.item, zone: card.dataset.zone, text: numbers[0].textContent };
   }
 
   function markOpenCard() {
@@ -759,12 +813,9 @@
   }
 
   /** A status with its coloured square, as on the cards. */
-  function statusWord(status, count) {
+  function statusWord(kind) {
     const node = el('span', 'st');
-    const dot = el('span', 'dot');
-    dot.dataset.status = status;
-    node.appendChild(dot);
-    node.appendChild(document.createTextNode((count ? count + ' ' : '') + (LABELS[status] || (status === 'canceled' ? 'Đã huỷ' : 'trạng thái khác'))));
+    node.append(dot(kind), LABELS[kind] || (kind === 'canceled' ? 'Đã huỷ' : 'trạng thái khác'));
     return node;
   }
 
@@ -810,7 +861,7 @@
   }
 
   /** The rows under the title: what 'done' means, the question, the wait, the workers, the links. */
-  function factRows(detail, now) {
+  function factRows(detail, now, waiting) {
     const rows = [];
     const row = (label, nodes) => { if (nodes.length > 0) rows.push([label, nodes]); };
     if (detail.doneMeans) row('Xong khi', [textBlock(detail.doneMeans, 'doneMeans')]);
@@ -822,7 +873,7 @@
       if (detail.wait.at !== null) waits.push(el('p', 'sub', 'Đợi từ ' + when(detail.wait.at)));
     }
     if (detail.wakesAt !== null) waits.push(el('p', 'sub', 'Bot tự xem lại lúc ' + when(detail.wakesAt)));
-    row('Đang đợi', waits);
+    row(waiting, waits);
     // The newest worker first; the number says in which order they were started.
     row('Worker', detail.workers.map((worker, index) => {
       const number = detail.workers.length > 1 ? 'Worker ' + (index + 1) + ': ' : '';
@@ -1192,7 +1243,7 @@
 
   /** Draw one part of the detail again, only when what it shows has changed. */
   function part(name, data, build) {
-    const next = JSON.stringify(data);
+    const next = JSON.stringify([new Date().toDateString(), data]); // a time of today is said in another way than one of another day
     if (parts[name] === next) return;
     parts[name] = next;
     build();
@@ -1229,16 +1280,17 @@
       $('detail-title').textContent = mine.seen ? mine.seen.item.title : 'Việc không còn trên bảng';
       if (!mine.seen) return;
       if (mine.seen.number) meta.appendChild(el('span', 'num', mine.seen.number));
-      meta.appendChild(statusWord(mine.seen.item.status));
-      meta.appendChild(el('span', '', withProject(mine.seen.label, mine.seen.item).textContent));
+      meta.appendChild(statusWord(kindOf(mine.seen.item)));
+      meta.appendChild(el('span', '', withProject(mine.seen.label, mine.seen.item)));
     });
     const problem = detailProblem(mine);
     if ($('detail-problem').textContent !== problem) $('detail-problem').textContent = problem; // announced only when it changes
     // 'bước gần nhất 2 phút trước' changes with the clock: the rows are drawn again when their words do.
-    const facts = detail && [detail.doneMeans, detail.description, detail.question, detail.wait, detail.wakesAt, detail.prs,
+    const waiting = LABELS[mine.seen && mine.seen.item.status === 'waiting' ? kindOf(mine.seen.item) : 'waiting'];
+    const facts = detail && [waiting, detail.doneMeans, detail.description, detail.question, detail.wait, detail.wakesAt, detail.prs,
       detail.urls, detail.runsNeverRead, detail.workers.map((worker) => workerLine(worker, mine.answer.now))];
     part('facts', facts, () => {
-      const rows = detail ? factRows(detail, mine.answer.now) : [];
+      const rows = detail ? factRows(detail, mine.answer.now, waiting) : [];
       $('detail-facts').replaceChildren(...rows.flatMap(([label, nodes]) => {
         const value = el('dd');
         nodes.forEach((node) => value.appendChild(node));
@@ -1355,7 +1407,7 @@
 
   function showDetail(ref) {
     open = {
-      bot: ref.bot, id: ref.id, tab: 'history', answer: null, workers: {}, seen: null,
+      bot: ref.bot, id: ref.id, zone: ref.zone, tab: 'history', answer: null, workers: {}, seen: null,
       gone: false, missed: false, reading: false, again: false, read: false, picked: false,
     };
     unfolded.clear();
@@ -1379,7 +1431,7 @@
     syncCover();
     markOpenCard();
     // Back to where the reader came from: the card (or the closed row it is in), or the board when the card is gone.
-    (card && !card.hidden ? reachable(card.querySelector('.open')) : $('board')).focus();
+    (card ? reachable(card.querySelector('.open')) : $('board')).focus();
   }
 
   /** A card was chosen. The browser's Back closes the detail again, whichever card it shows by then. */
@@ -1414,7 +1466,7 @@
     leaving = false;
     if (history.state === null) {
       history.replaceState({}, '');
-      if (open) history.pushState({ detail: { bot: open.bot, id: open.id } }, '');
+      if (open) history.pushState({ detail: refOf({ detail: open }) }, '');
       return showView(viewOfAddress());
     }
     showView(viewOfAddress());
@@ -1428,8 +1480,8 @@
     // nothing. One that did not opens the card like a press beside it: a screen reader or a
     // voice command that presses the number, and in some browsers a finger's tap.
     const number = event.target.closest('.num');
-    const opens = number ? !getSelection().containsNode(number, true) : event.target.closest('.open');
-    if (card && opens) openCard({ bot: card.dataset.bot, id: card.dataset.item });
+    const opens = number ? !getSelection().containsNode(number, true) : event.target.closest('.open, .cut');
+    if (card && opens) openCard({ bot: card.dataset.bot, id: card.dataset.item, zone: card.dataset.zone });
   });
   $('detail-close').addEventListener('click', closeDetail);
   document.addEventListener('keydown', (event) => {
@@ -1461,7 +1513,6 @@
       if (!res.ok) throw new Error('HTTP ' + res.status);
       snapshot = await res.json();
       lost = false;
-      openForNewAsks();
     } catch (_) {
       lost = true;
     }

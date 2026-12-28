@@ -53,6 +53,10 @@ body {
   -webkit-text-size-adjust: 100%;
 }
 
+/* Everything but the detail. The board is laid out by the width of this part, not of the
+ * window: the open detail makes it narrower, and the board follows. */
+.page { container-type: inline-size; padding: 18px 18px 20px; }
+
 /* ---- header: title, date, view switch ---- */
 .top {
   display: flex;
@@ -60,11 +64,11 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 10px 16px;
-  padding: 20px 20px 8px;
+  margin-bottom: 8px;
 }
-.heading { display: flex; align-items: baseline; gap: 12px; }
+.heading { display: flex; align-items: baseline; gap: 10px; }
 h1 { margin: 0; font-size: 22px; font-weight: 700; }
-.today { color: var(--muted); }
+.today { color: var(--muted); font-size: 14px; }
 
 .views {
   display: inline-flex;
@@ -80,17 +84,19 @@ h1 { margin: 0; font-size: 22px; font-weight: 700; }
   color: var(--muted);
   font: inherit;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 .views button[aria-pressed='true'] { background: var(--text); color: var(--bg); }
-button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.board:focus { outline: none; } /* the focus is put here by the page only, never by the Tab key */
 
 /* ---- when the data was read, and what is wrong with it ---- */
 .strip {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 16px;
-  margin: 0 20px 12px;
+  margin: 0 0 12px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -108,49 +114,26 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
   font-size: 14px;
 }
 
-/* ---- columns ----
- * All in one row. Without room for them the board scrolls sideways inside
- * itself, and the page does not. */
-.board {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(210px, 1fr);
-  align-items: start;
-  gap: 12px;
-  padding: 0 20px 24px;
-  overflow-x: auto;
-}
-.col {
-  min-width: 0;
-  padding: 12px;
-  border: 2px solid transparent;
-  border-radius: 14px;
-  background: var(--panel2);
-}
-.col[data-status='needs_you'] {
-  border-color: var(--ev_warn);
-  background: color-mix(in srgb, var(--ev_warn) 14%, var(--panel));
-}
-.col > header { display: flex; align-items: center; gap: 8px; padding: 2px 4px 10px; }
-.col h2 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-.count { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
-.col[data-status='needs_you'] .count { color: var(--ev_warn); font-weight: 600; }
-
+/* ---- small parts: the dot of a status, the letter of a bot, a date, a number ---- */
 [data-status='planned'] { --hue: var(--st_todo); }
 [data-status='in_progress'] { --hue: var(--st_prog); }
-[data-status='waiting'] { --hue: var(--st_human); }
+[data-status='waiting'], [data-status='somebody'], [data-status='day'] { --hue: var(--st_human); }
 [data-status='needs_you'] { --hue: var(--ev_warn); }
 [data-status='done'] { --hue: var(--st_done); }
-.dot { flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--hue); }
+.dot { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--hue); }
+.dot.ring { border: 2.5px solid var(--hue); background: none; }
 
-[data-hue='0'] { --hue: var(--st_prog); }
-[data-hue='1'] { --hue: var(--st_human); }
-[data-hue='2'] { --hue: var(--st_self); }
-[data-hue='3'] { --hue: var(--st_reject); }
-[data-hue='4'] { --hue: var(--st_selffail); }
-[data-hue='5'] { --hue: var(--st_impl); }
-[data-hue='6'] { --hue: var(--st_done); }
-[data-hue='7'] { --hue: var(--st_todo); }
+/* Pale tints: a strong colour always means a status. */
+[data-hue='0'] { --h: 12; }
+[data-hue='1'] { --h: 190; }
+[data-hue='2'] { --h: 115; }
+[data-hue='3'] { --h: 335; }
+[data-hue='4'] { --h: 50; }
+[data-hue='5'] { --h: 235; }
+[data-hue='6'] { --h: 150; }
+[data-hue='7'] { --h: 350; }
+[data-hue='8'] { --h: 210; }
+[data-hue='9'] { --h: 85; }
 .avatar {
   flex: none;
   display: grid;
@@ -158,91 +141,85 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: var(--hue);
-  color: var(--panel);
-  font-size: 12px;
+  background: oklch(0.91 0.035 var(--h));
+  color: oklch(0.38 0.06 var(--h));
+  font-size: 11px;
   font-weight: 700;
 }
+@media (prefers-color-scheme: dark) {
+  .avatar { background: oklch(0.35 0.035 var(--h)); color: oklch(0.88 0.04 var(--h)); }
+}
 
-.note { margin: 0 4px 10px; color: var(--muted); font-size: 14px; }
-.note.warn { color: var(--ev_warn); font-weight: 600; }
+/* When: the next date, and until when it has to be done. */
+.when {
+  flex: none;
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.when.soon { border-color: var(--text); } /* today or tomorrow */
+.when i { color: var(--muted); font-style: normal; font-weight: 500; }
+.when i:not(:first-child) { margin-left: 3px; }
 
-/* ---- by bot and by project: one list, each bot or project a row that opens ---- */
-.rows { display: grid; gap: 8px; }
-.rows .inside { padding: 0 12px 12px; }
-/* The cards of an open row share its width: up to three beside each other, each at least 400 px
- * wide where there is room for that. The 8px, twice between three cards, is the gap of .cards. */
-.rows .group:not(.finished) > .inside {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(400px, (100% - 2 * 8px) / 3)), 1fr));
-}
-.rows .card { display: flex; flex-direction: column; } /* those of one line are equally high */
-.rows .inside[hidden] { display: none; }
-.rows > .note { margin: 10px 4px; }
-.group { padding: 0; }
-.row {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap; /* without room beside the name the counts go below it */
-  align-items: center;
-  gap: 2px 16px;
-  width: 100%;
-  min-height: 48px;
-  padding: 10px 14px 10px 36px;
-  border: 0;
-  border-radius: 12px;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-/* The sign: it points to the right on a closed row, down on an open one. */
-.row::before {
-  content: '';
-  position: absolute;
-  top: 19px;
-  left: 14px;
-  width: 8px;
-  height: 8px;
-  border: solid var(--muted);
-  border-width: 0 2px 2px 0;
-  transform: rotate(-45deg);
-}
-.row[aria-expanded='true']::before { transform: translateY(-2px) rotate(45deg); }
-.row:hover::before { border-color: var(--text); }
-.row .name { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
-.row > .avatar { margin-right: -6px; }
-.row .name small { margin-left: 4px; color: var(--muted); font-size: 12px; font-weight: 400; }
-.row > .note { flex-basis: 100%; margin: 2px 0 0; }
-.row > .note.warn { font-size: 13px; }
-.row .count { margin-left: 6px; font-weight: 400; white-space: nowrap; }
-.counts { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; }
-.counts .st { color: var(--muted); font-weight: 400; }
-.finished { border: 1px solid var(--border); background: none; }
-.finished > h2 > .row { color: var(--muted); font-weight: 400; }
-.finished .group { background: var(--panel2); }
-.all {
-  justify-self: end;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: none;
+/* An item's number: '#54', or 'M127' on another machine. Text to copy: a click or a long press
+ * selects all of it. A long one breaks. */
+.num {
   color: var(--muted);
-  font: inherit;
-  font-size: 14px;
-  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  -webkit-user-select: all;
+  user-select: all;
 }
-.all:hover { color: var(--text); }
+.count { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.note { margin: 0; color: var(--muted); font-size: 14px; }
+.note.warn { color: var(--ev_warn); font-weight: 600; }
+.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.two { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+/* Said to a screen reader; the head of the table shows it. */
+.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---- what needs the owner: across the top of every view ---- */
+.owner {
+  margin: 0 0 14px;
+  padding: 12px;
+  border: 2px solid var(--ev_warn);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--ev_warn) 14%, var(--panel));
+}
+.owner h2 { display: flex; align-items: center; gap: 8px; margin: 0 2px 9px; font-size: 15px; font-weight: 600; }
+.owner h2 .count { color: var(--ev_warn); font-size: 15px; }
+.owner.none { border: 1px solid var(--border); background: none; color: var(--muted); }
+.asks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 8px; }
+.asks .card { display: flex; flex-direction: column; justify-content: space-between; gap: 9px; }
+.asks .card > * { min-width: 0; }
+.side { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.side .who { flex: 1 1 60px; } /* a long name is cut before the number goes to a line of its own */
+.side .num { margin-left: auto; }
+.asks.one .card { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(50%); gap: 4px 18px; align-items: center; } /* a single one: its foot beside the words */
+.asks.one .who { flex: 0 1 auto; }
 
 /* ---- cards ---- */
 .cards { display: grid; gap: 8px; }
 .card {
   position: relative;
-  padding: 12px;
+  min-width: 0;
+  padding: 11px 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--panel);
 }
+.card[hidden], .inside[hidden], .dones[hidden] { display: none; }
 /* The title is the button that opens the card; its ::after makes the whole
  * card the place to click, and carries the focus ring around the card. */
 .card .open {
@@ -264,43 +241,23 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
 /* A card of a bot that was not read: old data. Marked by its border and a
  * word, not by fading it (faded text falls below readable contrast). */
 .card.old { border-style: dashed; border-color: var(--ev_warn); }
+.old-word { flex: none; color: var(--ev_warn); font-size: 13px; font-weight: 600; }
+.card > .old-word { display: block; margin-top: 4px; }
 .card h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
 .card .line { margin: 4px 0 0; color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
-.card .who {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 8px;
-  margin: auto 0 0; /* in the lists at the bottom, also of a card made higher by the one beside it */
-  padding-top: 8px;
-  color: var(--muted);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.card .who > span:nth-child(2) { flex: 1 1 5em; min-width: 0; } /* with less room than that the number goes below */
-.card .who > span:has(.st) { min-width: min-content; } /* the status does not wrap: a longer number goes below, not over it */
-.card .who .st { color: inherit; font-weight: inherit; } /* the status beside the bot, in the view by project */
-.card .who .old-word { flex-basis: 100%; color: var(--ev_warn); font-weight: 600; } /* a row of its own */
-
-/* An item's number: '#54', or 'M127' on another machine. Text to read on a phone and to copy:
- * a click or a long press selects all of it. A long one breaks like the words beside it. */
-.num {
-  color: var(--text);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.2;
-  font-variant-numeric: tabular-nums;
-  -webkit-user-select: all;
-  user-select: all;
-}
-/* On a card it stands above the place that opens the card (.open::after), because it comes
- * after the title in the page. No z-index: with one it would show through the detail. */
-.card .num { position: relative; }
+.card > .when { margin-bottom: 7px; }
+.who { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; color: var(--muted); font-size: 13px; }
+.card > p.who { margin-top: 9px; }
+.who .num { flex: none; max-width: 50%; margin-left: auto; text-align: right; }
+/* The number and a name that is cut stand above the place that opens the card (.open::after),
+ * the one to be selected, the other to show its `title`. No z-index: with one they would show
+ * through the detail. */
+.card .num, .who .cut { position: relative; }
+.who .cut { cursor: pointer; }
 
 .more {
   width: 100%;
-  margin-top: 8px;
-  padding: 6px 4px;
+  padding: 8px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -310,6 +267,123 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
   cursor: pointer;
 }
 .more:hover { color: var(--text); }
+
+/* ---- by status: the columns go on in a next row where there is no room. Nothing is cut at
+ * the right, and nothing scrolls sideways. ---- */
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 236px), 1fr)); align-items: start; gap: 12px; }
+.col { min-width: 0; padding: 12px; border-radius: 14px; background: var(--panel2); }
+.col > header { display: flex; align-items: center; gap: 8px; padding: 2px 4px 10px; }
+.col h2 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; }
+.col > .note { margin: 0 4px 6px; }
+
+/* ---- by bot and by project: a table whose rows open ---- */
+.list { --cols: 14px minmax(150px, 1.15fr) minmax(0, 1.9fr) repeat(6, 58px); }
+.list > .note { margin: 10px 4px; }
+.head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: 0 10px; width: 100%; padding: 0 12px; }
+.head { padding-bottom: 6px; color: var(--muted); font-size: 12px; }
+.head .k { display: grid; justify-items: center; gap: 4px; line-height: 1.2; text-align: center; }
+.group { margin-bottom: 6px; border-radius: 12px; background: var(--panel2); }
+.group h2 { margin: 0; font-size: 15px; font-weight: 400; }
+.row {
+  min-height: 46px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+/* The sign: it points to the right on a closed row, down on an open one. */
+.row::before, .all::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+.row[aria-expanded='true']::before, .all[aria-expanded='true']::before { transform: translateY(-2px) rotate(45deg); }
+.row:hover::before, .all:hover::before { border-color: var(--text); }
+/* The one sign for all rows. Larger than its column, to be hit. */
+.all {
+  display: grid;
+  align-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -4px -9px;
+  padding: 0 0 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+}
+.row .name { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; }
+.row .next { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 13px; }
+.row .next .note { padding: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
+.row .n { position: relative; text-align: center; font-variant-numeric: tabular-nums; }
+.row .n.zero { color: color-mix(in srgb, var(--muted) 45%, transparent); }
+.row .n[data-status='needs_you']:not(.zero) { color: var(--ev_warn); font-weight: 700; }
+.last { background: none; box-shadow: inset 0 0 0 1px var(--border); } /* no border: its lines keep to the columns of the others */
+.last .row { grid-template-columns: 14px minmax(0, 1fr); color: var(--muted); }
+.last .row .name { display: block; font-weight: 400; }
+
+/* One work on one line. The columns are the same in all of them. */
+.works { padding: 0 10px 10px; }
+.works, .dones { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.works > .note { margin: 6px 4px; }
+.works .of { margin: 8px 4px 2px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.works .of:first-child { margin-top: 0; }
+.work {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) minmax(0, 1.15fr) 164px 150px var(--num);
+  align-items: center;
+  gap: 0 12px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+.card.work > * { margin: 0; }
+.work .words { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.work h3 { font-weight: 550; }
+.work h3 .open { display: inline; }
+.work .line { font-size: 13px; overflow-wrap: normal; }
+.work .when { justify-self: start; }
+.work .num { text-align: right; }
+
+@container (max-width: 1100px) { /* no room beside the title: the note of a work is a click away */
+  .list { --cols: 14px minmax(140px, 1fr) minmax(0, 1.8fr) repeat(6, 46px); }
+  .head .k { padding: 0 3px; }
+  .work { grid-template-columns: 10px minmax(0, 1fr) 164px 138px var(--num); }
+  .work .line { display: none; }
+}
+@container (max-width: 760px) {
+  .list { --cols: 14px minmax(0, 1fr) minmax(0, 1.2fr) repeat(6, 38px); }
+  .head { font-size: 11px; }
+  .head, .row { gap: 0 6px; }
+  .work { grid-template-columns: 10px minmax(0, 1fr) 164px var(--num); }
+  .work .who { display: none; }
+}
+@container (max-width: 560px) {
+  .views { width: 100%; }
+  .views button { flex: 1 1 auto; padding: 11px 4px; font-size: 14px; }
+  .asks.one .card { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+  .asks.one .who { flex: 1 1 60px; }
+  /* The counts stand below the name, in six columns of their own. */
+  .head .x, .head .all { display: none; }
+  .head, .row { grid-template-columns: repeat(6, 1fr); gap: 6px 0; padding-left: 8px; padding-right: 8px; }
+  .row { position: relative; padding-top: 10px; padding-bottom: 9px; }
+  .row::before { position: absolute; top: 17px; left: 13px; }
+  .row .name, .row .next { grid-column: 1 / -1; padding-left: 28px; }
+  .row .next:empty { display: none; }
+  .last .row { grid-template-columns: minmax(0, 1fr); }
+  .work { grid-template-columns: 10px minmax(0, 1fr) auto; align-items: start; gap: 5px 9px; padding: 9px 10px; }
+  .work .dot { margin-top: 5px; }
+  .work .words { grid-column: 2 / -1; flex-wrap: wrap; gap: 2px 10px; }
+  .work h3.cut { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+  .work .when, .work .when-none { grid-column: 2; grid-row: 2; }
+  .work .num { grid-column: 3; grid-row: 2; }
+}
 
 .noscript { margin: 20px; }
 
@@ -428,16 +502,8 @@ body.with-detail { padding-right: var(--detail); }
 .log.runlog li > div { display: block; } /* one sentence: who did it and what, on one line */
 .run > .sub { margin-top: 10px; }
 
-/* ---- phone: the columns below each other; board.js puts them in the page
- * with what needs the owner first ---- */
+/* ---- phone: the detail takes the whole screen; the page behind it does not move ---- */
 @media (max-width: 640px) {
-  .top { padding: 14px 12px 6px; }
-  .views { width: 100%; }
-  .views button { flex: 1 1 auto; padding-inline: 6px; } /* three in a row down to 360 px, each as wide as its words need */
-  .strip { margin: 0 12px 10px; }
-  .board { grid-auto-flow: row; grid-template-columns: 1fr; padding: 0 12px 20px; overflow-x: visible; }
-  .counts { flex-basis: 100%; } /* on a line of their own in every row */
-  /* The detail takes the whole screen; the page behind it does not move. */
   body.with-detail { padding-right: 0; overflow: hidden; }
   .detail { left: 0; width: auto; padding: 16px 12px 24px; border-left: 0; }
   .facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
@@ -446,6 +512,7 @@ body.with-detail { padding-right: var(--detail); }
 }
 /* Buttons high enough for a finger: on a phone, also when it is turned on its side. */
 @media (max-width: 640px), (pointer: coarse) {
-  .views button, .more, .all, .close, .tabs button, .fold, .earlier { min-height: 44px; }
+  .views button, .more, .close, .tabs button, .fold, .earlier { min-height: 44px; }
   .close, .fold, .earlier { min-width: 44px; }
+  .all { width: 44px; height: 44px; margin: -8px -18px -8px -12px; padding-left: 12px; }
 }
