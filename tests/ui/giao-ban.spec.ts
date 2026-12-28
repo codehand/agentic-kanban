@@ -8,13 +8,15 @@
  *  - five columns by status, each card with title, line, bot and project;
  *    the column that needs the owner is the highlighted one;
  *  - a long column keeps its extra cards behind '+N việc nữa';
- *  - 'Theo bot': one column per bot, also for a bot without items; a bot that
- *    was not read says so and never looks like a bot without work;
+ *  - 'Theo bot': one list, a row per bot; bots without work left behind one
+ *    last row; a bot that was not read says so on its row and never looks like
+ *    a bot without work (the list itself is held by the view by project,
+ *    below: both views are drawn by one piece of code);
  *  - the page updates by itself, shows when the data was read, says plainly
  *    when it is old, and keeps it on screen when the board cannot be reached;
  *  - text with HTML in it is shown as text;
  *  - every request goes to the page's own origin and is a GET;
- *  - on a phone (up to 640 px wide) the columns are below each other, what
+ *  - by status, on a phone (up to 640 px wide) the columns are below each other, what
  *    needs the owner first, in the page in the order they are seen, and the
  *    buttons are high enough for a finger;
  *  - wider, all columns are in one row; without room the board scrolls
@@ -54,11 +56,16 @@
  *
  * The view by project (the fifth part): a third button after 'Theo bot',
  * pressed, kept in the address and reached by the keyboard like the other
- * two; one section per project in the order the server gives, last the cards
- * without a project; every card of the board in exactly one section, in the
- * order of a bot's column, with its bot, its status and its number; a project
- * without cards has no section; a card opens as in the other views; the
- * other two views are what they were; the name of a project is text; a table
+ * two; one list at every width, a row per project that opens and closes, with
+ * the number of its cards and how many have which status; first the projects
+ * that need the owner, open at the start, then the others, each part in the
+ * order the server gives and the cards without a project last; projects with
+ * nothing left to do behind one last row; what the owner opened or closed
+ * stays through a poll, another view and a reload, with and without the
+ * browser's storage, and a card that newly needs the owner opens its project
+ * once; every card of the board in exactly one project, in the order of a
+ * bot's column, with its bot, its status and its number; a card opens as in
+ * the other views; the other two views are what they were; the name of a project is text; a table
  * of projects that could not be read is said in this view only; three
  * buttons in one row at 360 px, light and dark, with axe. Which project a
  * card belongs to is the server's (projects.test.ts); here it comes with the
@@ -362,6 +369,15 @@ async function show(page: Page, view: keyof typeof VIEW_BUTTONS): Promise<void> 
   await expect(page.locator('section.col').first()).toBeVisible();
 }
 
+/** By bot and by project: the button that opens and closes one, by its name; the rows in sight; and all of them open. */
+const row = (page: Page, name: string) => page.locator('.row', { has: page.locator('.name', { hasText: new RegExp(`^${name}( |$)`) }) });
+const rowNames = (page: Page) => page.locator('.row:visible .name').evaluateAll((names) => names.map((name) => name.firstChild!.textContent!.trim()));
+const openRows = (page: Page) => page.locator('.row[aria-expanded=true]:visible .name').evaluateAll((names) => names.map((name) => name.firstChild!.textContent!.trim()));
+async function openAllRows(page: Page): Promise<void> {
+  const closed = page.locator('.row[aria-expanded=false]:visible');
+  while ((await closed.count()) > 0) await closed.first().click();
+}
+
 /** Accessibility violations of the page as it is now (axe, WCAG A/AA), one line each. */
 async function violations(page: Page): Promise<string[]> {
   const results = await new AxeBuilder({ page })
@@ -462,7 +478,7 @@ test.describe('Giao ban board', () => {
     await expect(column(page, 'status:needs_you').locator('.more')).toHaveCount(0);
   });
 
-  test("'Theo bot': a column per bot, and a bot that was not read never looks like one without work", async ({ page }) => {
+  test("'Theo bot': a row per bot; the ones without work left behind the last row; a bot that was not read never looks like one without work", async ({ page }) => {
     current = snapshotOf(
       [
         ...morning(),
@@ -470,6 +486,8 @@ test.describe('Giao ban board', () => {
         bot('Thu', [], { machine: 'Máy phụ', stale: true, error: 'failed', readAt: null }),
         bot('Hoa', [], { readAt: null }),
         bot('Mai', [item('planned', 'Việc của Mai ở máy phụ')], { machine: 'Máy phụ' }),
+        bot('Đào', [item('done', 'Đổi tên 300 tệp')]),
+        bot('Lụa', [item('done', 'Việc xong hôm qua')], { stale: true, error: 'failed', readAt: NOW - 5 * MINUTE }),
       ],
       { state: 'partial' },
     );
@@ -478,39 +496,56 @@ test.describe('Giao ban board', () => {
     await expect(page.getByRole('button', { name: 'Theo bot' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page).toHaveURL(/#bot$/);
 
-    // Two bots are called Mai: the machine tells them apart.
-    await expect(page.locator('section.col h2')).toHaveText([
-      'Mai (máy này)', 'Sen', 'Cúc', 'Lan Anhmáy Máy phụ', 'Vymáy Máy phụ', 'Thumáy Máy phụ', 'Hoa', 'Mai (Máy phụ)máy Máy phụ',
+    // Two bots are called Mai: the machine tells them apart. The bots that were not read are in the list, with or without cards.
+    const names = () => page.locator('.row:visible .name').allTextContents();
+    expect(await names()).toEqual([
+      'Mai (máy này) 3 việc', 'Sen 6 việc', 'Lan Anh máy Máy phụ 1 việc', 'Vy máy Máy phụ ', 'Thu máy Máy phụ ', 'Hoa ', 'Mai (Máy phụ) máy Máy phụ 1 việc', 'Lụa ', 'Không còn việc: 2 bot',
     ]);
+    expect(await openRows(page)).toEqual(['Mai (máy này)']); // it has a card that needs the owner
 
-    // Inside a column: what needs the owner first, what is done last; the status is on the card.
+    // The row: the coloured letter, the name, the number of cards not done, and the counts.
     const mai = page.locator('section.col').first();
-    await expect(mai.locator('.card h3')).toHaveText(['Chọn ảnh bìa cho sổ tay nấu ăn', 'Thêm bộ lọc món chay', 'Dịch 40 công thức sang tiếng Anh', 'Sửa lỗi sai đơn vị gam và thìa']);
+    await expect(mai.locator('.row > .avatar')).toHaveText('M');
+    await expect(mai.locator('.row .counts .st')).toHaveText(['1 Cần bạn', '1 Đang làm', '1 Đang đợi', '1 Xong 24 giờ']);
+    await expect(mai.locator('.row')).toHaveAccessibleName('Mai (máy này) 3 việc 1 Cần bạn 1 Đang làm 1 Đang đợi 1 Xong 24 giờ');
+    // Open: what needs the owner first, what is done last; the status is on the card.
+    await expect(mai.locator('.card:visible h3')).toHaveText(['Chọn ảnh bìa cho sổ tay nấu ăn', 'Thêm bộ lọc món chay', 'Dịch 40 công thức sang tiếng Anh', 'Sửa lỗi sai đơn vị gam và thìa']);
     await expect(mai.locator('.card .who').first()).toHaveText('Cần bạn · so-tay-nau-an#54');
-    await expect(mai.locator('.count')).toHaveText('3'); // open items; the finished one is not counted
+    await row(page, 'Sen').click();
+    await expect(page.locator('section.col', { has: row(page, 'Sen') }).locator('.card:visible')).toHaveCount(7);
+    await expect(page.locator('.more')).toHaveCount(0);
 
-    // Read, and nothing to do.
-    const cuc = page.locator('section.col', { has: page.locator('h2', { hasText: 'Cúc' }) });
-    await expect(cuc.locator('.note')).toHaveText('Không có việc');
-    await expect(cuc.locator('.count')).toHaveText('0');
-
-    // Not read this time: old items, marked, with the time of the read they come from.
-    const vy = page.locator('section.col', { has: page.locator('h2', { hasText: 'Vy' }) });
-    await expect(vy.locator('.note')).toHaveText(/^Chưa đọc được \(hết thời gian chờ\)\. Dữ liệu cũ, đọc lúc \d\d\/\d\d \d\d:\d\d$/);
-    await expect(vy.locator('.card.old .who')).toHaveText('Đang đợidữ liệu cũ');
+    // Not read this time: said on the closed row, with the time of the read its cards come from.
+    const vy = row(page, 'Vy');
+    await expect(vy).toHaveAttribute('aria-expanded', 'false');
+    await expect(vy.locator('.note.warn')).toBeVisible();
+    await expect(vy.locator('.note.warn')).toHaveText(/^Chưa đọc được \(hết thời gian chờ\)\. Dữ liệu cũ, đọc lúc \d\d\/\d\d \d\d:\d\d$/);
+    await expect(vy.locator('.counts')).toHaveText('1 Đang đợi');
     await expect(vy.locator('.count')).toHaveCount(0); // the number it had is old too
+    await vy.click();
+    await expect(page.locator('section.col', { has: vy }).locator('.card.old:visible .who')).toHaveText('Đang đợidữ liệu cũ');
+    // Its old cards are all done: still a bot that was not read.
+    await expect(row(page, 'Lụa').locator('.note.warn')).toContainText('Dữ liệu cũ');
 
-    // Never read: no '0', no 'Không có việc'.
-    const thu = page.locator('section.col', { has: page.locator('h2', { hasText: 'Thu' }) });
-    await expect(thu.locator('.note')).toHaveText('Chưa đọc được lần nào (Orca báo lỗi)');
-    await expect(thu.locator('.count')).toHaveCount(0);
-    await expect(thu).not.toContainText('Không có việc');
-    const hoa = page.locator('section.col', { has: page.locator('h2', { hasText: 'Hoa' }) });
-    await expect(hoa.locator('.note')).toHaveText('Đang đọc…');
-    await expect(hoa.locator('.count')).toHaveCount(0);
+    // Never read: no '0', no 'Không có việc', closed or open.
+    const thu = row(page, 'Thu');
+    await expect(thu.locator('.note.warn')).toHaveText('Chưa đọc được lần nào (Orca báo lỗi)');
+    await expect(row(page, 'Hoa').locator('.note')).toHaveText('Đang đọc…');
+    await thu.click();
+    const thuPart = page.locator('section.col', { has: thu });
+    await expect(thuPart.locator('.inside')).toHaveText('Chưa có gì để hiện.');
+    await expect(thuPart).not.toContainText('Không có việc');
+
+    // Read, and nothing to do: behind the last row, a bot without cards and one whose cards are done.
+    await row(page, 'Không còn việc: 2 bot').click();
+    expect((await names()).slice(-3)).toEqual(['Không còn việc: 2 bot', 'Cúc 0 việc', 'Đào 0 việc']);
+    await row(page, 'Cúc').click();
+    await expect(page.locator('section.col', { has: page.locator('h2 > .row', { hasText: 'Cúc' }) }).last().locator('.inside')).toHaveText('Không có việc');
+    await expect(row(page, 'Đào').locator('.counts')).toHaveText('1 Xong 24 giờ');
+    expect(await violations(page)).toEqual([]);
 
     // The strip names the bots that were not read.
-    await expect(page.locator('#problem')).toHaveText('Chưa đọc được 2 bot: Vy, Thu. Việc của các bot này là dữ liệu cũ.');
+    await expect(page.locator('#problem')).toHaveText('Chưa đọc được 3 bot: Vy, Thu, Lụa. Việc của các bot này là dữ liệu cũ.');
 
     // Back to the status view: the old card is marked there too.
     await page.getByRole('button', { name: 'Theo trạng thái' }).click();
@@ -520,7 +555,7 @@ test.describe('Giao ban board', () => {
     // The view is in the address: a reload keeps it.
     await page.getByRole('button', { name: 'Theo bot' }).click();
     await page.reload();
-    await expect(page.locator('section.col')).toHaveCount(8);
+    await expect(page.locator('.rows > section.col')).toHaveCount(9);
     await expect(page.getByRole('button', { name: 'Theo bot' })).toHaveAttribute('aria-pressed', 'true');
   });
 
@@ -538,7 +573,7 @@ test.describe('Giao ban board', () => {
     await expect(column(page, 'status:in_progress').locator('.count')).toHaveText('3');
     expect(await page.evaluate(() => (window as unknown as { loadedOnce?: boolean }).loadedOnce)).toBe(true); // same document
 
-    // A bot that is new in Orca has its column without a reload too.
+    // A bot that is new in Orca has its row without a reload too.
     await page.getByRole('button', { name: 'Theo bot' }).click();
     await expect(page.locator('section.col h2')).toContainText(['Vy']);
   });
@@ -630,9 +665,12 @@ test.describe('Giao ban board', () => {
 
     for (const view of ['status', 'bot', 'project'] as const) {
       await show(page, view);
-      await expect(page.locator('section.col')).toHaveCount({ status: 5, bot: 2, project: 1 }[view]);
+      // By bot: the bot that was not read, the last row, and behind it the bot without cards.
+      await expect(page.locator('section.col')).toHaveCount({ status: 5, bot: 3, project: 1 }[view]);
       // The name of a project is the heading of its section: as text.
-      if (view === 'project') await expect(page.locator('section.col h2')).toHaveText(hostile);
+      if (view === 'project') await expect(page.locator('section.col h2 .name')).toHaveText(hostile + ' 1 việc');
+      if (view === 'bot') await expect(page.locator('.row .name').first()).toContainText(`${hostile} (${hostile}) máy ${hostile}`);
+      if (view !== 'status') await openAllRows(page);
       await expect(page.locator('.card h3')).toHaveText(hostile);
       await expect(page.locator('.card .line')).toHaveText(hostile);
       await expect(page.locator('.card .who')).toContainText(hostile);
@@ -657,11 +695,13 @@ test.describe('Giao ban board', () => {
 
     await page.goto(baseUrl);
     await expect(page.locator('.card')).toHaveCount(12);
+    await column(page, 'status:planned').locator('.more').click(); // '+N việc nữa'
     await page.getByRole('button', { name: 'Theo bot' }).click();
-    await page.locator('section.col', { has: page.locator('h2', { hasText: 'Sen' }) }).locator('.more').click(); // '+N việc nữa'
+    await row(page, 'Sen').click();
     await page.getByRole('button', { name: 'Theo project' }).click();
     await expect(page.locator('section.col')).toHaveCount(4);
-    await page.locator('section.col .more').click();
+    await row(page, 'Thư viện sách').click();
+    await page.getByRole('button', { name: 'Mở hết' }).click();
     await page.getByRole('button', { name: 'Theo trạng thái' }).click();
     await readNow(page);
     await expect(page.locator('.card')).toHaveCount(12);
@@ -674,16 +714,55 @@ test.describe('Giao ban board', () => {
 
   // ---- sizes: two phones upright, a phone on its side, a small and a large window ----
 
+  /** By bot and by project, at every width: one list, with everything closed but what needs the owner, and with everything open. */
+  async function oneList(page: Page, view: 'bot' | 'project', needsYou: boolean, touch: boolean): Promise<void> {
+    await show(page, view);
+    const last = 'Không còn việc: 2 bot';
+    expect(await rowNames(page)).toEqual({
+      bot: needsYou ? ['Mai', 'Thu', 'Sen', 'Lan Anh', 'Vy', 'Hoa', last] : ['Mai', 'Sen', 'Lan Anh', 'Vy', 'Thu', 'Hoa', last],
+      project: needsYou ? ['Sổ tay nấu ăn', 'Chưa có project', 'Thư viện sách', 'kho-anh', 'lich-tap'] : ['Thư viện sách', 'Sổ tay nấu ăn', 'kho-anh', 'lich-tap', 'Chưa có project'],
+    }[view]);
+    expect(await openRows(page)).toEqual(!needsYou ? [] : view === 'bot' ? ['Mai', 'Thu'] : ['Sổ tay nấu ăn', 'Chưa có project']);
+    for (const open of [false, true]) {
+      if (open) await page.getByRole('button', { name: 'Mở hết' }).click();
+      const seen = await layout(page);
+      expect(rising(seen.tops.filter((top) => top > 0))).toBe(true); // 0: behind the closed last row
+      expect(new Set(seen.lefts.filter((left) => left > 0)).size).toBe(1);
+      expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
+      expect(seen.boardWidth).toBeLessThanOrEqual(seen.boardRoom);
+      // Every row is as wide as the list, up to 960 px; the cards of an open one stand below each other.
+      const wide = await page.evaluate(() => {
+        const board = document.getElementById('board')!;
+        const style = getComputedStyle(board);
+        const room = board.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const cards = [...document.querySelectorAll('.card')].filter((card) => card.getClientRects().length > 0).map((card) => card.getBoundingClientRect());
+        return {
+          room: Math.min(960, room),
+          rows: [...document.querySelectorAll('.rows > section.col')].map((col) => col.getBoundingClientRect().width),
+          cardLefts: new Set(cards.map((card) => Math.round(card.left))).size,
+          cardTops: cards.map((card) => Math.round(card.top)),
+        };
+      });
+      expect(wide.rows).toEqual(wide.rows.map(() => wide.room));
+      expect(rising(wide.cardTops)).toBe(true);
+      if (wide.cardTops.length > 0) expect(wide.cardLefts).toBe(1);
+      for (const px of await heights(page, '.row:visible')) expect(px).toBeGreaterThanOrEqual(44);
+      if (touch) for (const px of await heights(page, '.all')) expect(px).toBeGreaterThanOrEqual(44);
+      expect(await outOfPlace(page)).toEqual({ numbers: 0, cards: 0, squeezed: 0 });
+      expect(await violations(page)).toEqual([]);
+    }
+  }
+
   for (const [width, height] of [[440, 956], [390, 844]] as const) {
     for (const scheme of ['light', 'dark'] as const) {
       for (const needsYou of [true, false]) {
-        test(`phone ${width}x${height}, ${scheme}, ${needsYou ? 'with' : 'without'} work in Cần bạn: columns below each other, what needs the owner first`, async ({ browser }) => {
+        test(`phone ${width}x${height}, ${scheme}, ${needsYou ? 'with' : 'without'} work in Cần bạn: columns and lists below each other, what needs the owner first`, async ({ browser }) => {
           const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, hasTouch: true });
           const page = await context.newPage();
           current = eightBots(needsYou);
           try {
             await show(page, 'status');
-            let seen = await layout(page);
+            const seen = await layout(page);
             // In the page in the order they are seen: one below the other, the column of the owner first.
             expect(seen.titles).toEqual(ON_A_PHONE);
             expect(rising(seen.tops)).toBe(true);
@@ -703,29 +782,8 @@ test.describe('Giao ban board', () => {
             }
             expect(await violations(page)).toEqual([]);
 
-            await show(page, 'bot');
-            await expect(page.locator('section.col')).toHaveCount(8);
-            seen = await layout(page);
-            expect(rising(seen.tops)).toBe(true);
-            expect(new Set(seen.lefts).size).toBe(1);
-            expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
-            for (const px of [...(await heights(page, '.views button')), ...(await heights(page, '.more'))]) {
-              expect(px).toBeGreaterThanOrEqual(44);
-            }
-            expect(await violations(page)).toEqual([]);
-
-            // By project: the sections below each other, in the order the server gives.
-            await show(page, 'project');
-            seen = await layout(page);
-            expect(seen.titles).toEqual(['Thư viện sách', 'Sổ tay nấu ăn', 'kho-anh', 'lich-tap', 'Chưa có project']);
-            expect(rising(seen.tops)).toBe(true);
-            expect(new Set(seen.lefts).size).toBe(1);
-            expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
-            expect(seen.boardWidth).toBeLessThanOrEqual(seen.boardRoom);
-            for (const px of [...(await heights(page, '.views button')), ...(await heights(page, '.more'))]) {
-              expect(px).toBeGreaterThanOrEqual(44);
-            }
-            expect(await violations(page)).toEqual([]);
+            await oneList(page, 'bot', needsYou, true);
+            await oneList(page, 'project', needsYou, true);
 
             // Dark is really dark, light really light.
             const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -738,17 +796,17 @@ test.describe('Giao ban board', () => {
     }
   }
 
-  // [width, height, a touch screen, all eight bots fit]
-  for (const [width, height, touch, eightFit] of [[956, 440, true, false], [1100, 800, false, false], [1920, 1080, false, true]] as const) {
+  // [width, height, a touch screen]
+  for (const [width, height, touch] of [[956, 440, true], [1100, 800, false], [1920, 1080, false]] as const) {
     for (const scheme of ['light', 'dark'] as const) {
       for (const needsYou of [true, false]) {
-        test(`${width}x${height}, ${scheme}, ${needsYou ? 'with' : 'without'} work in Cần bạn: all columns in one row, and only the board scrolls sideways`, async ({ browser }) => {
+        test(`${width}x${height}, ${scheme}, ${needsYou ? 'with' : 'without'} work in Cần bạn: all columns in one row, and only the board scrolls sideways; bots and projects in one list`, async ({ browser }) => {
           const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, hasTouch: touch });
           const page = await context.newPage();
           current = eightBots(needsYou);
           try {
             await show(page, 'status');
-            let seen = await layout(page);
+            const seen = await layout(page);
             expect(seen.titles).toEqual(IN_A_ROW);
             // One row, in the page from left to right.
             expect(new Set(seen.tops).size).toBe(1);
@@ -760,26 +818,8 @@ test.describe('Giao ban board', () => {
             await expect(column(page, 'status:needs_you').locator('.count')).toHaveText(needsYou ? '2' : '0');
             expect(await violations(page)).toEqual([]);
 
-            await show(page, 'bot');
-            await expect(page.locator('section.col')).toHaveCount(8);
-            seen = await layout(page);
-            expect(new Set(seen.tops).size).toBe(1);
-            expect(rising(seen.lefts)).toBe(true);
-            expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
-            if (eightFit) expect(seen.boardWidth).toBe(seen.boardRoom);
-            else expect(seen.boardWidth).toBeGreaterThan(seen.boardRoom);
-            expect(await violations(page)).toEqual([]);
-
-            // By project: five sections in one row, like the five columns by status.
-            await show(page, 'project');
-            seen = await layout(page);
-            expect(seen.titles).toEqual(['Thư viện sách', 'Sổ tay nấu ăn', 'kho-anh', 'lich-tap', 'Chưa có project']);
-            expect(new Set(seen.tops).size).toBe(1);
-            expect(rising(seen.lefts)).toBe(true);
-            expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
-            if (width < 1138) expect(seen.boardWidth).toBeGreaterThan(seen.boardRoom);
-            else expect(seen.boardWidth).toBe(seen.boardRoom);
-            expect(await violations(page)).toEqual([]);
+            await oneList(page, 'bot', needsYou, touch);
+            await oneList(page, 'project', needsYou, touch);
 
             // A phone on its side is wide, and still used with a finger.
             if (touch) {
@@ -794,19 +834,6 @@ test.describe('Giao ban board', () => {
       }
     }
   }
-
-  test('a ninth bot at 1920 px stays in the row: the board scrolls, the page does not', async ({ browser }) => {
-    const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
-    const page = await context.newPage();
-    current = snapshotOf([...eightBots(true).bots, bot('Mận', [item('planned', 'Việc của bot thứ chín')])]);
-    await show(page, 'bot');
-    await expect(page.locator('section.col')).toHaveCount(9);
-    const seen = await layout(page);
-    expect(new Set(seen.tops).size).toBe(1);
-    expect(seen.boardWidth).toBeGreaterThan(seen.boardRoom);
-    expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
-    await context.close();
-  });
 
   test('the columns change their order in the page at 640 px, and when a phone is turned', async ({ page }) => {
     await page.setViewportSize({ width: 440, height: 956 });
@@ -841,9 +868,9 @@ test.describe('Giao ban board', () => {
     const scrolled = () => page.evaluate(() => [document.getElementById('board')!.scrollLeft, Math.round(window.scrollY)]);
 
     // Wide: scrolled sideways inside the board.
-    await page.setViewportSize({ width: 1100, height: 800 });
+    await page.setViewportSize({ width: 700, height: 800 });
     current = eightBots(true);
-    await show(page, 'bot');
+    await show(page, 'status');
     await page.evaluate(() => { document.getElementById('board')!.scrollLeft = 400; });
     expect(await scrolled()).toEqual([400, 0]);
     current = snapshotOf([...eightBots(true).bots, bot('Mận', [item('planned', 'Việc vừa thêm')])]);
@@ -851,7 +878,8 @@ test.describe('Giao ban board', () => {
     await expect(page.locator('.card h3', { hasText: 'Việc vừa thêm' })).toHaveCount(1); // drawn again
     expect(await scrolled()).toEqual([400, 0]);
 
-    // The other view has other columns: it starts at the first one.
+    // Another view and back: it starts at the first column.
+    await page.getByRole('button', { name: 'Theo bot' }).click();
     await page.getByRole('button', { name: 'Theo trạng thái' }).click();
     await expect(page.locator('section.col')).toHaveCount(5);
     expect(await scrolled()).toEqual([0, 0]);
@@ -868,9 +896,9 @@ test.describe('Giao ban board', () => {
   });
 
   test('the keyboard reaches the board and scrolls it sideways', async ({ page }) => {
-    await page.setViewportSize({ width: 1100, height: 800 });
+    await page.setViewportSize({ width: 700, height: 800 });
     current = eightBots(true);
-    await show(page, 'bot');
+    await show(page, 'status');
     const board = page.locator('#board');
 
     // After the view switch, the next stop of the Tab key is the board itself.
@@ -972,7 +1000,8 @@ async function withRunsOfSearch(): Promise<void> {
   ]));
 }
 
-const cardOf = (page: Page, title: string) => page.locator('.card', { has: page.getByRole('button', { name: title, exact: true }) });
+/** The card of an item, also one inside a closed project. */
+const cardOf = (page: Page, title: string) => page.locator('.card', { has: page.getByRole('button', { name: title, exact: true, includeHidden: true }) });
 const panel = (page: Page) => page.locator('#detail');
 const historyRows = (page: Page) => page.locator('#panel-history .log > li');
 const fact = (page: Page, label: string) =>
@@ -1366,7 +1395,7 @@ test.describe('Giao ban board: what is inside a card', () => {
     await expect(historyRows(page)).toHaveCount(filterWork().events.length);
     await page.getByRole('button', { name: 'Đóng' }).click();
     await expect(panel(page)).toBeHidden();
-    await expect(page.locator('section.col')).toHaveCount(4); // 'Theo bot', as before
+    await expect(page.locator('section.col')).toHaveCount(5); // 'Theo bot', as before: four bots and the last row
   });
 
   test("a long text is folded behind 'Xem thêm'", async ({ page }) => {
@@ -2728,6 +2757,7 @@ test.describe('Giao ban board: the numbers of the items', () => {
     await expect(numberOn(page, GUIDE)).toHaveCount(0);
 
     // On top of the detail, before the status.
+    await openAllRows(page);
     await openCard(page, FILTER);
     await expect(page.locator('#detail-meta .num')).toHaveText('#127');
     await expect(page.locator('#detail-meta')).toHaveText('#127' + 'Đang làm' + 'Mai · so-tay-nau-an');
@@ -2893,6 +2923,7 @@ test.describe('Giao ban board: the numbers of the items', () => {
             // Every card in sight, also those behind '+N việc nữa'.
             const closed = page.locator('.more[aria-expanded=false]');
             while ((await closed.count()) > 0) await closed.first().click();
+            if (view !== 'status') await openAllRows(page);
             await expect(numberOn(page, FRAME)).toHaveText('MACBOOKPROCỦATHUỶTI9007199254740991');
             await expect(numberOn(page, 'Chờ mẫu chữ cho thiệp')).toHaveText('MACBOOKPROCỦATHUỶTR54');
             expect(await outOfPlace(page)).toEqual({ numbers: 0, cards: 0, squeezed: 0 });
@@ -2939,6 +2970,7 @@ test.describe('Giao ban board: the numbers of the items', () => {
       ],
     }));
     await show(page, 'bot');
+    await row(page, 'Lan Anh').click();
     await openCard(page, SYNC);
     await page.screenshot({ path: path.join(dir!, 'numbers-desktop-dark.png') });
     await desktop.close();
@@ -2948,13 +2980,13 @@ test.describe('Giao ban board: the numbers of the items', () => {
 // ---- the view by project ----
 
 const viewButton = (page: Page, view: keyof typeof VIEW_BUTTONS) => page.getByRole('button', { name: VIEW_BUTTONS[view] });
-const sectionTitles = (page: Page) => page.locator('section.col h2');
+const sectionTitles = (page: Page) => page.locator('section.col h2'); // of the view in columns
 const allTitles = async (page: Page) => (await page.locator('.card h3').allTextContents()).sort();
 /** What the board shows now, as it stands in the page. */
 const boardHtml = (page: Page) => page.locator('#board').evaluate((board) => board.innerHTML);
 
 test.describe('Giao ban board: the view by project', () => {
-  test("a third button after 'Theo bot': one section per project in the server's order, last the cards without a project; every card once, with its bot, status and number", async ({ page }) => {
+  test("a third button after 'Theo bot': one row per project with the number of its cards and their statuses; every card once, with its bot, status and number", async ({ page }) => {
     await page.goto(baseUrl);
     await expect(page.locator('.views button')).toHaveText(['Theo trạng thái', 'Theo bot', 'Theo project']);
     await expect(page.getByRole('group', { name: 'Cách xem' }).getByRole('button')).toHaveCount(3);
@@ -2968,9 +3000,15 @@ test.describe('Giao ban board: the view by project', () => {
     await expect(viewButton(page, 'bot')).toHaveAttribute('aria-pressed', 'false');
     await expect(page).toHaveURL(/#project$/);
 
-    // The projects of the table in its order, then the repository that is not in it, then the cards without a project.
-    await expect(sectionTitles(page)).toHaveText(['Thư viện sách', 'Sổ tay nấu ăn', 'lich-tap', 'Chưa có project']);
-    await expect(page.locator('section.col .count')).toHaveText(['6', '4', '1', '1']); // every card of the section
+    // First the project that needs the owner; then the table in its order, the repository that is not in it, and the cards without a project.
+    expect(await rowNames(page)).toEqual(['Sổ tay nấu ăn', 'Thư viện sách', 'lich-tap', 'Chưa có project']);
+    await expect(page.locator('.row .count')).toHaveText(['3 việc', '5 việc', '1 việc', '1 việc']); // the cards that are not done
+    // How many have which status, in the board's words and colours; a status without a card is not named.
+    const countsOf = (name: string) => row(page, name).locator('.counts .st').evaluateAll((all) => all.map((one) => `${one.querySelector<HTMLElement>('.dot')!.dataset.status} ${one.textContent}`));
+    expect(await countsOf('Sổ tay nấu ăn')).toEqual(['needs_you 1 Cần bạn', 'in_progress 1 Đang làm', 'waiting 1 Đang đợi', 'done 1 Xong 24 giờ']);
+    expect(await countsOf('Thư viện sách')).toEqual(['in_progress 1 Đang làm', 'planned 4 Sắp làm', 'done 1 Xong 24 giờ']);
+    expect(await countsOf('lich-tap')).toEqual(['waiting 1 Đang đợi']);
+    await expect(row(page, 'Thư viện sách')).toHaveAccessibleName(/^Thư viện sách 5 việc 1 Đang làm 4 Sắp làm 1 Xong 24 giờ$/);
     // Every card of the board, each once.
     expect(await allTitles(page)).toEqual(byStatus);
 
@@ -2993,32 +3031,31 @@ test.describe('Giao ban board: the view by project', () => {
     const looks = (node: Locator) => node.evaluate((n) => { const style = getComputedStyle(n); return [style.fontSize, style.fontWeight, style.color]; });
     expect(await looks(cardOf(page, COVER).locator('.who .st'))).toEqual(await looks(cardOf(page, COVER).locator('.who')));
 
-    // A long section keeps its extra cards behind '+N việc nữa', as a column does.
+    // An open project shows all its cards, and nothing else folds inside it.
     const library = column(page, 'project:Thư viện sách');
-    await expect(library.locator('.card:visible')).toHaveCount(3);
-    await expect(library.locator('.more')).toHaveText('+3 việc nữa');
-    await library.locator('.more').click();
+    await expect(library.locator('.card:visible')).toHaveCount(0);
+    await row(page, 'Thư viện sách').click();
     await expect(library.locator('.card:visible')).toHaveCount(6);
-    await expect(library.locator('.more')).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('.more')).toHaveCount(0);
 
-    // The view is in the address: a reload keeps it, and what was opened closes like in the other views.
+    // The view is in the address: a reload keeps it.
     await page.reload();
     await expect(viewButton(page, 'project')).toHaveAttribute('aria-pressed', 'true');
-    await expect(sectionTitles(page)).toHaveText(['Thư viện sách', 'Sổ tay nấu ăn', 'lich-tap', 'Chưa có project']);
+    await expect(library.locator('.card:visible')).toHaveCount(6);
 
     // The other two views are a press away, each under its own address.
     await viewButton(page, 'status').click();
     await expect(sectionTitles(page)).toHaveText(IN_A_ROW);
     await expect(page).toHaveURL(baseUrl + '/');
     await viewButton(page, 'bot').click();
-    await expect(sectionTitles(page)).toHaveText(['Mai', 'Sen', 'Cúc', 'Lan Anhmáy Máy phụ']);
+    expect(await rowNames(page)).toEqual(['Mai', 'Sen', 'Lan Anh', 'Không còn việc: 1 bot']);
     await expect(page).toHaveURL(/#bot$/);
     await viewButton(page, 'project').click();
     await expect(page).toHaveURL(/#project$/);
     await expect(page.locator('section.col')).toHaveCount(4);
   });
 
-  test('cards of several bots stand in one section; a bot that was not read marks its cards there; two bots of one name are told apart', async ({ page }) => {
+  test('cards of several bots stand in one project; a bot that was not read marks its cards there; two bots of one name are told apart', async ({ page }) => {
     const cookbook = { project: 'so-tay-nau-an', belongsTo: 'Sổ tay nấu ăn' };
     current = snapshotOf(
       [
@@ -3036,10 +3073,8 @@ test.describe('Giao ban board: the view by project', () => {
     await expect(cookbookCards.locator('h3')).toHaveText([
       COVER, 'Duyệt bản in thử', FILTER, 'Dịch 40 công thức sang tiếng Anh', 'Soát chính tả phần món chay', 'Sửa lỗi sai đơn vị gam và thìa', 'Chụp ảnh món canh',
     ]);
-    await expect(column(page, 'project:Sổ tay nấu ăn').locator('.count')).toHaveText('7');
-    // What needs the owner is never folded away; of the rest the first three are in sight.
-    await expect(cookbookCards.locator('visible=true')).toHaveCount(5);
-    await expect(column(page, 'project:Sổ tay nấu ăn').locator('.more')).toHaveText('+2 việc nữa');
+    await expect(column(page, 'project:Sổ tay nấu ăn').locator('.count')).toHaveText('5 việc');
+    await expect(cookbookCards.locator('visible=true')).toHaveCount(7); // open, for it needs the owner
 
     // Old data is marked on the card, as in the other views; the strip names the bot.
     const old = cardOf(page, 'Duyệt bản in thử');
@@ -3048,56 +3083,346 @@ test.describe('Giao ban board: the view by project', () => {
     await expect(page.locator('#problem')).toHaveText('Chưa đọc được 1 bot: Vy. Việc của các bot này là dữ liệu cũ.');
     // Two bots are called Mai: the machine tells them apart, on the card too.
     await expect(cardOf(page, COVER).locator('.who')).toHaveText('MMai (máy này) · Cần bạn' + '#54');
-    await column(page, 'project:Sổ tay nấu ăn').locator('.more').click();
     await expect(cardOf(page, 'Soát chính tả phần món chay').locator('.who')).toHaveText('MMai (Máy phụ) · Sắp làm' + 'M3');
   });
 
-  test("the order of the sections is the server's; a project without cards has no section; no card is lost, whatever the server names", async ({ page }) => {
+  test("the projects that need the owner first, then the rest, both in the server's order; a project without cards has no row; no card is lost, whatever the server names", async ({ page }) => {
     const titlesOf = (bots: BoardBot[]) => bots.flatMap((b) => b.items.map((i) => i.title)).sort();
+    const bots = [...morning(), bot('Vy', [item('needs_you', 'Duyệt lịch tập tuần sau', { belongsTo: 'lich-tap' })])];
+    const named = async (names: string[]) => {
+      current = snapshotOf(bots, { projects: { names, unread: null } });
+      await readNow(page);
+    };
     // Another order than that of the cards, and than that of the alphabet; and two projects that have no card.
-    current = snapshotOf(morning(), { projects: { names: ['lich-tap', 'Vườn Xanh', 'Sổ tay nấu ăn', 'Thư viện sách', 'an-pha'], unread: null } });
+    current = snapshotOf(bots, { projects: { names: ['lich-tap', 'Vườn Xanh', 'Thư viện sách', 'Sổ tay nấu ăn', 'an-pha'], unread: null } });
     await show(page, 'project');
-    await expect(sectionTitles(page)).toHaveText(['lich-tap', 'Sổ tay nấu ăn', 'Thư viện sách', 'Chưa có project']);
-    expect(await allTitles(page)).toEqual(titlesOf(current.bots));
+    expect(await rowNames(page)).toEqual(['lich-tap', 'Sổ tay nấu ăn', 'Thư viện sách', 'Chưa có project']);
+    expect(await allTitles(page)).toEqual(titlesOf(bots));
 
-    // The sections change their order, and nothing else does: the page follows.
-    current = snapshotOf(morning().map((b) => ({ ...b, items: current.bots.find((before) => before.key === b.key)!.items })), {
-      projects: { names: ['Thư viện sách', 'lich-tap', 'Sổ tay nấu ăn'], unread: null },
-    });
-    await readNow(page);
-    await expect(sectionTitles(page)).toHaveText(['Thư viện sách', 'lich-tap', 'Sổ tay nấu ăn', 'Chưa có project']);
+    // The projects change their order, and nothing else does: the page follows.
+    await named(['Sổ tay nấu ăn', 'Thư viện sách', 'lich-tap']);
+    await expect.poll(() => rowNames(page)).toEqual(['Sổ tay nấu ăn', 'lich-tap', 'Thư viện sách', 'Chưa có project']);
 
-    // A project the list does not name still has its section, before the cards without one: no card is dropped.
-    current = snapshotOf(current.bots, { projects: { names: ['Sổ tay nấu ăn'], unread: null } });
-    await readNow(page);
-    await expect(sectionTitles(page)).toHaveText(['Sổ tay nấu ăn', 'Thư viện sách', 'lich-tap', 'Chưa có project']);
-    expect(await allTitles(page)).toEqual(titlesOf(current.bots));
-    await expect(page.locator('.card')).toHaveCount(12);
+    // A project the list does not name still has its row, before the cards without one: no card is dropped.
+    await named(['lich-tap']);
+    await expect.poll(() => rowNames(page)).toEqual(['lich-tap', 'Sổ tay nấu ăn', 'Thư viện sách', 'Chưa có project']);
+    expect(await allTitles(page)).toEqual(titlesOf(bots));
 
-    // Every card has a project: no last section. No card at all: the last section alone, to say so.
-    current = snapshotOf([bot('Mai', [item('planned', 'Việc có project', { belongsTo: 'Sổ tay nấu ăn' })])]);
-    await readNow(page);
-    await expect(sectionTitles(page)).toHaveText(['Sổ tay nấu ăn']);
-    current = snapshotOf([bot('Mai', []), bot('Sen', [])], { projects: { names: ['Sổ tay nấu ăn'], unread: null } });
-    await readNow(page);
-    await expect(sectionTitles(page)).toHaveText(['Chưa có project']);
-    await expect(column(page, 'no-project').locator('.note')).toHaveText('Không có việc');
-    await expect(column(page, 'no-project').locator('.count')).toHaveText('0');
+    // A card without a project that needs the owner: its row is the last of the first part.
+    bots.push(bot('Thu', [item('needs_you', 'Duyệt thư mời')]));
+    await named(['lich-tap', 'Thư viện sách', 'Sổ tay nấu ăn']);
+    await expect.poll(() => rowNames(page)).toEqual(['lich-tap', 'Sổ tay nấu ăn', 'Chưa có project', 'Thư viện sách']);
   });
 
-  test('a card that gets another project moves to its section by itself, and the keyboard stays on it', async ({ page }) => {
+  /** The made-up board with some items changed: the same items, under the same ids. */
+  function change(over: Record<string, Partial<BoardItem>>): void {
+    current = snapshotOf(current.bots.map((b) => ({ ...b, items: b.items.map((i) => ({ ...i, ...over[i.title] })) })));
+  }
+  const LIBRARY = 'Thư viện sách';
+  const COOKBOOK = 'Sổ tay nấu ăn';
+
+  test('only projects with work left are in the list; the finished ones are behind one last row; without any work left one line says so', async ({ page }) => {
+    const done = (title: string, belongsTo: string | null) => item('done', title, { belongsTo });
+    current = snapshotOf([bot('Mai', [
+      item('planned', 'Việc còn lại', { belongsTo: LIBRARY }), done('Việc đã xong ở đó', LIBRARY),
+      done('Xong một', 'an-pha'), done('Xong hai', COOKBOOK), done('Xong ba', COOKBOOK), done('Xong bốn', null),
+    ])]);
     await show(page, 'project');
+    expect(await rowNames(page)).toEqual([LIBRARY, 'Đã xong hết: 3 project']);
+    const finished = row(page, 'Đã xong hết: 3 project');
+    await expect(finished).toHaveAttribute('aria-expanded', 'false');
+
+    // Its rows are rows like the others: closed, in the order of the server, the cards without a project last.
+    await finished.click();
+    expect(await rowNames(page)).toEqual([LIBRARY, 'Đã xong hết: 3 project', COOKBOOK, 'an-pha', 'Chưa có project']);
+    expect(await openRows(page)).toEqual(['Đã xong hết: 3 project']);
+    await row(page, COOKBOOK).click();
+    await expect(page.locator('.card:visible h3')).toHaveText(['Xong hai', 'Xong ba']);
+    expect(await outOfPlace(page)).toEqual({ numbers: 0, cards: 0, squeezed: 0 });
+    expect(await violations(page)).toEqual([]);
+    await openCard(page, 'Xong hai');
+    await page.keyboard.press('Escape');
+
+    // The last work is done too.
+    change({ 'Việc còn lại': { status: 'done' } });
+    await readNow(page);
+    await expect(page.locator('.rows > .note')).toHaveText('Không có project nào còn việc.');
+    await expect(row(page, 'Đã xong hết: 4 project')).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('.all')).toHaveCount(0);
+    expect(await violations(page)).toEqual([]);
+
+    // No card at all: the line alone. And with nothing finished there is no last row.
+    current = snapshotOf([bot('Mai', [])], { projects: { names: [COOKBOOK], unread: null } });
+    await readNow(page);
+    await expect(page.locator('.row')).toHaveCount(0);
+    await expect(page.locator('.rows > .note')).toBeVisible();
+    current = snapshotOf(morning());
+    await readNow(page);
+    await expect(row(page, LIBRARY)).toBeVisible();
+    await expect(page.locator('.rows > .note')).toHaveCount(0);
+    await expect(page.locator('.row', { hasText: 'Đã xong hết' })).toHaveCount(0);
+  });
+
+  test('at the start only what needs the owner is open; what the owner opened or closed stays through a poll, another view and a reload', async ({ page }) => {
+    await show(page, 'project');
+    expect(await openRows(page)).toEqual([COOKBOOK]);
+    await row(page, COOKBOOK).click();
+    await row(page, LIBRARY).click();
+    expect(await openRows(page)).toEqual([LIBRARY]);
+
+    change({ [FILTER]: { line: 'Đang thử trên điện thoại' } });
+    await readNow(page);
+    await expect(cardOf(page, FILTER).locator('.line')).toHaveText('Đang thử trên điện thoại'); // drawn again
+    expect(await openRows(page)).toEqual([LIBRARY]);
+
+    // By bot what is open is another matter, and it stays in the same way.
+    await viewButton(page, 'bot').click();
+    expect(await openRows(page)).toEqual(['Mai']);
+    await row(page, 'Mai').click();
+    await row(page, 'Lan Anh').click();
+    await viewButton(page, 'project').click();
+    expect(await openRows(page)).toEqual([LIBRARY]);
+
+    await page.reload();
+    await expect(page.locator('.row')).toHaveCount(4);
+    expect(await openRows(page)).toEqual([LIBRARY]);
+    await viewButton(page, 'bot').click();
+    expect(await openRows(page)).toEqual(['Lan Anh']);
+    await viewButton(page, 'project').click();
+
+    // The project that was opened is gone and comes back: no harm, and it is as it was left.
+    const all = current;
+    current = snapshotOf(all.bots.filter((b) => b.name !== 'Sen'));
+    await page.reload();
+    await expect(page.locator('.row')).toHaveCount(2);
+    expect(await openRows(page)).toEqual([]);
+    current = all;
+    await readNow(page);
+    await expect(page.locator('.row')).toHaveCount(4);
+    expect(await openRows(page)).toEqual([LIBRARY]);
+  });
+
+  test('a card that newly needs the owner opens its project and its bot once, also a closed one, and in whatever view it is read', async ({ page }) => {
+    await show(page, 'project');
+    await row(page, LIBRARY).click();
+    await row(page, LIBRARY).click(); // closed by the owner
+    await row(page, COOKBOOK).click(); // closed, with a card that needs the owner already
+    expect(await openRows(page)).toEqual([]);
+
+    change({ [SEARCH]: { status: 'needs_you' } });
+    await readNow(page);
+    await expect(row(page, LIBRARY)).toHaveAttribute('aria-expanded', 'true');
+    expect(await rowNames(page)).toEqual([LIBRARY, COOKBOOK, 'lich-tap', 'Chưa có project']);
+    expect(await openRows(page)).toEqual([LIBRARY]); // the other card is not new
+
+    // Once: closed again, it stays closed, through a poll with other news and a reload.
+    await row(page, LIBRARY).click();
+    change({ [SEARCH]: { status: 'needs_you', line: 'Tìm cả tên không dấu?' } });
+    await readNow(page);
+    await expect(cardOf(page, SEARCH).locator('.line')).toHaveText('Tìm cả tên không dấu?');
+    expect(await openRows(page)).toEqual([]);
+    await page.reload();
+    await expect(page.locator('.row')).toHaveCount(4);
+    expect(await openRows(page)).toEqual([]);
+
+    // The board was restarted and has not read this bot yet: its card is not new when it is back.
+    const read = current;
+    current = snapshotOf(read.bots.map((b) => ({ ...b, readAt: null, items: [] })));
+    await readNow(page);
+    await expect(page.locator('.row')).toHaveCount(0);
+    current = read;
+    await readNow(page);
+    await expect(page.locator('.row')).toHaveCount(4);
+    expect(await openRows(page)).toEqual([]);
+
+    // Answered, and asked again while another view is shown: new again.
+    await viewButton(page, 'status').click();
+    change({ [SEARCH]: { status: 'in_progress' } });
+    await readNow(page);
+    await expect(column(page, 'status:needs_you').locator('.card')).toHaveCount(1);
+    change({ [SEARCH]: { status: 'needs_you' } });
+    await readNow(page);
+    await expect(column(page, 'status:needs_you').locator('.card')).toHaveCount(2);
+    await viewButton(page, 'bot').click();
+    expect(await openRows(page)).toEqual(['Mai', 'Sen']); // its bot is open too
+    await viewButton(page, 'project').click();
+    expect(await openRows(page)).toEqual([LIBRARY]);
+
+    // Answered while it is read: it does not close under the reader; after a reload it is as at the start.
+    change({ [SEARCH]: { status: 'in_progress' } });
+    await readNow(page);
+    await expect.poll(() => rowNames(page)).toEqual([COOKBOOK, LIBRARY, 'lich-tap', 'Chưa có project']);
+    expect(await openRows(page)).toEqual([LIBRARY]);
+    await page.reload();
+    await expect(page.locator('.row')).toHaveCount(4);
+    expect(await openRows(page)).toEqual([]);
+  });
+
+  test("one button above the list: 'Mở hết' opens every project with work left, 'Thu gọn hết' closes every row", async ({ page }) => {
+    current = snapshotOf([...morning(), bot('Vy', [item('done', 'Đổi tên 300 tệp', { belongsTo: 'kho-anh' })])]);
+    await show(page, 'project');
+    const all = page.locator('.all');
+    const working = [COOKBOOK, LIBRARY, 'lich-tap', 'Chưa có project'];
+    await expect(all).toHaveText('Mở hết');
+    expect((await all.boundingBox())!.y).toBeLessThan((await row(page, COOKBOOK).boundingBox())!.y);
+    await all.click();
+    await expect(all).toHaveText('Thu gọn hết');
+    expect(await openRows(page)).toEqual(working); // the finished ones stay behind their row
+    // One closed by hand: the button opens it again.
+    await row(page, LIBRARY).click();
+    await expect(all).toHaveText('Mở hết');
+    await row(page, LIBRARY).click();
+    await expect(all).toHaveText('Thu gọn hết');
+
+    await row(page, 'Đã xong hết: 1 project').click();
+    await row(page, 'kho-anh').click();
+    await all.click();
+    await expect(all).toHaveText('Mở hết');
+    expect(await openRows(page)).toEqual([]);
+    await row(page, 'Đã xong hết: 1 project').click();
+    expect(await openRows(page)).toEqual(['Đã xong hết: 1 project']); // and what was open in it is closed
+
+    // It is for the view it stands in.
+    await viewButton(page, 'bot').click();
+    expect(await openRows(page)).toEqual(['Mai']);
+    await all.click();
+    expect(await openRows(page)).toEqual(['Mai', 'Sen', 'Lan Anh']);
+    await all.click();
+    expect(await openRows(page)).toEqual([]);
+    await viewButton(page, 'project').click();
+
+    // Kept like a row the owner pressed.
+    await all.click();
+    await page.reload();
+    await expect(all).toHaveText('Thu gọn hết');
+    expect(await openRows(page)).toEqual([...working, 'Đã xong hết: 1 project']);
+  });
+
+  for (const kind of ['refused', 'broken', 'of another shape'] as const) {
+    test(`without what the browser kept (${kind}) the page works the same`, async ({ page }) => {
+      const problems: string[] = [];
+      page.on('pageerror', (error) => problems.push(String(error)));
+      await page.addInitScript((how) => {
+        if (how === 'refused') Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('no', 'SecurityError'); } });
+        else localStorage.setItem('giao-ban.rows', how === 'broken' ? '{"chosen":' : '{"chosen":[1,null],"asked":{"x":7,"y":null}}');
+      }, kind);
+      await show(page, 'project');
+      expect(await openRows(page)).toEqual([COOKBOOK]);
+      await row(page, LIBRARY).click();
+      await row(page, COOKBOOK).click();
+      await viewButton(page, 'bot').click();
+      expect(await openRows(page)).toEqual(['Mai']);
+      await viewButton(page, 'project').click();
+      change({ [SYNC]: { status: 'needs_you' } });
+      await readNow(page);
+      await expect(row(page, 'lich-tap')).toHaveAttribute('aria-expanded', 'true');
+      expect(await openRows(page)).toEqual(['lich-tap', LIBRARY]);
+      await page.getByRole('button', { name: 'Mở hết' }).click();
+      expect(await openRows(page)).toHaveLength(4);
+      await page.reload(); // nothing was kept: as at the start
+      await expect(page.locator('.row')).toHaveCount(4);
+      expect(await openRows(page)).toEqual([COOKBOOK, 'lich-tap']);
+      expect(problems).toEqual([]);
+    });
+  }
+
+  test('by bot: a bot whose work is done goes behind the last row, and one that cannot be read any more comes back to the list; the keyboard stays with it', async ({ page }) => {
+    await show(page, 'bot');
+    expect(await rowNames(page)).toEqual(['Mai', 'Sen', 'Lan Anh', 'Không còn việc: 1 bot']);
+    await row(page, 'Lan Anh').focus();
+    change({ [SYNC]: { status: 'done' } });
+    await readNow(page);
+    await expect(row(page, 'Không còn việc: 2 bot')).toBeFocused();
+    await row(page, 'Không còn việc: 2 bot').click();
+    await row(page, 'Lan Anh').focus();
+    // The other machine goes away: its bot is not a bot without work any more, whatever its old cards say.
+    current = snapshotOf(current.bots.map((b) => (b.machine === null ? b : { ...b, stale: true, error: 'failed' as const, readAt: NOW - 26 * MINUTE })), { state: 'partial', away: ['Máy phụ'] });
+    await readNow(page);
+    await expect.poll(() => rowNames(page)).toEqual(['Mai', 'Sen', 'Lan Anh', 'Không còn việc: 1 bot', 'Cúc']);
+    await expect(row(page, 'Lan Anh')).toBeFocused();
+    await expect(row(page, 'Lan Anh').locator('.note.warn')).toHaveText(/^Chưa đọc được \(Orca báo lỗi\)\. Dữ liệu cũ, đọc lúc /);
+
+    // Nobody has work left.
+    current = snapshotOf([bot('Mai', [item('done', 'Xong một')]), bot('Cúc', [])]);
+    await readNow(page);
+    await expect(page.locator('.rows > .note')).toHaveText('Không có bot nào còn việc.');
+    await expect(page.locator('.all')).toHaveCount(0);
+    expect(await rowNames(page)).toEqual(['Không còn việc: 2 bot', 'Mai', 'Cúc']);
+  });
+
+  test('focus and scroll position stay when the data is read again, and a read that brings nothing new touches nothing', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 600 });
+    await show(page, 'project');
+    await page.locator('.all').click();
+    await row(page, LIBRARY).focus();
+    await page.evaluate(() => window.scrollTo(0, 500));
+    const place = () => page.evaluate(() => Math.round(window.scrollY));
+    expect(await place()).toBe(500);
+
+    // Nothing new: not one node of the board is touched.
+    await page.evaluate(() => {
+      const w = window as unknown as { touched: number };
+      w.touched = 0;
+      new MutationObserver((changes) => { w.touched += changes.length; }).observe(document.getElementById('board')!, { childList: true, subtree: true, attributes: true, characterData: true });
+    });
+    const answered = page.waitForResponse('**/api/board');
+    current = { ...current, now: NOW + 30_000, lastGoodAt: NOW + 30_000, bots: current.bots.map((b) => ({ ...b, readAt: NOW + 30_000 })) };
+    const readAt = await page.locator('#read-at').textContent();
+    await readNow(page);
+    await answered;
+    await expect(page.locator('#read-at')).not.toHaveText(readAt!); // drawn
+    expect(await page.evaluate(() => (window as unknown as { touched: number }).touched)).toBe(0);
+    expect(await place()).toBe(500);
+
+    // News: the rows are built again. The keyboard stays on the row, the page where it was.
+    change({ [GUIDE]: { line: 'Thêm phần mượn sách' } });
+    await readNow(page);
+    await expect(cardOf(page, GUIDE).locator('.line')).toHaveText('Thêm phần mượn sách');
+    await expect(row(page, LIBRARY)).toBeFocused();
+    expect(await place()).toBe(500);
+    // The same for a card in a project, and for the button above the list.
+    await cardOf(page, SEARCH).getByRole('button').evaluate((node) => (node as HTMLElement).focus({ preventScroll: true }));
+    change({ [GUIDE]: { line: null } });
+    await readNow(page);
+    await expect(cardOf(page, GUIDE).locator('.line')).toHaveCount(0);
+    await expect(cardOf(page, SEARCH).getByRole('button')).toBeFocused();
+    expect(await place()).toBe(500);
+    await page.locator('.all').evaluate((node) => (node as HTMLElement).focus({ preventScroll: true }));
+    change({ [GUIDE]: { line: 'Thêm phần trả sách' } });
+    await readNow(page);
+    await expect(cardOf(page, GUIDE).locator('.line')).toHaveText('Thêm phần trả sách');
+    await expect(page.locator('.all')).toBeFocused();
+    expect(await place()).toBe(500);
+
+    // The project of the row is finished and goes behind the closed last row: the keyboard is there.
+    await row(page, 'lich-tap').evaluate((node) => (node as HTMLElement).focus({ preventScroll: true }));
+    change({ [SYNC]: { status: 'done' } });
+    await readNow(page);
+    await expect(row(page, 'Đã xong hết: 1 project')).toBeFocused();
+  });
+
+  test('a card that gets another project moves there by itself, and the keyboard stays with it', async ({ page }) => {
+    await show(page, 'project');
+    await openAllRows(page);
     await cardOf(page, GUIDE).getByRole('button').focus();
     await expect(column(page, 'no-project').locator('.card h3')).toHaveText([GUIDE]);
 
     // Its worker was asked where it runs meanwhile: the item has a project now.
-    current = snapshotOf(current.bots.map((b) => ({ ...b, items: b.items.map((i) => (i.title === GUIDE ? { ...i, belongsTo: 'Thư viện sách' } : i)) })));
+    change({ [GUIDE]: { belongsTo: LIBRARY } });
     await readNow(page);
-    await expect(sectionTitles(page)).toHaveText(['Thư viện sách', 'Sổ tay nấu ăn', 'lich-tap']);
-    await expect(column(page, 'project:Thư viện sách').locator('.count')).toHaveText('7');
+    await expect.poll(() => rowNames(page)).toEqual([COOKBOOK, LIBRARY, 'lich-tap']);
+    await expect(row(page, LIBRARY).locator('.count')).toHaveText('6 việc');
     await expect(column(page, 'project:Thư viện sách').locator('.card h3').nth(1)).toHaveText(GUIDE);
     await expect(cardOf(page, GUIDE).getByRole('button')).toBeFocused();
     await expect(page.locator('.card')).toHaveCount(12);
+
+    // Into a closed project: the keyboard stands on that row.
+    await row(page, COOKBOOK).click();
+    await cardOf(page, GUIDE).getByRole('button').focus();
+    change({ [GUIDE]: { belongsTo: COOKBOOK } });
+    await readNow(page);
+    await expect(row(page, COOKBOOK)).toBeFocused();
+    await expect(row(page, COOKBOOK)).toHaveAttribute('aria-expanded', 'false');
   });
 
   test('the other two views are what they were: what a card belongs to changes nothing in them', async ({ page }) => {
@@ -3138,8 +3463,8 @@ test.describe('Giao ban board: the view by project', () => {
     await expect(page.locator('#problem')).toHaveText(KEPT);
     await expect(page.locator('#problem')).toHaveRole('status'); // a screen reader is told
     await expect(page.locator('#strip')).toHaveAttribute('data-state', 'partial');
-    // The sections are those of the last good table: the board works as before.
-    await expect(sectionTitles(page)).toHaveText(['Thư viện sách', 'Sổ tay nấu ăn', 'lich-tap', 'Chưa có project']);
+    // The projects are those of the last good table: the board works as before.
+    expect(await rowNames(page)).toEqual([COOKBOOK, LIBRARY, 'lich-tap', 'Chưa có project']);
 
     await viewButton(page, 'bot').click();
     await expect(page.locator('#problem')).toBeHidden();
@@ -3174,7 +3499,7 @@ test.describe('Giao ban board: the view by project', () => {
     await expect(page.locator('#strip')).toHaveAttribute('data-state', 'ok');
   });
 
-  test('with the keyboard only: Tab reaches the third button, Enter and Space press it, and a card opens and closes as in the other views', async ({ page, browserName }) => {
+  test('with the keyboard only: Tab reaches the third button, Enter and Space press it and open and close a project, and a card opens and closes as in the other views', async ({ page, browserName }) => {
     // Safari gives the Tab key to buttons only with Option held, unless the user changed its setting.
     const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
     withFilterWork();
@@ -3187,7 +3512,7 @@ test.describe('Giao ban board: the view by project', () => {
     expect(await viewButton(page, 'project').evaluate((node) => getComputedStyle(node).outlineStyle)).toBe('solid'); // the focus is shown
     await page.keyboard.press('Enter');
     await expect(viewButton(page, 'project')).toHaveAttribute('aria-pressed', 'true');
-    await expect(sectionTitles(page)).toHaveText(['Thư viện sách', 'Sổ tay nấu ăn', 'lich-tap', 'Chưa có project']);
+    await expect(page.locator('section.col')).toHaveCount(4);
     await expect(viewButton(page, 'project')).toBeFocused(); // the keyboard stays where it pressed
 
     // Back and forth with Space.
@@ -3201,9 +3526,27 @@ test.describe('Giao ban board: the view by project', () => {
     await expect(viewButton(page, 'project')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('section.col')).toHaveCount(4);
 
-    // The next stop is the board, then its cards, section after section.
+    // The next stop is the board, then 'Mở hết', then the rows, an open one with its cards.
     await page.keyboard.press(tab);
     await expect(page.locator('#board')).toBeFocused();
+    await page.keyboard.press(tab);
+    await expect(page.locator('.all')).toBeFocused();
+    await page.keyboard.press(tab);
+    const cookbook = row(page, COOKBOOK);
+    await expect(cookbook).toBeFocused();
+    expect(await cookbook.evaluate((node) => getComputedStyle(node).outlineStyle)).toBe('solid');
+    const sign = () => cookbook.evaluate((node) => getComputedStyle(node, '::before').transform);
+    const whenOpen = await sign();
+    await page.keyboard.press('Enter');
+    await expect(cookbook).toHaveAttribute('aria-expanded', 'false');
+    expect(await sign()).not.toBe(whenOpen); // the sign on the row turns
+    await expect(cardOf(page, FILTER)).toBeHidden();
+    await page.keyboard.press(tab); // past the closed project
+    await expect(row(page, LIBRARY)).toBeFocused();
+    await page.keyboard.press('Shift+' + tab);
+    await page.keyboard.press('Space');
+    await expect(cookbook).toHaveAttribute('aria-expanded', 'true');
+    await expect(cookbook).toBeFocused();
     const opener = cardOf(page, FILTER).getByRole('button');
     for (let n = 0; n < 40 && !(await opener.evaluate((node) => node === document.activeElement)); n++) await page.keyboard.press(tab);
     await expect(opener).toBeFocused();
@@ -3240,6 +3583,14 @@ test.describe('Giao ban board: the view by project', () => {
     expect(await selected(page)).toBe('#54');
     await expect(panel(page)).toBeHidden();
 
+    // Its project is closed while it is open: 'Đóng' brings the keyboard back to the row.
+    await openCard(page, FILTER);
+    await row(page, COOKBOOK).click();
+    await page.getByRole('button', { name: 'Đóng' }).click();
+    await expect(panel(page)).toBeHidden();
+    await expect(row(page, COOKBOOK)).toBeFocused();
+
+    await row(page, 'lich-tap').click();
     await openCard(page, SYNC);
     await viewButton(page, 'status').click();
     await expect(page.locator('#detail-title')).toHaveText(SYNC);
@@ -3251,7 +3602,7 @@ test.describe('Giao ban board: the view by project', () => {
 
   // The narrowest phone the three buttons must fit on.
   for (const scheme of ['light', 'dark'] as const) {
-    test(`360 px wide, ${scheme}: three buttons in one row, each with its words on one line; the sections below each other; nothing scrolls sideways`, async ({ browser }) => {
+    test(`360 px wide, ${scheme}: three buttons in one row, each with its words on one line; columns and projects below each other; nothing scrolls sideways`, async ({ browser }) => {
       const context = await browser.newContext({ viewport: { width: 360, height: 740 }, colorScheme: scheme, hasTouch: true });
       const page = await context.newPage();
       current = eightBots(true);
@@ -3283,21 +3634,54 @@ test.describe('Giao ban board: the view by project', () => {
           const seen = await layout(page);
           expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
           expect(seen.boardWidth).toBeLessThanOrEqual(seen.boardRoom);
-          expect(rising(seen.tops)).toBe(true);
-          expect(new Set(seen.lefts).size).toBe(1);
+          expect(rising(seen.tops.filter((top) => top > 0))).toBe(true); // 0: behind the closed last row
+          expect(new Set(seen.lefts.filter((left) => left > 0)).size).toBe(1);
           // Every card in sight, also those behind '+N việc nữa': none reaches out of its section, no number out of its card.
           const closed = page.locator('.more[aria-expanded=false]');
           while ((await closed.count()) > 0) await closed.first().click();
+          if (view !== 'status') await openAllRows(page);
           expect(await outOfPlace(page)).toEqual({ numbers: 0, cards: 0, squeezed: 0 });
           expect(await violations(page)).toEqual([]);
         }
-        await expect(sectionTitles(page)).toHaveText(['Thư viện sách', 'Sổ tay nấu ăn', 'kho-anh', 'lich-tap', 'Chưa có project']);
+        expect(await rowNames(page)).toEqual([COOKBOOK, 'Chưa có project', LIBRARY, 'kho-anh', 'lich-tap']);
         const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
         expect(background).toBe(scheme === 'dark' ? 'rgb(14, 15, 19)' : 'rgb(245, 246, 248)');
 
         // A card opens over the whole screen, as from the other views.
         await openCard(page, 'Dọn kho ảnh cũ');
         await expect(page.locator('#detail-meta')).toHaveText('#15' + 'Đang làm' + 'Hoa · kho-anh');
+        expect(await violations(page)).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const scheme of ['light', 'dark'] as const) {
+    test(`360 px wide, ${scheme}: a row with a long name and every status breaks into lines, and nothing is cut`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport: { width: 360, height: 740 }, colorScheme: scheme, hasTouch: true });
+      const page = await context.newPage();
+      const long = 'mot-kho-ma-co-cai-ten-rat-dai-khong-co-khoang-trang-nao-ca';
+      const many = (['needs_you', 'in_progress', 'waiting', 'planned', 'done'] as const).flatMap((status) =>
+        Array.from({ length: 12 }, (_, n) => item(status, `Việc ${status} ${n}`, { belongsTo: long })));
+      current = snapshotOf([bot('Mai', [...many, ...many.map((i) => ({ ...i, id: i.id + 'x', status: 'done' as const, belongsTo: long + '-cu' }))])]);
+      try {
+        await show(page, 'project');
+        await page.locator('.row', { hasText: 'Đã xong hết' }).click();
+        const reach = await page.locator('.row').evaluateAll((rows) => rows.map((one) => {
+          const box = one.getBoundingClientRect();
+          const words = [...one.querySelectorAll('.name, .count, .counts .st')].flatMap((part) => [...part.getClientRects()]);
+          return {
+            words: words.length > 0 && words.every((w) => w.left >= box.left && w.right <= box.right && w.top >= box.top && w.bottom <= box.bottom),
+            cut: one.scrollWidth > one.clientWidth || one.scrollHeight > one.clientHeight,
+            inWindow: box.left >= 0 && box.right <= window.innerWidth,
+          };
+        }));
+        expect(reach).toEqual(Array(3).fill({ words: true, cut: false, inWindow: true }));
+        await expect(page.locator('.row').first().locator('.counts .st')).toHaveText(['12 Cần bạn', '12 Đang làm', '12 Đang đợi', '12 Sắp làm', '12 Xong 24 giờ']);
+        const seen = await layout(page);
+        expect(seen.pageWidth).toBeLessThanOrEqual(seen.windowWidth);
+        expect(seen.boardWidth).toBeLessThanOrEqual(seen.boardRoom);
         expect(await violations(page)).toEqual([]);
       } finally {
         await context.close();
@@ -3312,7 +3696,7 @@ test.describe('Giao ban board: the view by project', () => {
     test.skip(!dir, 'only when GIAO_BAN_PICTURES names a folder');
     // The other machine is away: its bots keep their last items, marked as old.
     const away = () => {
-      const bots = eightBots(true).bots.filter((b) => b.name !== 'Vy');
+      const bots = eightBots(false).bots.filter((b) => b.name !== 'Vy');
       const old = { stale: true, error: 'failed' as const, readAt: NOW - 26 * MINUTE };
       return snapshotOf(
         [
@@ -3322,19 +3706,27 @@ test.describe('Giao ban board: the view by project', () => {
         { state: 'partial', away: ['Máy phụ'] },
       );
     };
+    // By bot and by project: some with nothing left to do; closed as at the start when nothing needs the owner, and with a project open.
+    const someDone = () => snapshotOf(eightBots(false).bots.filter((b) => b.name !== 'Vy' && b.name !== 'Hoa'));
     const shots = [
       { name: 'status-desktop-light', width: 1440, height: 900, scheme: 'light', view: 'status', board: () => snapshotOf(eightBots(true).bots.filter((b) => b.name !== 'Vy')) },
       { name: 'status-phone-dark', width: 390, height: 844, scheme: 'dark', view: 'status', board: () => snapshotOf(morning()) },
-      { name: 'bot-desktop-dark-machine-away', width: 1920, height: 1080, scheme: 'dark', view: 'bot', board: away },
-      { name: 'bot-phone-light', width: 390, height: 844, scheme: 'light', view: 'bot', board: () => snapshotOf(morning()) },
-      { name: 'project-desktop-light', width: 1440, height: 900, scheme: 'light', view: 'project', board: () => snapshotOf(eightBots(true).bots.filter((b) => b.name !== 'Vy')) },
-      { name: 'project-phone-dark', width: 390, height: 844, scheme: 'dark', view: 'project', board: () => snapshotOf(morning()) },
+      { name: 'bot-desktop-dark-machine-away', width: 1440, height: 900, scheme: 'dark', view: 'bot', board: away },
+      { name: 'bot-desktop-dark-machine-away-open', width: 1440, height: 900, scheme: 'dark', view: 'bot', board: away, press: 'Lan Anh' },
+      { name: 'bot-phone-light', width: 390, height: 844, scheme: 'light', view: 'bot', board: someDone },
+      { name: 'bot-phone-light-open', width: 390, height: 844, scheme: 'light', view: 'bot', board: someDone, press: 'Mai' },
+      { name: 'project-desktop-light', width: 1440, height: 900, scheme: 'light', view: 'project', board: someDone },
+      { name: 'project-desktop-light-open', width: 1440, height: 900, scheme: 'light', view: 'project', board: someDone, press: LIBRARY },
+      { name: 'project-phone-dark', width: 390, height: 844, scheme: 'dark', view: 'project', board: someDone },
+      { name: 'project-phone-dark-open', width: 390, height: 844, scheme: 'dark', view: 'project', board: someDone, press: COOKBOOK },
     ] as const;
     for (const shot of shots) {
       const context = await browser.newContext({ viewport: { width: shot.width, height: shot.height }, colorScheme: shot.scheme });
       const page = await context.newPage();
       current = shot.board();
       await show(page, shot.view);
+      if ('press' in shot) await row(page, shot.press).click();
+      await page.mouse.move(0, 0);
       // A phone: the whole page, as long as it is.
       await page.screenshot({ path: path.join(dir!, `${shot.name}.png`), fullPage: shot.width < 640 });
       await context.close();

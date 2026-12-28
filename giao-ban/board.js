@@ -24,8 +24,8 @@
     { id: 'done', label: 'Xong 24 giờ' },
   ];
   const LABELS = Object.fromEntries(STATUSES.map((s) => [s.id, s.label]));
-  // What needs the owner first, what is finished last: the items inside a
-  // bot's column, and the status columns of a phone, which are below each other.
+  // What needs the owner first, what is finished last: the items of a bot or
+  // a project, and the status columns of a phone, which are below each other.
   const OWNER_FIRST = ['needs_you', 'in_progress', 'waiting', 'planned', 'done'];
   const phone = matchMedia('(max-width: 640px)'); // the phone width of board.css
   const REASONS = {
@@ -40,8 +40,9 @@
   let lost = false;     // the last request to that server failed
   const VIEWS = ['status', 'bot', 'project']; // the first is the one without a '#…' in the address
   let view = VIEWS.find((name) => location.hash === '#' + name) || 'status';
-  let drawn = '';       // what the columns show now
+  let drawn = '';       // what the board shows now
   const expanded = new Set(); // columns opened with '+N việc nữa'
+  const folds = keptFolds();  // what is open by bot and by project
 
   const $ = (id) => document.getElementById(id);
 
@@ -135,17 +136,15 @@
   function column(opts) {
     const node = el('section', 'col');
     node.dataset.col = opts.id;
-    if (opts.status) node.dataset.status = opts.status;
+    node.dataset.status = opts.status;
 
     const head = el('header');
-    if (opts.mark) head.appendChild(opts.mark);
-    const title = el('h2', '', opts.title);
-    if (opts.subtitle) title.appendChild(el('small', '', opts.subtitle));
-    head.appendChild(title);
-    if (opts.count !== null) head.appendChild(el('span', 'count', String(opts.count)));
+    head.appendChild(el('span', 'dot'));
+    head.appendChild(el('h2', '', opts.title));
+    head.appendChild(el('span', 'count', String(opts.count)));
     node.appendChild(head);
 
-    if (opts.note) node.appendChild(el('p', opts.note.warn ? 'note warn' : 'note', opts.note.text));
+    if (opts.note) node.appendChild(el('p', 'note', opts.note));
 
     const list = el('div', 'cards');
     const extra = [];
@@ -187,14 +186,12 @@
         if (item.status === status.id) found.push({ item, bot });
       }));
       found.sort((a, b) => b.item.at - a.item.at);
-      const mark = el('span', 'dot');
       return column({
         id: 'status:' + status.id,
         status: status.id,
-        mark,
         title: status.label,
         count: found.length,
-        note: found.length === 0 ? { text: 'Không có việc' } : null,
+        note: found.length === 0 ? 'Không có việc' : '',
         cards: found.map(({ item, bot }) => ({
           node: card(item, bot, [avatar(faces[bot.key]), withProject(faces[bot.key].label, item)]),
           keep: status.id === 'needs_you',
@@ -203,7 +200,7 @@
     });
   }
 
-  /** What to say under a bot's name; a bot that was not read never looks like one without work. */
+  /** What to say on a bot's row that was not read; a bot that was not read never looks like one without work. */
   function botNote(bot) {
     const reason = bot.error ? ' (' + REASONS[bot.error] + ')' : '';
     if (bot.readAt === null) {
@@ -212,68 +209,204 @@
     if (bot.stale) {
       return { warn: true, text: 'Chưa đọc được' + reason + '. Dữ liệu cũ, đọc lúc ' + clock(bot.readAt) };
     }
-    return bot.items.length === 0 ? { text: 'Không có việc' } : null;
+    return null;
   }
 
-  function botColumns(bots, faces) {
-    return bots.map((bot) => {
-      const items = bot.items.slice().sort((a, b) =>
-        OWNER_FIRST.indexOf(a.status) - OWNER_FIRST.indexOf(b.status) || b.at - a.at);
-      return column({
-        id: 'bot:' + bot.key,
-        mark: avatar(faces[bot.key]),
-        title: faces[bot.key].label,
-        subtitle: bot.machine ? 'máy ' + bot.machine : '',
-        // A number only for a bot that was read this time: no '0' for an unread bot.
-        count: bot.readAt === null || bot.stale ? null : items.filter((item) => item.status !== 'done').length,
-        note: botNote(bot),
-        cards: items.map((item) => {
-          const dot = el('span', 'dot');
-          dot.dataset.status = item.status;
-          return {
-            node: card(item, bot, [dot, withProject(LABELS[item.status], item)]),
-            keep: item.status === 'needs_you',
-          };
-        }),
-      });
+  // ---- by bot and by project: one list, each bot or project a row that opens and closes ----
+
+  const botId = (bot) => 'bot:' + bot.key;
+  const projectId = (item) => (item.belongsTo === null ? 'no-project' : 'project:' + item.belongsTo);
+
+  /**
+   * What is open. `now` is this page's: every row it has shown. The other two are also kept
+   * in this browser, for the next load: `chosen` is what the owner opened or closed, and
+   * `asked` the cards that needed the owner when the board was last read, by bot.
+   */
+  function keptFolds() {
+    const kept = { now: new Map(), chosen: new Map(), asked: new Map(), saved: '' };
+    try {
+      const { chosen, asked } = JSON.parse(localStorage.getItem('giao-ban.rows'));
+      Object.entries(chosen).forEach(([id, open]) => kept.chosen.set(id, open === true));
+      Object.entries(asked).forEach(([bot, ids]) => kept.asked.set(bot, Array.from(ids)));
+    } catch (_) { /* nothing kept, not readable, or no storage: the page starts afresh */ }
+    return kept;
+  }
+
+  function saveFolds() {
+    const next = JSON.stringify({ chosen: Object.fromEntries(folds.chosen), asked: Object.fromEntries(folds.asked) });
+    if (next === folds.saved) return;
+    folds.saved = next;
+    try { localStorage.setItem('giao-ban.rows', next); } catch (_) { /* no storage: it holds until the page is loaded again */ }
+  }
+
+  function setFold(id, open) {
+    folds.now.set(id, open);
+    folds.chosen.set(id, open);
+  }
+
+  /** After every read, in whatever view: a card that did not need the owner before opens its bot and its project, once. */
+  function openForNewAsks() {
+    snapshot.bots.forEach((bot) => {
+      if (bot.readAt === null) return; // not read since the board started: it says nothing about its cards
+      const before = folds.asked.get(bot.key) || [];
+      const asks = bot.items.filter((item) => item.status === 'needs_you');
+      asks.filter((item) => !before.includes(item.id)).forEach((item) => [botId(bot), projectId(item)].forEach((id) => {
+        folds.now.set(id, true);
+        if (folds.chosen.get(id) === false) folds.chosen.delete(id);
+      }));
+      folds.asked.set(bot.key, asks.map((item) => item.id));
     });
+    saveFolds();
+  }
+
+  /** A row that opens and closes what is below it. `words` stand in its button; `start`: open when nothing is known of it yet. */
+  function foldRow(id, words, inside, start) {
+    if (!folds.now.has(id)) folds.now.set(id, folds.chosen.has(id) ? folds.chosen.get(id) : start);
+    const node = el('section', 'col group');
+    node.dataset.col = id;
+    const row = el('button', 'row');
+    row.type = 'button';
+    row.dataset.fold = id;
+    words.forEach((part) => row.appendChild(part));
+    row.addEventListener('click', () => {
+      setFold(id, !folds.now.get(id));
+      saveFolds();
+      syncFolds();
+    });
+    const title = el('h2');
+    title.appendChild(row);
+    inside.classList.add('inside');
+    node.append(title, inside);
+    return node;
+  }
+
+  /** Show every row as open or closed as it is now, and what the button above the list does next. */
+  function syncFolds(root = $('board')) {
+    root.querySelectorAll('.row').forEach((row) => {
+      const open = folds.now.get(row.dataset.fold);
+      row.setAttribute('aria-expanded', String(open));
+      row.closest('.group').querySelector('.inside').hidden = !open;
+    });
+    const all = root.querySelector('.all');
+    if (all) all.textContent = workRows(root).every((row) => folds.now.get(row.dataset.fold)) ? 'Thu gọn hết' : 'Mở hết';
+  }
+
+  /** The rows of the list itself, without the last one and what is behind it. */
+  const workRows = (root) => [...root.querySelectorAll('.rows > .group:not(.finished) > h2 > .row')];
+
+  /** 'Mở hết' opens the rows with work left; 'Thu gọn hết' closes every row, the finished ones too. */
+  function toggleAll() {
+    const rows = workRows($('board'));
+    const open = rows.some((row) => !folds.now.get(row.dataset.fold));
+    (open ? rows : [...document.querySelectorAll('#board .row')]).forEach((row) => setFold(row.dataset.fold, open));
+    saveFolds();
+    syncFolds();
+  }
+
+  /** `node`, or when it is inside a closed row the outermost such row: what the keyboard can stand on. */
+  function reachable(node) {
+    let shut;
+    while ((shut = node.closest('.inside[hidden]'))) node = shut.closest('.group').querySelector('.row');
+    return node;
   }
 
   /**
-   * One section per project, in the order the server gives: the projects of
-   * the owner's table first, then the others by name. Last, the cards that
-   * have no project. Every card of the board stands in exactly one section,
-   * and a project without cards has none. Inside a section the cards are in
-   * the order of a bot's column; the bot and the status are on the card.
+   * The list. `groups` is [{ id, mark, name, small, note, unread, cards: [{ item, bot }], foot }],
+   * in the order the server gives. First the groups with a card that needs the owner, open at
+   * the start, then the others with work left; the finished ones stand together behind one last
+   * row. A group that could not be read (`unread`) is never called finished, and has no number:
+   * the one it had is old too. Inside a group: what needs the owner first, what is done last.
    */
-  function projectColumns(bots, faces) {
-    const NONE = {}; // stands for 'no project' among the names
-    const sections = new Map(snapshot.projects.names.map((name) => [name, []]));
-    bots.forEach((bot) => bot.items.forEach((item) => {
-      const name = item.belongsTo === null ? NONE : item.belongsTo;
-      if (!sections.has(name)) sections.set(name, []);
-      sections.get(name).push({ item, bot });
-    }));
-    const none = sections.get(NONE) || [];
-    sections.delete(NONE);
-    const shown = [...sections].filter(([, found]) => found.length > 0);
-    // Without any card the last section is there alone, to say so.
-    if (none.length > 0 || shown.length === 0) shown.push([NONE, none]);
-    return shown.map(([name, found]) => {
-      found.sort((a, b) =>
+  function rowList(groups, opts) {
+    const asking = [];
+    const working = [];
+    const finished = [];
+    groups.forEach((group) => {
+      const { cards, note } = group;
+      cards.sort((a, b) =>
         OWNER_FIRST.indexOf(a.item.status) - OWNER_FIRST.indexOf(b.item.status) || b.item.at - a.item.at);
-      return column({
-        id: name === NONE ? 'no-project' : 'project:' + name,
-        title: name === NONE ? 'Chưa có project' : name,
-        count: found.length,
-        note: found.length === 0 ? { text: 'Không có việc' } : null,
-        cards: found.map(({ item, bot }) => {
-          const who = el('span', '', faces[bot.key].label + ' · ');
-          who.appendChild(statusWord(item.status));
-          return { node: card(item, bot, [avatar(faces[bot.key]), who]), keep: item.status === 'needs_you' };
-        }),
+      const left = cards.filter(({ item }) => item.status !== 'done').length;
+      const name = el('span', 'name', group.name + ' ');
+      if (group.small) name.append(el('small', '', group.small), ' ');
+      if (!group.unread) name.appendChild(el('span', 'count', left + ' việc'));
+      const words = group.mark ? [group.mark, name] : [name];
+      const counts = el('span', 'counts');
+      OWNER_FIRST.forEach((status) => {
+        const n = cards.filter(({ item }) => item.status === status).length;
+        if (n > 0) counts.appendChild(statusWord(status, n));
       });
+      if (cards.length > 0) words.push(counts);
+      if (note) words.push(el('span', note.warn ? 'note warn' : 'note', note.text));
+
+      const list = el('div', 'cards');
+      cards.forEach(({ item, bot }) => list.appendChild(card(item, bot, group.foot(item, bot))));
+      if (cards.length === 0) list.appendChild(el('p', 'note', group.unread ? 'Chưa có gì để hiện.' : 'Không có việc'));
+
+      const asks = cards.length > 0 && cards[0].item.status === 'needs_you';
+      const part = asks ? asking : left > 0 || group.unread ? working : finished;
+      part.push(foldRow(group.id, words, list, asks));
     });
+
+    const node = el('div', 'rows');
+    if (asking.length + working.length > 0) {
+      const all = el('button', 'all');
+      all.type = 'button';
+      all.dataset.fold = 'all';
+      all.addEventListener('click', toggleAll);
+      node.append(all, ...asking, ...working);
+    } else {
+      node.appendChild(el('p', 'note', opts.nothing));
+    }
+    if (finished.length > 0) {
+      const list = el('div', 'cards');
+      list.append(...finished);
+      const last = foldRow(opts.lastId, [el('span', 'name', opts.last(finished.length))], list, false);
+      last.classList.add('finished');
+      node.appendChild(last);
+    }
+    syncFolds(node);
+    return [node];
+  }
+
+  /** One row per bot; the status and the repositories are on the card. */
+  function botList(bots, faces) {
+    return rowList(bots.map((bot) => ({
+      id: botId(bot),
+      mark: avatar(faces[bot.key]),
+      name: faces[bot.key].label,
+      small: bot.machine ? 'máy ' + bot.machine : '',
+      note: botNote(bot),
+      unread: bot.readAt === null || bot.stale,
+      cards: bot.items.map((item) => ({ item, bot })),
+      foot: (item) => {
+        const dot = el('span', 'dot');
+        dot.dataset.status = item.status;
+        return [dot, withProject(LABELS[item.status], item)];
+      },
+    })), { nothing: 'Không có bot nào còn việc.', lastId: 'bots-finished', last: (n) => 'Không còn việc: ' + n + ' bot' });
+  }
+
+  /**
+   * One row per project: the projects of the owner's table first, then the others by name,
+   * last the cards without a project. Every card of the board stands in exactly one project,
+   * and a project without cards has no row. The bot and the status are on the card.
+   */
+  function projectList(bots, faces) {
+    const foot = (item, bot) => {
+      const who = el('span', '', faces[bot.key].label + ' · ');
+      who.appendChild(statusWord(item.status));
+      return [avatar(faces[bot.key]), who];
+    };
+    const group = (id, name) => ({ id, name, cards: [], foot });
+    const found = new Map(snapshot.projects.names.map((name) => ['project:' + name, group('project:' + name, name)]));
+    const none = group('no-project', 'Chưa có project');
+    bots.forEach((bot) => bot.items.forEach((item) => {
+      const id = projectId(item);
+      if (item.belongsTo !== null && !found.has(id)) found.set(id, group(id, item.belongsTo));
+      (item.belongsTo === null ? none : found.get(id)).cards.push({ item, bot });
+    }));
+    return rowList([...found.values(), none].filter(({ cards }) => cards.length > 0),
+      { nothing: 'Không có project nào còn việc.', lastId: 'projects-finished', last: (n) => 'Đã xong hết: ' + n + ' project' });
   }
 
   /** The line that says what could not be read. Empty when all is well. */
@@ -320,7 +453,7 @@
     if ($('problem').textContent !== problem) $('problem').textContent = problem; // announced only when it changes
 
     if (!snapshot) return drawDetail();
-    // Rebuild the columns only when what they show has changed. The time of a
+    // Rebuild the board only when what they show has changed. The time of a
     // read is shown for a bot that was not read; for the others only whether
     // they were read at all matters.
     const next = JSON.stringify([view, phone.matches, snapshot.projects.names, snapshot.bots.map((bot) =>
@@ -328,14 +461,17 @@
     if (next !== drawn) {
       drawn = next;
       const faces = botFaces(snapshot.bots);
-      const columns = { status: statusColumns, bot: botColumns, project: projectColumns }[view](snapshot.bots, faces);
+      const nodes = { status: statusColumns, bot: botList, project: projectList }[view](snapshot.bots, faces);
       // The card the keyboard is on is built again with the others: the focus goes to its new one.
       const focused = document.activeElement && document.activeElement.closest('#board .card');
+      const fold = document.activeElement && document.activeElement.dataset.fold; // or a row
       const picked = pickedNumber(); // and a number that is selected is selected again in its new card
       // One step, with no layout in between: the board stays where it was scrolled to.
-      $('board').replaceChildren(...columns);
+      $('board').replaceChildren(...nodes);
       const again = focused && cardOf({ bot: focused.dataset.bot, id: focused.dataset.item });
-      if (again) again.querySelector('.open').focus({ preventScroll: true });
+      if (again) reachable(again.querySelector('.open')).focus({ preventScroll: true });
+      const row = fold && [...document.querySelectorAll('#board [data-fold]')].find((node) => node.dataset.fold === fold);
+      if (row) reachable(row).focus({ preventScroll: true });
       const numbered = picked && cardOf(picked);
       const number = numbered && numbered.querySelector('.num');
       if (number && number.textContent === picked.text) getSelection().selectAllChildren(number);
@@ -609,12 +745,12 @@
   }
 
   /** A status with its coloured square, as on the cards. */
-  function statusWord(status) {
+  function statusWord(status, count) {
     const node = el('span', 'st');
     const dot = el('span', 'dot');
     dot.dataset.status = status;
     node.appendChild(dot);
-    node.appendChild(document.createTextNode(LABELS[status] || (status === 'canceled' ? 'Đã huỷ' : 'trạng thái khác')));
+    node.appendChild(document.createTextNode((count ? count + ' ' : '') + (LABELS[status] || (status === 'canceled' ? 'Đã huỷ' : 'trạng thái khác'))));
     return node;
   }
 
@@ -1228,8 +1364,8 @@
     document.body.classList.remove('with-detail');
     syncCover();
     markOpenCard();
-    // Back to where the reader came from: the card, or the board when the card is gone.
-    (card && !card.hidden ? card.querySelector('.open') : $('board')).focus();
+    // Back to where the reader came from: the card (or the closed row it is in), or the board when the card is gone.
+    (card && !card.hidden ? reachable(card.querySelector('.open')) : $('board')).focus();
   }
 
   /** A card was chosen. The browser's Back closes the detail again, whichever card it shows by then. */
@@ -1302,6 +1438,7 @@
       if (!res.ok) throw new Error('HTTP ' + res.status);
       snapshot = await res.json();
       lost = false;
+      openForNewAsks();
     } catch (_) {
       lost = true;
     }

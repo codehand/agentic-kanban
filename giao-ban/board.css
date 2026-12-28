@@ -133,7 +133,6 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
 }
 .col > header { display: flex; align-items: center; gap: 8px; padding: 2px 4px 10px; }
 .col h2 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-.col h2 small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
 .count { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 .col[data-status='needs_you'] .count { color: var(--ev_warn); font-weight: 600; }
 
@@ -167,6 +166,67 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
 
 .note { margin: 0 4px 10px; color: var(--muted); font-size: 14px; }
 .note.warn { color: var(--ev_warn); font-weight: 600; }
+
+/* ---- by bot and by project: one list, each bot or project a row that opens ---- */
+.rows { display: grid; gap: 8px; max-width: 960px; }
+.rows .inside { padding: 0 12px 12px; }
+.rows .inside[hidden] { display: none; }
+.rows > .note { margin: 10px 4px; }
+.group { padding: 0; }
+.row {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap; /* without room beside the name the counts go below it */
+  align-items: center;
+  gap: 2px 16px;
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px 10px 36px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+/* The sign: it points to the right on a closed row, down on an open one. */
+.row::before {
+  content: '';
+  position: absolute;
+  top: 19px;
+  left: 14px;
+  width: 8px;
+  height: 8px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+.row[aria-expanded='true']::before { transform: translateY(-2px) rotate(45deg); }
+.row:hover::before { border-color: var(--text); }
+.row .name { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
+.row > .avatar { margin-right: -6px; }
+.row .name small { margin-left: 4px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.row > .note { flex-basis: 100%; margin: 2px 0 0; }
+.row > .note.warn { font-size: 13px; }
+.row .count { margin-left: 6px; font-weight: 400; white-space: nowrap; }
+.counts { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; }
+.counts .st { color: var(--muted); font-weight: 400; }
+.finished { border: 1px solid var(--border); background: none; }
+.finished > h2 > .row { color: var(--muted); font-weight: 400; }
+.finished .group { background: var(--panel2); }
+.all {
+  justify-self: end;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.all:hover { color: var(--text); }
 
 /* ---- cards ---- */
 .cards { display: grid; gap: 8px; }
@@ -368,6 +428,7 @@ body.with-detail { padding-right: var(--detail); }
   .views button { flex: 1 1 auto; padding-inline: 6px; } /* three in a row down to 360 px, each as wide as its words need */
   .strip { margin: 0 12px 10px; }
   .board { grid-auto-flow: row; grid-template-columns: 1fr; padding: 0 12px 20px; overflow-x: visible; }
+  .counts { flex-basis: 100%; } /* on a line of their own in every row */
   /* The detail takes the whole screen; the page behind it does not move. */
   body.with-detail { padding-right: 0; overflow: hidden; }
   .detail { left: 0; width: auto; padding: 16px 12px 24px; border-left: 0; }
@@ -377,6 +438,6 @@ body.with-detail { padding-right: var(--detail); }
 }
 /* Buttons high enough for a finger: on a phone, also when it is turned on its side. */
 @media (max-width: 640px), (pointer: coarse) {
-  .views button, .more, .close, .tabs button, .fold, .earlier { min-height: 44px; }
+  .views button, .more, .all, .close, .tabs button, .fold, .earlier { min-height: 44px; }
   .close, .fold, .earlier { min-width: 44px; }
 }
