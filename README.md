@@ -229,13 +229,15 @@ a machine at all, and when one of two machines with the very same name is
 away during a restart: the board cannot know of them then.
 
 ### The lists by bot and by project
-`Theo bot` and `Theo project` show the cards of the board in one list, the same
-on a phone and on a wide screen. Each bot or project is a row that a press
-opens and closes. The row says its name, how many of its cards are not done
-yet, and how many cards have which status.
+`Theo bot` and `Theo project` show the cards of the board in one list, as wide
+as the page. Each bot or project is a row that a press opens and closes. The
+row says its name, how many of its cards are not done yet, and how many cards
+have which status.
 
 - **Open**, a row shows all its cards: what needs you first, then what is at
-  work, waiting and planned, last what was done in the last 24 hours.
+  work, waiting and planned, last what was done in the last 24 hours. They
+  stand in up to three columns, as many as there is room for (one on a phone),
+  and are read line by line, from left to right.
 - **At the start** the rows with a card that needs you (`Cần bạn`) are open,
   and the others are closed. What you open or close is kept in this browser
   (its `localStorage`: names of bots and projects and ids of items, no

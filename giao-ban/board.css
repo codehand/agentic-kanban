@@ -168,8 +168,14 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
 .note.warn { color: var(--ev_warn); font-weight: 600; }
 
 /* ---- by bot and by project: one list, each bot or project a row that opens ---- */
-.rows { display: grid; gap: 8px; max-width: 960px; }
+.rows { display: grid; gap: 8px; }
 .rows .inside { padding: 0 12px 12px; }
+/* The cards of an open row share its width: up to three beside each other, each at least 400 px
+ * wide where there is room for that. The 8px, twice between three cards, is the gap of .cards. */
+.rows .group:not(.finished) > .inside {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(400px, (100% - 2 * 8px) / 3)), 1fr));
+}
+.rows .card { display: flex; flex-direction: column; } /* those of one line are equally high */
 .rows .inside[hidden] { display: none; }
 .rows > .note { margin: 10px 4px; }
 .group { padding: 0; }
@@ -265,7 +271,8 @@ button:focus-visible, .board:focus-visible, a:focus-visible { outline: 2px solid
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 8px;
-  margin: 8px 0 0;
+  margin: auto 0 0; /* in the lists at the bottom, also of a card made higher by the one beside it */
+  padding-top: 8px;
   color: var(--muted);
   font-size: 13px;
   overflow-wrap: anywhere;
