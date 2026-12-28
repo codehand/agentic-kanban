@@ -163,8 +163,8 @@ and the end-to-end proof (`scripts/e2e-thin-client.sh`) are documented in
 
 "Giao ban" (the daily stand-up) is a read-only page that shows the work items
 of every Orca bot of one Mac, in Vietnamese: five columns by status (`Sắp làm`,
-`Đang làm`, `Đang đợi`, `Cần bạn`, `Xong 24 giờ`), one column per bot, or one
-section per project ([below](#the-view-by-project)).
+`Đang làm`, `Đang đợi`, `Cần bạn`, `Xong 24 giờ`), or one list with a row per
+bot or per project ([below](#the-lists-by-bot-and-by-project)).
 
 It is a small server of its own (`server/src/giao-ban/`, page in `giao-ban/`),
 apart from the Task Hub above: no database, no token, and none of the hub's
@@ -199,7 +199,8 @@ build that module.
   it opens the card. An item Orca gives no number for has a card without one.
 
 Pictures of the page, with made-up data: [`docs/ui/giao-ban/`](docs/ui/giao-ban/).
-The two named `project-…` show the view by project. The four named
+Those named `bot-…` and `project-…` show the two lists, as they are at the
+start when nothing needs you and, with `-open` in the name, with one row open. The four named
 `detail-phone-…` were taken before the items had numbers.
 
 ### The number on a card
@@ -227,15 +228,35 @@ for a while after a restart of the board during which Orca does not list such
 a machine at all, and when one of two machines with the very same name is
 away during a restart: the board cannot know of them then.
 
+### The lists by bot and by project
+`Theo bot` and `Theo project` show the cards of the board in one list, the same
+on a phone and on a wide screen. Each bot or project is a row that a press
+opens and closes. The row says its name, how many of its cards are not done
+yet, and how many cards have which status.
+
+- **Open**, a row shows all its cards: what needs you first, then what is at
+  work, waiting and planned, last what was done in the last 24 hours.
+- **At the start** the rows with a card that needs you (`Cần bạn`) are open,
+  and the others are closed. What you open or close is kept in this browser
+  (its `localStorage`: names of bots and projects and ids of items, no
+  titles), for each view by itself. A card that newly needs you opens its row
+  once, also one you had closed.
+- **`Mở hết`** above the list opens every row with work left; when all of them
+  are open it says `Thu gọn hết` and closes every row.
+- **Order**: the rows with a card that needs you first, then the others.
+- **Without work left** a bot or project is not in the list. It is behind the
+  last row, `Không còn việc: N bot` or `Đã xong hết: N project`, which is
+  closed at the start.
+- **A bot that could not be read** is never counted as one without work. It
+  stays in the list, and its row says so, also while it is closed.
+
 ### The view by project
-`Theo project`, the third button, shows the cards of the board in one section
-per project: its name, the number of its cards, and the cards in the order of
-a bot's column, each with its bot, its status and its number. The projects of
-your own table come first, in its order; then the projects that are not in
-it, by name; last `Chưa có project`, with every card that has none. Every
-card stands in exactly one section, and a project without cards has none. The
-other two views are as they were, with the repositories of an item's links on
-their cards.
+Every card stands in exactly one project, with its bot, its status and its
+number on it. The projects of your own table come first, in its order; then the
+projects that are not in it, by name; last `Chưa có project`, with every card
+that has none. Those with a card that needs you are moved to the front, in the
+same order among themselves. A project without cards has no row. The other two
+views show the repositories of an item's links on their cards instead.
 
 **Which project a card belongs to** is decided by the board's server, in this
 order. The first step that gives an answer wins:

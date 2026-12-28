@@ -461,10 +461,13 @@ describe('the page', () => {
       '<button type="button" role="tab" id="tab-tools" aria-controls="panel-tools" aria-selected="false" tabindex="-1">Công cụ',
     ])
     // The buttons the script adds: a card's title opens it, a long column or text opens and
-    // closes, a worker's earlier steps are shown, and the earlier rounds of a run open and close.
+    // closes, a row of a list (by bot, by project) opens and closes, and so do all rows of
+    // it, a worker's earlier steps are shown, and the earlier rounds of a run open and close.
     expect(js.match(/el\('button'[^)]*\)/g)).toEqual([
       "el('button', 'open', item.title)",
       "el('button', 'more')",
+      "el('button', 'row')",
+      "el('button', 'all')",
       "el('button', 'fold')",
       "el('button', 'earlier', 'Xem các bước trước')",
       "el('button', 'fold')",
