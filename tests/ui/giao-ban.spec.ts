@@ -478,10 +478,18 @@ function eightBots(needsYou: boolean): BoardSnapshot {
   return snapshotOf(kept, { state: 'partial' });
 }
 
+/** Titles too long for a line of a table at every size, and for the two lines of a phone. */
+const LONG_TITLES = [
+  'Chép lại toàn bộ công thức viết tay của bà từ ba quyển vở cũ, kèm ảnh từng trang và chú thích những chỗ mực đã phai không còn đọc rõ',
+  'Kiểm kê lại toàn bộ sách trên hai mươi tư kệ của phòng đọc lớn, ghi riêng từng quyển mất bìa, rách gáy hoặc nằm sai chỗ so với sổ cũ',
+] as const;
+
 /** A full board with 0, 1 or 3 cards that need the owner: a bot with a long name, one that was not read, dates near and far, long texts. */
 function fullBoard(asks: 0 | 1 | 3): BoardSnapshot {
   const garden = { project: 'vuon-rau-san-thuong', belongsTo: 'Vườn rau sân thượng và nhà kính nhỏ phía sau' };
   const board = eightBots(asks > 0);
+  board.bots[0]!.items.push(item('in_progress', LONG_TITLES[0], { number: 98, line: 'Đã xong quyển thứ nhất', project: 'so-tay-nau-an', belongsTo: 'Sổ tay nấu ăn' }));
+  board.bots[1]!.items.push(item('planned', LONG_TITLES[1], { number: 99, project: 'thu-vien-sach', belongsTo: 'Thư viện sách' }));
   if (asks === 1) board.bots.forEach((b) => { b.items = b.items.filter((i) => i.title !== 'Duyệt bản nháp thư mời'); });
   board.bots.splice(3, 0, bot('Người chăm vườn rau và nhà kính trên sân thượng', [
     ...(asks === 3 ? [item('needs_you', 'Chọn giống cà chua cho vụ xuân', { number: 88, line: 'Giống quả nhỏ chín sớm hay giống quả to? Hạt đặt trước ngày 5/1 mới kịp gieo.', next: at(30), due: at(36), ...garden })] : []),
@@ -656,6 +664,50 @@ test.describe('Giao ban board', () => {
     expect(await isCut(page.locator('.row .name .cut'))).toEqual(['ellipsis', true]);
     await expect(page.locator('.row .name .cut')).toHaveAttribute('title', name);
   });
+
+  // A box in a cut element is cut as one piece, in the middle of a letter and without '…'; its measures are the same.
+  for (const [width, height] of [[1440, 900], [860, 900], [390, 844]] as const) {
+    test(`${width} px: whatever is cut holds its text itself, so that it ends with '…'; a long title in a line too`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      current = fullBoard(3);
+      for (const view of ['status', 'bot', 'project'] as const) {
+        await show(page, view);
+        await openAll(page);
+        const cuts = await page.evaluate(() => [...document.querySelectorAll('#board *')].flatMap((node) => {
+          const style = getComputedStyle(node);
+          const clamp = style.webkitLineClamp !== 'none';
+          if (node.getClientRects().length === 0 || !(style.textOverflow === 'ellipsis' || clamp)) return [];
+          return [{ what: node.className, boxes: node.childElementCount, hides: style.overflowX === 'hidden' }];
+        }));
+        expect(cuts.length).toBeGreaterThan(10);
+        expect(cuts.filter((one) => one.boxes > 0 || !one.hides)).toEqual([]);
+        if (view === 'status') continue;
+        for (const title of LONG_TITLES) {
+          const opener = cardOf(page, title).getByRole('button');
+          await expect(opener).toHaveAccessibleName(title);
+          await expect(opener).toHaveAttribute('title', title);
+          const text = await opener.locator('.cut').evaluate((node) => {
+            const style = getComputedStyle(node);
+            const lines = Math.round(node.getBoundingClientRect().height / parseFloat(style.lineHeight));
+            return { own: node.firstChild!.nodeType === Node.TEXT_NODE, lines, clamp: style.webkitLineClamp, dots: style.textOverflow, cut: node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight + 2 };
+          });
+          expect(text).toEqual({ own: true, lines: width === 390 ? 2 : 1, clamp: width === 390 ? '2' : 'none', dots: 'ellipsis', cut: true });
+        }
+      }
+      // The whole line still opens the card, and the focus is still shown around it.
+      const line = cardOf(page, LONG_TITLES[0]);
+      const box = (await line.boundingBox())!;
+      const target = await line.getByRole('button').evaluate((node) => { const after = getComputedStyle(node, '::after'); return [parseFloat(after.width), parseFloat(after.height)]; });
+      expect(Math.abs(target[0]! - box.width)).toBeLessThanOrEqual(2);
+      expect(Math.abs(target[1]! - box.height)).toBeLessThanOrEqual(2);
+      await line.scrollIntoViewIfNeeded();
+      const seen = (await line.boundingBox())!;
+      await page.mouse.click(seen.x + 4, seen.y + seen.height - 4);
+      await expect(page.locator('#detail-title')).toHaveText(LONG_TITLES[0]);
+      await page.keyboard.press('Escape');
+      await expect(line.getByRole('button')).toBeFocused();
+    });
+  }
 
   test('the letters of the bots have pale tints, a different one for each of ten; strong colours are for statuses', async ({ page }) => {
     current = snapshotOf(Array.from({ length: 10 }, (_, n) => bot(`Bot ${n}`, [item('planned', `Việc ${n}`)])));

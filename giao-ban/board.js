@@ -328,7 +328,7 @@
   function workLine({ item, bot }, side) {
     const { node, title, opener, number, old } = shell(item, bot, 'work', 'board');
     opener.title = item.title;
-    title.classList.add('cut');
+    opener.replaceChildren(el('span', 'cut', item.title)); // a button is cut as one piece, in the middle of a letter; its text gets the '…'
     const words = el('div', 'words');
     words.append(title, ...old);
     const who = el('span', 'who');
