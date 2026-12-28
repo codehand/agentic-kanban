@@ -81,12 +81,39 @@ describe('the next date of a note', () => {
     ])
   })
 
-  it('without a year the nearest one ahead, across the end of the year and to the next 29 February', () => {
+  it('without a year it is over when the next one is more than 200 days ahead', () => {
     check(nextInNote, [
-      ['27/12', day(2027, 12, 27)],
+      ['Đã gửi 20/12', null],
+      ['27/12', null],
+      ['9:00 ngày 27/12', null],
+      ['3/1', day(2027, 1, 3)],
+      ['16/7', day(2027, 7, 16)], // 200 days
+      ['9:00 ngày 16/7', hour(2027, 7, 16, 9)],
+      ['17/7', null], // 201
+      ['9:00 ngày 17/7', null],
+      ['Đã gửi 20/12, đợi tới 3/1', day(2027, 1, 3)],
+      // With a year it is what it says.
+      ['17/7/2027', day(2027, 7, 17)],
+      ['9:00 ngày 20/12/2027', hour(2027, 12, 20, 9)],
+      ['20/12/2026', null],
+    ])
+    check((text, now) => dueDate([text], now), [
+      ['Đã xong 20/12', null],
+      ['hạn 16/7', day(2027, 7, 16)],
+      ['hạn 17/7', null],
+      ['hạn 17/7/2027', day(2027, 7, 17)],
+    ])
+    // Counted in days, whatever the hour is.
+    check(nextInNote, [['16/7', day(2027, 7, 16)], ['17/7', null]], at(2026, 12, 28, 23, 59))
+    // In the same year.
+    check(nextInNote, [['20/7', day(2027, 7, 20)], ['21/7', null], ['31/12', null]], at(2027, 1, 1, 8))
+  })
+
+  it('without a year the nearest one ahead, across the end of the year; a day that is in no calendar is none', () => {
+    check(nextInNote, [
       ['31/12', day(2026, 12, 31)],
       ['1/1', day(2027, 1, 1)],
-      ['29/2', day(2028, 2, 29)],
+      ['29/2', null], // the next one is in 2028
       ['27/12/2026', null],
       ['9:00 ngày 27/12/2026', null],
       ['29/2/2027', null],
@@ -98,6 +125,7 @@ describe('the next date of a note', () => {
       ['32/1', null],
       ['3/13', null],
     ])
+    check(nextInNote, [['29/2', day(2028, 2, 29)]], at(2027, 12, 28))
     check(nextInNote, [['0:00 ngày 1/1', hour(2027, 1, 1)], ['1/1', day(2027, 1, 1)], ['31/12', null]], at(2026, 12, 31, 23, 59))
     check(nextInNote, [['0:00 ngày 1/1', null], ['1/1', null], ['2/1', day(2027, 1, 2)]], at(2027, 1, 1))
   })
@@ -121,13 +149,14 @@ describe('the next date of a note', () => {
     check(nextInNote, none.map((text) => [text, null]))
     // …and what is one all the same.
     check(nextInNote, [
-      ['ngày 24/7', day(2027, 7, 24)],
-      ['9:00 sáng 24/7', hour(2027, 7, 24, 9)],
       ['24/7/2027', day(2027, 7, 24)],
       ['ngày 1/2 trang mới lên', day(2027, 2, 1)],
       ['3/1–5/1', day(2027, 1, 3)],
       ['"3/1"', day(2027, 1, 3)],
     ])
+    const june = at(2027, 6, 1)
+    check(nextInNote, [['Trực 24/7', null], ['ngày 24/7', day(2027, 7, 24)], ['9:00 sáng 24/7', hour(2027, 7, 24, 9)]], june)
+    expect(dueDate(['hạn 24/7'], june)).toEqual(day(2027, 7, 24))
   })
 
   it('reads a note that comes in NFD like one in NFC', () => {
@@ -165,7 +194,6 @@ describe('the due date', () => {
       ['xong trước thứ 3 29/12', day(2026, 12, 29)],
       ['trước 17:00 ngày 30/12', hour(2026, 12, 30, 17)],
       ['hạn 30/12 lúc 5:00 chiều', hour(2026, 12, 30, 17)],
-      ['hạn 24/7', day(2027, 7, 24)],
     ])
   })
 

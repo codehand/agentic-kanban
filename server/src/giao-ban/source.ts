@@ -43,7 +43,10 @@ export interface SourceItem {
   repos: string[]
   /** The workers the item was handed to, in the order of its links: for the view by project. */
   workers: ItemWorker[]
-  /** The whole note of what it waits for, whatever its status; null when there is none. For its dates only (waits.ts). */
+  /**
+   * The whole question of an item that needs its owner, else the whole note of
+   * what it waits for; null when there is none. For its dates only (waits.ts).
+   */
   note: string | null
   /** The automations that are on and will wake the item's bot, in the order of its links: for what it waits for. */
   wakes: ItemWake[]

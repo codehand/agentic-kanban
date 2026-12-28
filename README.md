@@ -281,7 +281,8 @@ day. All of it goes by the clock and the time zone of the Mac.
   somebody when it has none.
 - **The next date** is the earliest moment still ahead among those wake-ups and
   the dates with an hour in the note. When there is none, it is the earliest
-  day in the note after today.
+  day in the note after today. The note of a card that needs you is its whole
+  question, and what it waits for when it has none.
 - **The due date** is a date right after `hạn`, `trước` or `xong` in the title
   or the note, with at most three words between (an hour and a day of the week
   are not counted) and no full stop, comma or semicolon. Of several it is the
@@ -291,13 +292,15 @@ day. All of it goes by the clock and the time zone of the Mac.
 - **Dates in a text** are a day and a month, with or without a year of four
   digits: `3/1`, `18/1/2027`, `9:00–10:00 sáng thứ Ba 29/12`, `30/12 sau 07:15`,
   `9h30 ngày 3/1`. `chiều` and `tối` add 12 to an hour below 12. Without a year
-  it is the nearest one ahead. Pieces of paths, addresses, versions and longer
+  it is the nearest one ahead, at most 200 days away: at the end of December
+  `3/1` is next year's, and `đã gửi 20/12` is over and no date. A date with a
+  year is what it says. Pieces of paths, addresses, versions and longer
   numbers, counts (`1/2 trang`, `bước 1/2`) and `24/7` are no dates. The first
   4000 characters of a text are looked at.
 - **What it cannot tell.** A count without a word that says so (`đã sửa 3/5`)
-  reads as a date. So does a day that is over and has no year: `đã gửi 20/12`
-  is next year's, and `đã xong 20/12` is a due date. An address without such a
-  word (`12/3 Hoa Sen`) reads as one too. `18/1/27` is not read at all.
+  reads as a date, and so does an address without one (`12/3 Hoa Sen`).
+  `18/1/27` is not read at all, and a day without a year that is meant for more
+  than 200 days ahead is taken for one that is over.
 - **The automations are read** with `orca automations list` after a round, in
   the queue and with the time limit of the commands of an open card: no round
   waits for it. When it cannot be read, the last answer stays in use. Before

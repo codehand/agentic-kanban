@@ -254,6 +254,12 @@ function waitLine(wait: unknown): string | null {
   return isObject(wait) ? firstLine(wait.text) : null
 }
 
+/** The whole text for the dates of an item: its question when it needs its owner, else what it waits for. */
+function itemNote(row: Json): string | null {
+  const asked = row.status === 'needs_you' && isObject(row.question) ? text(row.question.text) : null
+  return asked ?? (isObject(row.wait) ? text(row.wait.text) : null)
+}
+
 function parseItem(row: unknown): SourceItem & { changedAt: number } {
   if (
     !isObject(row) ||
@@ -276,7 +282,7 @@ function parseItem(row: unknown): SourceItem & { changedAt: number } {
     project: text(projectFromLinks(row.links)),
     repos: reposFromLinks(row.links).flatMap((repo) => text(repo) ?? []),
     workers: itemWorkers(row.links),
-    note: isObject(row.wait) ? text(row.wait.text) : null,
+    note: itemNote(row),
     wakes: itemWakes(row.links),
     updatedAt: row.updatedAt,
     closedAt: row.closedAt,

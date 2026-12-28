@@ -580,6 +580,36 @@ describe('what an item waits for', () => {
     expect(plain).toMatchObject({ note: null, wakes: [] })
   })
 
+  it('the note is the one of its status: the whole question of an item that needs its owner, else what it waits for', async () => {
+    const question = { text: 'Bạn làm giúp, 9:00 ngày 29/12.\nTới 12/02/2027 thì thôi', gist: 'Tóm tắt 5/1', decisions: [{ question: 'Làm chứ?' }] }
+    const wait = { text: 'Đợi khách 3/1', at: 5 }
+    const of = (uid: string, status: string, over: Record<string, unknown>) => item({ uid, status, ...over })
+    start({
+      bots: [{ id: 'bot-1', name: 'Mai' }],
+      items: {
+        '|Mai': [
+          of('asks', 'needs_you', { question, wait: null }),
+          of('asks, both', 'needs_you', { question, wait }),
+          of('asks, no question', 'needs_you', { question: null, wait }),
+          of('waits, both', 'waiting', { question, wait }),
+          of('waits, no wait', 'waiting', { question, wait: null }),
+          of('masked', 'needs_you', { question: { text: `Khoá ${token('hoi1')} dùng tới 3/1` } }),
+          of('odd', 'needs_you', { question: { text: 7 }, wait: 'x' }),
+        ],
+      },
+    })
+    const notes = Object.fromEntries((await source.listItems(MAI, 0)).map((one) => [one.id, one.note]))
+    expect(notes).toEqual({
+      asks: question.text,
+      'asks, both': question.text,
+      'asks, no question': wait.text,
+      'waits, both': wait.text,
+      'waits, no wait': null,
+      masked: 'Khoá [đã che] dùng tới 3/1',
+      odd: null,
+    })
+  })
+
   it('of an automation the id and when it runs, and nothing else', async () => {
     start({
       bots: [],

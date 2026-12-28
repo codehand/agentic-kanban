@@ -3,14 +3,15 @@
  * '9:00–10:00 sáng thứ Ba 29/12', '02/01/2027 lúc 10:00', '3/1'.
  *
  * A date is a day and a month, with or without a year of four digits. Without
- * a year it is the nearest one ahead, today included. An hour goes with the
- * date it stands beside, and with that one only.
+ * a year it is the nearest one ahead, today included; when that is more than
+ * MAX_AHEAD_DAYS away, the day meant is over ('đã gửi 20/12' at the end of
+ * December) and it is no date. An hour goes with the date it stands beside,
+ * and with that one only.
  *
  * What only looks like a date is left out as far as it can be told: a piece
  * of a path, a version, an address or a longer number; a count ('1/2 trang',
  * 'bước 1/2'); '24/7', unless a word for a day or an hour stands before it.
- * It cannot be told: a count without such a word ('đã sửa 3/5'), and a day
- * that is long over and has no year ('đã gửi 20/12' is next year's).
+ * It cannot be told: a count without such a word ('đã sửa 3/5').
  *
  * Everything is in the time zone of this machine.
  */
@@ -23,6 +24,9 @@ export interface Moment {
 
 /** Of a text only this much is looked at. The patterns below look a few characters far, so a text is read once. */
 const MAX_LOOK = 4000
+
+/** A day without a year is at most this many days ahead. */
+const MAX_AHEAD_DAYS = 200
 
 /** What a word is made of. Everything is compared in small letters, in Unicode NFC. */
 const W = '\\p{L}\\p{N}\\p{M}'
@@ -87,11 +91,12 @@ function looked(text: string): string {
 function dayAhead(day: number, month: number, year: number | null, now: number): Date | null {
   const today = new Date(now)
   today.setHours(0, 0, 0, 0)
-  const from = year ?? today.getFullYear()
-  // The next 29 February may be eight years ahead.
-  for (let y = from; y <= (year ?? from + 8); y++) {
+  const last = new Date(today)
+  last.setDate(last.getDate() + MAX_AHEAD_DAYS)
+  for (const y of year === null ? [today.getFullYear(), today.getFullYear() + 1] : [year]) {
     const date = new Date(y, month - 1, day)
-    if (date.getMonth() === month - 1 && date.getDate() === day && date >= today) return date
+    if (date.getMonth() !== month - 1 || date.getDate() !== day || date < today) continue
+    return year === null && date > last ? null : date
   }
   return null
 }

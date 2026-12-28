@@ -988,6 +988,28 @@ describe('what waiting items wait for', () => {
     expect(groups(board.snapshot())).toEqual({ somebody: ['trông ở máy phụ', 'sớm hơn', 'không có ngày', 'trông chừng'], day: ['ở máy phụ', 'hẹn mai', 'ngày trong ghi chú'] })
   }, LONG)
 
+  it('a card that needs its owner has the dates of its question, before a later wake-up', async () => {
+    const wakesAt = new Date(2027, 1, 12, 9).getTime()
+    const question = {
+      text: 'Bạn làm việc này, 9:00–10:00 sáng thứ Ba 29/12. Gọi cho thợ trước 30/12. Tới 12/02/2027 bot xem lại.'.normalize('NFD'),
+      gist: 'Bạn gọi cho thợ',
+    }
+    startWaiting({
+      bots: [MAI],
+      items: { '|Mai': [item({ uid: 'cần bạn', status: 'needs_you', wait: null, question, links: [automationLink('a-event', { on: [{ kind: 'made-up' }], wakesAt })] })] },
+      automations: { '': [automation('a-event', { once: { by: 1 } })] },
+    })
+    await until(everyBotRead, LONG)
+    await expect.poll(() => reads().length, { timeout: LONG }).toBeGreaterThan(1) // the first read of the automations is over
+    expect(bot(board.snapshot(), 'Mai').items[0]).toMatchObject({
+      waitsFor: null,
+      next: { at: new Date(2026, 11, 29, 9).getTime(), hasHour: true },
+      due: { at: new Date(2026, 11, 30).getTime(), hasHour: false },
+    })
+    clock = new Date(2026, 11, 29, 12).getTime()
+    expect(bot(board.snapshot(), 'Mai').items[0]!.next).toEqual({ at: wakesAt, hasHour: true })
+  }, LONG)
+
   it('a read that fails or is broken keeps the last answer, is told once, and says no word of it', async () => {
     const scenario: Scenario = {
       bots: [MAI],
