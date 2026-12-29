@@ -214,6 +214,32 @@ describe('what an item says', () => {
     })
   })
 
+  it('shows no line of a table on a card, but the first line of words', async () => {
+    const table = '| Luống | Độ ẩm |\n|---|---:|\n| 1 | 62% |'
+    const waits = (uid: string, words: string) => item({ uid, status: 'waiting', wait: { text: words, at: 1 } })
+    const asks = (uid: string, question: object) => item({ uid, status: 'needs_you', question })
+    start({
+      bots: [{ id: 'bot-1', name: 'Mai' }],
+      items: {
+        '|Mai': [
+          waits('after', `${table}\n\nĐợi đo lại`),
+          waits('no edges', 'Luống | Độ ẩm\n--- | ---\n1 | 62%\nĐợi đo lại'),
+          waits('before', `Đợi đo lại\n${table}`),
+          waits('only', table),
+          waits('a pipe', 'Chọn a | b\nrồi báo'),
+          asks('text', { text: `${table}\n\nChọn luống nào?` }),
+          asks('gist', { text: `${table}\n\nChọn luống nào?`, gist: '| Luống | Độ ẩm | |---|---:| | 1 | 62% | Chọn luống nào?' }),
+          asks('gist of words', { text: `Đo xong.\n${table}`, gist: 'Đo xong. Luống | Độ ẩm --- | ---: 1 | 62%' }),
+        ],
+      },
+    })
+    const lines = Object.fromEntries((await source.listItems(MAI, 0)).map((i) => [i.id, i.line]))
+    expect(lines).toEqual({
+      after: 'Đợi đo lại', 'no edges': 'Đợi đo lại', before: 'Đợi đo lại', only: null, 'a pipe': 'Chọn a | b',
+      text: 'Chọn luống nào?', gist: 'Chọn luống nào?', 'gist of words': 'Đo xong.',
+    })
+  })
+
   it('takes the project from a repository in the links, and from nothing else', () => {
     const pr = (ref: string) => ({ kind: 'pr', ref, pr: { ref, url: 'https://github.com/x/y/pull/1' } })
     expect(projectFromLinks([pr('acme/bang-viec#12')])).toBe('bang-viec')

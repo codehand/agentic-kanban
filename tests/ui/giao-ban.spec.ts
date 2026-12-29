@@ -1489,7 +1489,7 @@ test.describe('Giao ban board: what is inside a card', () => {
 
     await expect(page.locator('#detail-meta')).toHaveText('#54Cần bạnMai · so-tay-nau-an');
     const question = fact(page, 'Cần bạn trả lời');
-    await expect(question.locator('.body')).toHaveText('Hai ảnh đều đủ nét để in bìa.');
+    await expect(question.locator('.text .body')).toHaveText('Hai ảnh đều đủ nét để in bìa.');
     await expect(question.locator('.ask')).toHaveText(['Dùng ảnh nào làm bìa?', 'Có in tên tác giả không?']);
     await expect(question.locator('.options li')).toHaveText(['Tô phở (bot đề xuất)Nền sáng, hợp với chữ đậm', 'Mâm cơm']);
     await expect(question.locator('p').last()).toHaveText('Trả lời trong Orca.');
@@ -1513,7 +1513,7 @@ test.describe('Giao ban board: what is inside a card', () => {
       wakes: [NOW - 25 * MINUTE],
     }));
     await readNow(page);
-    await expect(question.locator('.body')).toHaveText('Dùng ảnh tô phở hay ảnh mâm cơm?');
+    await expect(question.locator('.text .body')).toHaveText('Dùng ảnh tô phở hay ảnh mâm cơm?');
     await expect(fact(page, 'Đang đợi').locator('p')).toHaveText(['Đợi bạn chọn ảnh', `Đợi từ ${hhmm(NOW - 30 * MINUTE)}`]);
     await expect(question.locator('.options')).toHaveCount(0);
     await expect(question.locator('p').last()).toHaveText('Trả lời trong Orca.');
@@ -2235,8 +2235,8 @@ test.describe('Giao ban board: what is inside a card', () => {
     await expect(workerPart(page, 0).locator('code')).toHaveText(hostile);
 
     // Nothing of it became an element, in either tab.
-    expect(await panel(page).locator('img, script, b:not(.options b), iframe, object').count()).toBe(0);
-    await expect(panel(page).locator('.options b')).toHaveText(hostile);
+    expect(await panel(page).locator('img, script, b, iframe, object').count()).toBe(0);
+    await expect(panel(page).locator('.options .name')).toHaveText(hostile);
     // The only links are the http and https addresses, each with rel and target.
     const hrefs = await panel(page).locator('a').evaluateAll((nodes) => nodes.map((node) => [node.getAttribute('href'), node.getAttribute('rel'), node.getAttribute('target')]));
     expect(hrefs.map(([href]) => href).sort()).toEqual([
