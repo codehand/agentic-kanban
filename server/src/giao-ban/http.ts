@@ -66,10 +66,11 @@ const CONTENT_SECURITY_POLICY =
 
 /**
  * For a file a bot made: whatever is in it, it runs no script, loads nothing,
- * sends no form, and has an origin of its own, so it cannot reach the board.
+ * sends no form, and has an origin of its own, so it cannot reach the board. A link in it works,
+ * but only when the reader presses it: what it opens is a page like any other, outside these rules.
  */
 const FILE_POLICY =
-  "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 function send(res: ServerResponse, status: number, type: string, body: string | Buffer, extra = {}): void {
   res.writeHead(status, {

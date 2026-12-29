@@ -264,6 +264,7 @@ function insideOf(over: Partial<SourceDetail> = {}): SourceDetail {
     prs: [],
     urls: [],
     files: [],
+    cards: [],
     workers: [],
     events: [],
     eventsCut: false,

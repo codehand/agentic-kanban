@@ -98,7 +98,7 @@ async function start(at = 0): Promise<void> {
     source: {
       showItem: async (_bot, id) => ({
         doneMeans: 'Chủ bấm Đã xem', description: null, asks: false, report: null, questionLine: null, wait: null, wakes: [],
-        prs: [], urls: [], files: [], workers: [], events: [], eventsCut: false, ...inside.get(titles().get(id) ?? ''),
+        prs: [], urls: [], files: [], cards: [], workers: [], events: [], eventsCut: false, ...inside.get(titles().get(id) ?? ''),
       }),
       showNumbered: async () => null,
       showWorker: async () => { throw new SourceError('failed', 'made up'); },

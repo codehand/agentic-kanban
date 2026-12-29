@@ -235,6 +235,8 @@ export interface SourceDetail {
   urls: string[]
   /** In the order they were attached, so that the place of one does not change when another comes. */
   files: SourceFile[]
+  /** The numbers of other cards of the same machine that the item links to. */
+  cards: number[]
   workers: SourceWorker[]
   /** The whole history, oldest first. */
   events: SourceEvent[]

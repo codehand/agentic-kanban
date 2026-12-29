@@ -521,9 +521,15 @@ function parseEvent(row: unknown): SourceEvent {
   }
 }
 
+/** The number of the card a link leads to: Orca writes it as a file with the ref 'item:<number>'. */
+function cardIn(link: Json): number | null {
+  const found = link.kind === 'file' && typeof link.ref === 'string' ? /^item:(\d{1,9})$/.exec(link.ref) : null
+  return found ? Number(found[1]) : null
+}
+
 /** The item's links, each kind into its own list. A link of a kind that is not known is left out. */
-function parseLinks(links: unknown): Pick<SourceDetail, 'prs' | 'urls' | 'workers' | 'wakes'> {
-  const out: Pick<SourceDetail, 'prs' | 'urls' | 'workers' | 'wakes'> = { prs: [], urls: [], workers: [], wakes: [] }
+function parseLinks(links: unknown): Pick<SourceDetail, 'prs' | 'urls' | 'cards' | 'workers' | 'wakes'> {
+  const out: Pick<SourceDetail, 'prs' | 'urls' | 'cards' | 'workers' | 'wakes'> = { prs: [], urls: [], cards: [], workers: [], wakes: [] }
   for (const link of Array.isArray(links) ? links : []) {
     if (!isObject(link)) continue
     if (link.kind === 'pr') {
@@ -535,6 +541,9 @@ function parseLinks(links: unknown): Pick<SourceDetail, 'prs' | 'urls' | 'worker
     } else if (link.kind === 'file' && typeof link.ref === 'string' && link.ref.startsWith('url:')) {
       const url = webUrl(link.ref.slice(4))
       if (url && !out.urls.includes(url)) out.urls.push(url)
+    } else if (cardIn(link) !== null) {
+      const number = cardIn(link)!
+      if (!out.cards.includes(number)) out.cards.push(number)
     } else if (link.kind === 'dispatch') {
       const ref = handle(link.ref)
       if (ref === null) continue
@@ -572,7 +581,7 @@ function parseFiles(item: Json, rows: unknown[]): SourceFile[] {
       ]
     }),
     ...list(item.links).flatMap((link) =>
-      isObject(link) && link.kind === 'file' && typeof link.ref === 'string' && !link.ref.startsWith('url:') ? fileAt(link.ref, null) : [],
+      isObject(link) && link.kind === 'file' && typeof link.ref === 'string' && !link.ref.startsWith('url:') && cardIn(link) === null ? fileAt(link.ref, null) : [],
     ),
     ...filesIn(item.description, null),
     ...(isObject(item.wait) ? filesIn(item.wait.text, null) : []),

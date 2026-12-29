@@ -530,7 +530,9 @@ tab, the place and what was opened.
 and the browser's Back return to the one before. `#45` and `item:45` are counted
 on the machine of the card that names them; `M170` is on the machine with that
 mark. Not inside code, a link or a longer word, and not after `PR`, `issue` or
-the name of a repository. A number without a card stays text.
+the name of a repository. A bare name has two digits or more: `Script #2` counts
+scripts, `[words](item:2)` is a card. A number without a card stays text. A card
+that the item itself links to stands under `Liên kết`, with its title.
 
 - **A card that is no longer on the board** is read with
   `orca bot item show <number>`, and only when a card of the board that is not
@@ -556,6 +558,7 @@ on the Mac is never sent: a text that holds the path shows the name instead.
 - **A page that is attached can do nothing.** It is sent with a content security
   policy of `sandbox` and `default-src 'none'`: no script, nothing loaded, no
   form, no way to `/api/mark`. Only its own styles and pictures inside it show.
+  A link in it opens when you press it, and never by itself.
 - **Files of text are masked** like every other text. A picture is sent as it is.
 
 ### The runs of a tool on another machine

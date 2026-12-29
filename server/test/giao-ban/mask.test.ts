@@ -4,10 +4,15 @@
  * The tokens are made up (made-up-tokens.ts).
  */
 import { describe, it, expect } from 'vitest'
-import { mask, MASK } from '../../src/giao-ban/mask.js'
+import { mask, MASK, RULES } from '../../src/giao-ban/mask.js'
 import { TOKENS, PRIVATE_KEY, letters } from './made-up-tokens.js'
 
 describe('strings in a token shape', () => {
+  it('hides a private key that stands right after a JSON Web Token', () => {
+    const jwt = TOKENS.find(([what]) => what === 'a JSON Web Token')![1]
+    expect(mask(`${jwt}${PRIVATE_KEY.begin}\n${PRIVATE_KEY.body}\n${PRIVATE_KEY.end}`)).toBe(MASK + MASK)
+  })
+
   for (const [what, secret] of TOKENS) {
     it(`hides ${what}, and keeps the text around it`, () => {
       for (const text of [secret, `khoá là ${secret}.`, `"${secret}"`, `dòng một\ntoken=${secret}\ndòng ba`]) {
@@ -106,6 +111,41 @@ describe('ordinary text', () => {
     ]
     for (const text of texts) expect(mask(text)).toBe(text)
   })
+
+  it('that is 2 MB of the beginning of any of the shapes is read once, and not once for each of them', () => {
+    const examples = [
+      ...TOKENS.map(([, secret]) => secret), PRIVATE_KEY.begin, `aws_secret_access_key = ${letters(40)}`, `Bearer ${letters(32)}`, 'Bearer abc12345', '/Users/ten/kho',
+    ]
+    for (const rule of RULES) {
+      const mine = examples.filter((one) => new RegExp(rule.source, rule.flags.replace('g', '')).test(one))
+      expect([rule.source, mine.length > 0]).toEqual([rule.source, true]) // a new rule needs an example here
+      for (const start of new Set([6, 12].map((length) => mine[0]!.slice(0, length)))) {
+        for (const between of ['-', '.', ' ', '']) {
+          const text = (start + between).repeat(Math.ceil(2_000_000 / (start + between).length))
+          // The best of three: another program may take the processor for a moment.
+          let took = Infinity
+          for (let n = 0; n < 3 && took >= 500; n += 1) {
+            const started = performance.now()
+            text.replace(rule, MASK)
+            took = Math.min(took, performance.now() - started)
+          }
+          expect([rule.source, start + between, took < 500]).toEqual([rule.source, start + between, true])
+        }
+      }
+    }
+  }, 60_000)
+
+  it('that is 2 MB of beginnings of a JSON Web Token does not hold the board, and the token after them is found', () => {
+    const jwt = TOKENS.find(([what]) => what === 'a JSON Web Token')![1]
+    const long = '-eyJaaaaa'.repeat(222_223)
+    let took = Infinity
+    for (let n = 0; n < 3 && took >= 2000; n += 1) {
+      const started = performance.now()
+      expect(mask(`${long} ${jwt}`) === `${long} ${MASK}`).toBe(true)
+      took = Math.min(took, performance.now() - started)
+    }
+    expect(took).toBeLessThan(2000) // all the rules together; it took minutes
+  }, 60_000)
 
   it('that is very long and made to be slow is read in the time a short one takes, many times over', () => {
     // 200,000 characters each. A shape that looks through the rest of the text from every

@@ -130,6 +130,8 @@ export interface ItemDetail {
   prs: SourcePr[]
   urls: string[]
   files: DetailFile[]
+  /** The cards it links to, by their names ('#45'): `mentions` says which of them can be opened. */
+  cards: string[]
   mentions: DetailMention[]
   workers: DetailWorker[]
   /** Newest first. */
@@ -218,21 +220,24 @@ function openQuestion(detail: SourceDetail): ItemDetail['question'] {
 /**
  * '#45' and 'M170', standing by themselves; also '#45' out of '(item:45)'.
  * What is no mark of a machine is sorted out by the board. board.js finds the
- * same names (NAMES there).
+ * same names (MARKS there). One digit alone is no name: 'Script #2' counts
+ * scripts. '(item:2)' says what it means.
  */
-const NAME = /\(item:(\d{1,9})\)|(?<![\p{L}\p{N}_/#&.-])(?:#|[\p{Lu}\p{Lo}]{1,20}(?:\d{1,3}-)?)\d{1,9}(?![\p{L}\p{N}_-])/gu
+const NAME = /\(item:(\d{1,9})\)|(?<![\p{L}\p{N}_/#&.-])(?:#|[\p{Lu}\p{Lo}]{1,20}(?:\d{1,3}-)?)\d{2,9}(?![\p{L}\p{N}_-])/gu
 
 /** 'PR #12', 'issue #12': a number of the forge, not of a card. */
 const OF_THE_FORGE = /(?:^|[^\p{L}])(?:PR|MR|pull request|merge request|issue)s?\s?$/iu
 
-/** Every card the texts of an item name, once. What the page shows as a link is for the page to say. */
+const cardsOf = (detail: SourceDetail): string[] => detail.cards.map((number) => `#${number}`)
+
+/** Every card an item links to or its texts name, once. What the page shows as a link is for the page to say. */
 function namesIn(detail: SourceDetail): string[] {
   const asks = (ask: SourceEvent['ask']) => (ask ? [ask.context, ...ask.questions.flatMap((one) => [one.prompt, ...one.options.flatMap((option) => [option.label, option.detail])])] : [])
   const texts = [
     detail.description, detail.report, detail.doneMeans, detail.questionLine, detail.wait?.text,
     ...[...detail.events].reverse().flatMap((event) => [event.text, ...asks(event.ask), ...event.fields.map((field) => field.to)]),
   ]
-  const names = new Set<string>()
+  const names = new Set(cardsOf(detail)) // first: what is linked counts before what is only named
   for (const text of texts) {
     for (const found of (text ?? '').matchAll(NAME)) {
       if (found[1]) names.add(`#${found[1]}`)
@@ -425,6 +430,7 @@ export function createDetail(opts: {
       wait: detail.wait,
       wakesAt: ahead.length > 0 ? Math.min(...ahead) : null,
       prs,
+      cards: cardsOf(detail),
       urls: detail.urls.filter(isLink),
       ...more,
       events: [...detail.events].reverse().flatMap((event): DetailEvent[] => {

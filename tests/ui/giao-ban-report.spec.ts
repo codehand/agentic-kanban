@@ -82,7 +82,7 @@ const card = (id: string, number: number, title: string, over: Partial<SourceIte
 });
 const insideOf = (id: string): SourceDetail => ({
   doneMeans: 'Chủ bấm Đã xem', description: null, asks: false, report: null, questionLine: null, wait: null, wakes: [],
-  prs: [], urls: [], files: [], workers: [], events: [], eventsCut: false, ...inside.get(id),
+  prs: [], urls: [], files: [], cards: [], workers: [], events: [], eventsCut: false, ...inside.get(id),
 });
 const file = (name: string, body: string) => {
   writeFileSync(path.join(root, UP, name), body);
@@ -260,6 +260,32 @@ test.describe('the cards it names', () => {
     await expect(page.locator('#detail-problem')).toContainText('Việc này không còn đọc được từ đây');
   });
 
+  test('a card that the item links to stands under its links, with its title', async ({ page }) => {
+    inside.set('bao-cao', { description: 'Script #20 và Script #4.', cards: [45, 20, 999] });
+    await openReport(page);
+    const row = page.locator('#detail-facts dt', { hasText: 'Liên kết' }).locator('+ dd');
+    await expect(row.locator('p')).toHaveText([`#45 ${NEXT}`, `#20 ${OLD}`, '#999']);
+    await expect(row.getByRole('button')).toHaveText([`#45 ${NEXT}`, `#20 ${OLD}`]);
+    await row.getByRole('button').last().press('Space');
+    await expect(title(page)).toHaveText(OLD);
+    await page.goBack();
+    await expect(row.getByRole('button').last()).toBeFocused();
+  });
+
+  test('a long name of a card runs on in its sentence', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    inside.set('bao-cao', { description: 'Làm sau [việc tưới thêm cho luống bốn vào buổi chiều mùa khô](item:45) rồi báo lại.' });
+    await openReport(page);
+    const button = page.locator('#detail .to-card');
+    const [lines, words] = await button.evaluate((one) => {
+      const range = document.createRange();
+      range.selectNodeContents(one.parentNode!.firstChild!);
+      return [[...one.getClientRects()].map((box) => box.top), range.getBoundingClientRect().top];
+    });
+    expect(lines.length).toBeGreaterThan(1);
+    expect(Math.abs(lines[0]! - words)).toBeLessThan(3); // it begins on the line of the words before it
+  });
+
   test('a number that is no card, or is part of something else, stays text', async ({ page }) => {
     inside.set('bao-cao', { description: '- #999, PR #45, issue #45, kho/so-tay#45, a#45, #45a, #45-b, &#45; https://example.org/#45 và [#45](https://example.org/b)\n- (#45), #45.' });
     await openReport(page);
@@ -348,6 +374,28 @@ test.describe('its files', () => {
       }
     });
   }
+
+  test('a link in an attached page opens when the reader presses it, and only then', async ({ page, context }) => {
+    const out = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+    inside.set('bao-cao', { description: 'Xem tệp.', files: [file('a.html', `<!doctype html><meta charset="utf-8"><title>Sơ đồ</title>
+      <a href="${out}/tab" target="_blank" ping="${out}/ping">tab</a> <a href="${out}/same">cùng chỗ</a>
+      <a href="javascript:document.title='hong'">mã</a> <a href="javascript:document.title='hong'" target="_blank">mã tab</a>`)] });
+    await openReport(page);
+    const [tab] = await Promise.all([context.waitForEvent('page'), page.getByRole('link', { name: 'a.html' }).click()]);
+    await expect(tab.getByText('cùng chỗ')).toBeVisible();
+    await tab.getByText('mã', { exact: true }).click();
+    await tab.getByText('mã tab').click();
+    await tab.waitForTimeout(500);
+    expect([await tab.title(), loaded]).toEqual(['Sơ đồ', []]);
+    const [opened] = await Promise.all([context.waitForEvent('page', (one) => one.url().startsWith(out) || one.url() === 'about:blank' || one.url() === ''), tab.getByText('tab', { exact: true }).click()]);
+    await opened.waitForURL(`${out}/tab`);
+    // A page like any other, which knows nothing of where it was opened from.
+    expect(await opened.evaluate(() => [window.opener, document.referrer, window.origin])).toEqual([null, '', out]);
+    await tab.getByText('cùng chỗ').click();
+    await tab.waitForURL(`${out}/same`);
+    expect(await tab.evaluate(() => document.referrer)).toBe('');
+    expect(loaded.filter((one) => !one.endsWith('/favicon.ico'))).toEqual(['GET /tab', 'GET /same']);
+  });
 
   test('a picture and a text open too', async ({ page, context }) => {
     const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');

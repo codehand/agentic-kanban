@@ -478,10 +478,11 @@ describe('the page', () => {
       "el('button', 'all')",
       "el('button', className, words)",
       "el('button', 'fold')",
-      "el('button', 'to-card')", // a card that a text names opens it
       "el('button', 'earlier', 'Xem các bước trước')",
       "el('button', 'fold')",
     ])
+    // The one other thing to press is no <button>: a card that a text names, which opens it.
+    expect(js.match(/'role', 'button'/g)).toHaveLength(1)
     // A question to the owner is only shown; it is answered in Orca.
     expect(html + js).not.toMatch(/Giao việc|Làm đi|Để sau|Đã bật|Gửi trả lời|Chọn câu này/)
     // A run of a tool on another machine is only shown too: nothing approves, rejects, runs or stops one.

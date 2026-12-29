@@ -834,7 +834,8 @@
   //                      When the words name another address than the one the
   //                      link goes to, that address is shown beside them.
   //   [words](item:45)   another card, like '#45'.
-  //   #45, M170          another card, by the number the board shows; only when
+  //   #45, M170          another card, by the number the board shows (two digits
+  //                      or more: 'Script #2' counts scripts); only when
   //                      the server says that there is such a card, and not
   //                      inside code, a link or a longer word.
   //
@@ -849,7 +850,7 @@
     '\\[(?<words>[^\\[\\]\\n]+)\\]\\((?<target>[^\\s()]+(?:\\([^\\s()]*\\)[^\\s()]*)*)\\)',
     '\\*\\*(?=[^\\s*])(?<bold>(?:[^\\n`*]|\\*(?!\\*)|`[^`\\n]+`)*?(?:[^\\s`*]|`[^`\\n]+`))\\*\\*(?!\\*)',
     '(?<address>' + ADDRESS + ')',
-    '(?<card>(?:#|[\\p{Lu}\\p{Lo}]{1,20}(?:\\d{1,3}-)?)\\d{1,9})',
+    '(?<card>(?:#|[\\p{Lu}\\p{Lo}]{1,20}(?:\\d{1,3}-)?)\\d{2,9})',
   ].join('|'), 'gu');
   // What stands right before or after such a name, and makes it something else: a part of a
   // longer word or address, or the number of a pull request ('PR #12'). detail.ts has the same rule.
@@ -1311,11 +1312,17 @@
   const namedIn = (detail, text) => detail.mentions.filter((one) => text.includes(one.name.replace('#', '')));
 
   function cardButton(card) {
-    const button = el('button', 'to-card');
-    button.type = 'button';
+    const button = el('span', 'to-card'); // not a <button>: that is a box, which a long name would put on lines of its own
+    button.tabIndex = 0;
+    button.setAttribute('role', 'button');
     button.title = card.title;
     button.dataset.focus = 'card:' + card.name;
     button.addEventListener('click', () => goTo(card, button));
+    button.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      button.click();
+    });
     return button;
   }
   const cardButtons = () => [...document.querySelectorAll('#detail .to-card')];
@@ -1413,7 +1420,13 @@
     // The newest worker first; the number says in which order they were started.
     const workers = detail.workers.map((worker, index) => (detail.workers.length > 1 ? 'Worker ' + (index + 1) + ': ' : '') + workerLine(worker, now)).reverse();
     row('Worker', workers, () => workers.map((line) => el('p', '', line)));
-    row('Liên kết', [...detail.prs, ...detail.urls, ...(detail.runsNeverRead ? [NO_RUNS_YET] : [])], () => [...detail.prs.map(prLine), ...detail.urls.map((url) => {
+    row('Liên kết', [...detail.prs, ...detail.cards, ...detail.urls, ...(detail.runsNeverRead ? [NO_RUNS_YET] : [])], () => [...detail.prs.map(prLine), ...detail.cards.map((name) => {
+      const node = el('p');
+      const card = cardNamed(name);
+      if (card) node.appendChild(cardButton(card)).textContent = name + ' ' + card.title;
+      else node.textContent = name;
+      return node;
+    }), ...detail.urls.map((url) => {
       const node = el('p');
       node.appendChild(link(url, url.replace(/^https?:\/\//, '')));
       return node;

@@ -384,6 +384,7 @@ describe('what is taken out of an item', () => {
         { ...blank, id: history[9]!.id, at: at(9), kind: 'la_lung', actor: bot },
       ],
       // Where they are is for the server alone: detail.ts gives the page only the names (named-and-files.test.ts).
+      cards: [],
       files: [
         { name: 'nut-xanh.png', path: `${NEVER.home}/anh/nut-xanh.png`, at: at(5) },
         { name: 'nut-cam.png', path: `${NEVER.home}/anh/nut-cam.png`, at: at(5) },
@@ -423,6 +424,7 @@ describe('what is taken out of an item', () => {
       prs: [],
       urls: [],
       files: [],
+      cards: [],
       workers: [],
       events: [],
       eventsCut: false,

@@ -58,8 +58,8 @@ beforeAll(async () => {
       '|Mai': [
         item({
           uid: 'item-a', number: 10, title: 'Báo cáo tuần',
-          description: 'Tiếp theo #11, [việc cũ](item:20), M12, M21 và #999. Cũng là #10. PR #22, kho/so-tay#23, #24a, M2, X11, [đã huỷ](item:25), #26.',
-          links: [{ kind: 'file', ref: '/Users/chu-may/kho/ghi-chu.md' }, { kind: 'file', ref: 'url:https://example.org/ban-ve' }],
+          description: 'Tiếp theo #11, [việc cũ](item:20), M12, M21 và #999. Cũng là #10. PR #22, kho/so-tay#23, #24a, M2, X11, Script #5, [bước](item:6), [đã huỷ](item:25), #26.',
+          links: [{ kind: 'file', ref: '/Users/chu-may/kho/ghi-chu.md' }, { kind: 'file', ref: 'url:https://example.org/ban-ve' }, { kind: 'file', ref: 'item:27' }, { kind: 'file', ref: 'item:999' }, { kind: 'file', ref: 'item:27' }],
         }),
         item({ uid: 'item-a2', number: 11, title: 'Việc kế tiếp', description: 'Xem #20.' }),
         item({ uid: 'item-many', number: 13, title: 'Nhiều việc cũ', description: many.map((one) => `#${one.number}`).join(' ') }),
@@ -68,6 +68,9 @@ beforeAll(async () => {
           uid: 'cu-20', number: 20, title: `Việc cũ ${SECRET.title}`, status: 'done', closedAt: LONG_AGO,
           description: `Khoá ${SECRET.text}, xem #11 và #22.`,
         }),
+        item({ uid: 'mot-so-5', number: 5, title: 'Không ai nhắc', status: 'done', closedAt: LONG_AGO }),
+        item({ uid: 'mot-so-6', number: 6, title: 'Bước sáu', status: 'done', closedAt: LONG_AGO }),
+        item({ uid: 'cu-27', number: 27, title: `Việc gắn vào ${SECRET.title}`, status: 'done', closedAt: LONG_AGO }),
         ...[22, 23, 24].map((number) => item({ uid: `cu-${number}`, number, title: 'Không ai nhắc', status: 'done', closedAt: LONG_AGO })),
         item({ uid: 'huy-25', number: 25, title: 'Việc đã huỷ', status: 'canceled', closedAt: LONG_AGO }),
         item({ uid: 'la-26', number: 26, title: 'Trạng thái lạ', status: 'mới_lạ' }),
@@ -123,7 +126,7 @@ const byNumber = () => fake.calls().filter((call) => call.args[2] === 'show' && 
 describe('the cards a text names', () => {
   it('a request alone reads nothing: neither a number, nor a name that no open card holds', async () => {
     for (const [bot, id, named] of [
-      [KEY.mai, '20', undefined], [KEY.mai, 'cu-20', undefined], [KEY.mai, 'item-a', '#22'], [KEY.mai, 'item-a', '#23'], [KEY.mai, 'item-a', '#24'],
+      [KEY.mai, '20', undefined], [KEY.mai, 'cu-20', undefined], [KEY.mai, 'item-a', '#22'], [KEY.mai, 'item-a', '#23'], [KEY.mai, 'item-a', '#24'], [KEY.mai, 'item-a', '#5'],
       [KEY.mai, 'item-a', '20'], [KEY.mai, 'item-a', '#20 '], [KEY.mai, 'item-a', '#11'], [KEY.mai, 'item-a', '--help'], [KEY.mai, 'item-a', ''], [KEY.mai, 'item-a2', '#21'],
       [KEY.mai, 'item-closed', '#22'], // closed: only an open card brings in others
       [KEY.lan, 'item-b', '#20'],
@@ -132,13 +135,22 @@ describe('the cards a text names', () => {
   })
 
   it('lead to the card they mean: on the board, or closed for long; anything else is no card', async () => {
+    // The first answer waits a second for them at most.
+    await expect.poll(async () => (await mentions(KEY.mai, 'item-a')).length, { timeout: 4000 }).toBe(7)
     expect(await mentions(KEY.mai, 'item-a')).toEqual([
       ['#11', 'Việc kế tiếp', 'item-a2'],
       ['M12', 'Việc ở máy phụ', 'item-b'],
+      ['#27', `Việc gắn vào ${MASK}`, null], // linked: read before what is only named
       ['#20', `Việc cũ ${MASK}`, null],
       ['M21', 'Việc cũ ở máy phụ', null],
+      ['#6', 'Bước sáu', null], // one digit counts only where it says that it is a card
       ['#25', 'Việc đã huỷ', null],
     ])
+    // A link to a card is no file; one to a card that cannot be read is still named.
+    const detail = (await itemOf(KEY.mai, 'item-a'))!.detail!
+    expect(detail.cards).toEqual(['#27', '#999'])
+    expect(detail.files.map((one) => one.name)).not.toContain('item:27')
+    expect((await itemOf(KEY.mai, 'item-a', '#27'))!.card!.title).toBe(`Việc gắn vào ${MASK}`)
     // '#' is the machine of the card that says it: 21 there, not here.
     expect(await mentions(KEY.lan, 'item-b')).toEqual([['#21', 'Việc cũ ở máy phụ', null], ['M21', 'Việc cũ ở máy phụ', null]])
     // A card that is closed names those on the board only.
@@ -146,7 +158,7 @@ describe('the cards a text names', () => {
     // Each was read once, though three cards name them; those that are no mention, never.
     const read = byNumber()
     expect(new Set(read.map(String)).size).toBe(read.length)
-    for (const never of ['22', '23', '24', '10']) expect(read.map(([number]) => number)).not.toContain(never)
+    for (const never of ['22', '23', '24', '10', '5']) expect(read.map(([number]) => number)).not.toContain(never)
   })
 
   it('a card closed for long can be opened from the one that names it, masked, and leads on to the board only', async () => {
@@ -181,7 +193,7 @@ describe('the files of a card', () => {
     const html = await ask('/api/file', { bot: KEY.mai, id: 'item-a', place: '1' })
     expect([html.status, html.text]).toEqual([200, `<h1>Báo cáo</h1><script>1</script> ${MASK}`])
     expect(html.headers.get('content-security-policy')).toBe(
-      "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     )
     for (const [name, value] of [['content-type', 'text/html; charset=utf-8'], ['x-content-type-options', 'nosniff'], ['referrer-policy', 'no-referrer'], ['cross-origin-resource-policy', 'same-origin'], ['cache-control', 'no-store']] as const) {
       expect([name, html.headers.get(name)]).toEqual([name, value])
