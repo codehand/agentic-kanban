@@ -4,7 +4,8 @@
  *  (its tables, lists and headings: giao-ban-tables.spec.ts)
  *  - '#45' opens the card, and Back leads to the same place in the report;
  *  - an attached page or picture opens in a tab of its own and can do nothing:
- *    no script, no request, no form, no way to press "Đã xem".
+ *    no script, no request, no form, no way to press "Đã xem";
+ *  - an attached .md is read in the panel, like the texts of a card.
  *
  * The page, the server, the board, the detail and the files are the real ones;
  * the bots are a made-up source. All names, titles and addresses are invented.
@@ -14,7 +15,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -400,12 +401,208 @@ test.describe('its files', () => {
   test('a picture and a text open too', async ({ page, context }) => {
     const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
     writeFileSync(path.join(root, UP, 'a.gif'), gif);
-    inside.set('bao-cao', { description: 'Xem tệp.', files: [{ name: 'a.gif', path: path.join(root, UP, 'a.gif'), at: null }, file('ghi-chu.md', '# Độ ẩm\n<script>1</script>')] });
+    inside.set('bao-cao', { description: 'Xem tệp.', files: [{ name: 'a.gif', path: path.join(root, UP, 'a.gif'), at: null }, file('ghi-chu.txt', '# Độ ẩm\n<script>1</script>')] });
     await openReport(page);
     const open = async (name: string) => (await Promise.all([context.waitForEvent('page'), page.getByRole('link', { name }).click()]))[0];
     const picture = await open('a.gif');
     await expect.poll(() => picture.locator('img').evaluate((one: HTMLImageElement) => one.naturalWidth)).toBe(1);
-    await expect((await open('ghi-chu.md')).locator('body')).toHaveText('# Độ ẩm\n<script>1</script>');
+    await expect((await open('ghi-chu.txt')).locator('body')).toHaveText('# Độ ẩm\n<script>1</script>');
+  });
+});
+
+test.describe('an attached .md', () => {
+  const LONG = 'Ghi chép từng ngày đo trong vườn, viết đủ dài để phải cuộn xuống mới tới các tệp.\n\n'.repeat(40);
+  const fileRich = (page: Page) => page.locator('#detail-file .rich');
+  const toFile = (page: Page, name = 'so-tay.md') => page.locator('#detail-facts').getByRole('link', { name, exact: true });
+  const problem = (page: Page) => page.locator('#detail-problem');
+  const attach = (body: string, name = 'so-tay.md') => inside.set('bao-cao', { description: LONG, files: [file('khac.txt', 'x'), file(name, body)] });
+  const top = (page: Page) => panel(page).evaluate((one) => one.scrollTop);
+  /** The place in the card, with the link to the file in sight. */
+  const goDown = async (page: Page) => {
+    await toFile(page).scrollIntoViewIfNeeded();
+    expect(await top(page)).toBeGreaterThan(300);
+    return top(page);
+  };
+
+  for (const [width, height] of [[360, 640], [390, 844], [1440, 900]] as const) {
+    for (const scheme of ['light', 'dark'] as const) {
+      test(`${width} px, ${scheme}: is read in the panel, and every way back leads to the same place`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, timezoneId: ZONE, hasTouch: width < 640 });
+        try {
+          const page = await context.newPage();
+          attach(TEXT);
+          await openReport(page);
+          const at = await goDown(page);
+          for (const [there, back] of [['press', 'button'], ['Enter', 'Escape'], ['Enter', 'Back']] as const) {
+            if (there === 'press') await toFile(page).click();
+            else {
+              await expect(toFile(page)).toBeFocused();
+              await page.keyboard.press('Enter');
+            }
+            await expect(title(page)).toHaveText('so-tay.md');
+            await expect(page.locator('#detail-meta')).toContainText('#44');
+            await expect(close(page)).toHaveText('‹ Quay lại #44');
+            await expect(close(page)).toBeFocused();
+            await expect(fileRich(page).locator('h3')).toHaveText('Kết quả từng luống');
+            await expect(fileRich(page).locator('h4')).toHaveText('Việc tiếp theo');
+            await expect(fileRich(page).locator('ul ul li')).toHaveCount(2);
+            await expect(fileRich(page).locator('ol li')).toHaveCount(2);
+            await expect(fileRich(page).locator('td')).toHaveCount(12);
+            await expect(fileRich(page).locator('strong, b').first()).toHaveText('sáu luống');
+            await expect(fileRich(page).getByRole('link', { name: 'trang của vườn' })).toHaveAttribute('href', 'https://example.org/vuon-rau');
+            // Nothing of the card stands beside it.
+            await expect(page.locator('#detail-facts')).toBeHidden();
+            await expect(page.getByRole('tab')).toHaveCount(0);
+            expect(await top(page)).toBe(0);
+            expect(await sideways(page)).toEqual([]);
+            if (there === 'press') {
+              expect(await violations(page)).toEqual([]);
+              // The table can be read: it scrolls in its own frame, and no column is squeezed.
+              const frame = fileRich(page).locator('.frame');
+              expect(await frame.evaluate((one) => one.scrollWidth > one.clientWidth + 1)).toBe(width < 640);
+              if (width < 640) {
+                await expect(fileRich(page).locator('.hint')).toBeVisible();
+                await frame.focus();
+                for (let i = 0; i < 3; i += 1) await page.keyboard.press('ArrowRight');
+                await expect.poll(() => frame.evaluate((one) => one.scrollLeft > 0 && one.scrollLeft + one.clientWidth >= one.scrollWidth - 1)).toBe(true);
+              }
+              expect(await fileRich(page).locator('td:nth-child(3)').first().evaluate((one) => one.getBoundingClientRect().width)).toBeGreaterThan(140); // 16 characters
+            }
+            if (back === 'button') await close(page).click();
+            else if (back === 'Escape') await page.keyboard.press('Escape');
+            else await page.goBack();
+            await expect(title(page)).toHaveText(REPORT);
+            await expect(toFile(page)).toBeFocused();
+            await expect(page.locator('#detail-file')).toBeEmpty();
+            expect(Math.abs((await top(page)) - at)).toBeLessThan(2);
+          }
+          await page.keyboard.press('Escape');
+          await expect(panel(page)).toBeHidden();
+        } finally {
+          await context.close();
+        }
+      });
+    }
+  }
+
+  test('nothing in it runs or loads: HTML stays text', async ({ page }) => {
+    const out = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+    const bad = [
+      `<script>document.title='hong'; fetch('${out}/script')</script>`, `<img src="${out}/img" onerror="document.title='hong'">`,
+      `<iframe src="${out}/iframe"></iframe>`, `<style>@import url(${out}/style); body{display:none}</style>`, `<svg onload="document.title='hong'">`,
+      `[mã](javascript:document.title='hong')`, `[dữ liệu](data:text/html,<script>1</script>)`, `[tệp](file:///etc/hosts)`, `[cùng máy](/api/board)`, '&lt;b&gt;',
+    ];
+    attach([...bad, `![ảnh](${out}/markdown.png)`, `# ${bad[1]}`, `- ${bad[1]}`, `|${bad[1]}|b|`, '|---|---|', `|${bad[0]}|c|`].join('\n\n').replace(/\|\n\n\|/g, '|\n|'));
+    await openReport(page);
+    const before = await page.title();
+    await toFile(page).click();
+    for (const one of bad) await expect(fileRich(page).locator('p', { hasText: one }).first()).toBeVisible();
+    await expect(fileRich(page).getByRole('link', { name: 'ảnh' })).toHaveAttribute('href', `${out}/markdown.png`); // a picture is a link: it loads when it is pressed
+    for (const place of ['h3', 'li', 'th']) await expect(fileRich(page).locator(place).first()).toContainText('<img src=');
+    await expect(fileRich(page).locator('script, img, iframe, style, svg')).toHaveCount(0);
+    for (const to of await fileRich(page).locator('a').evaluateAll((all) => all.map((one) => (one as HTMLAnchorElement).href))) expect(to).toMatch(/^https?:/);
+    await page.waitForTimeout(300);
+    expect([await page.title(), loaded]).toEqual([before, []]);
+  });
+
+  test('the file as it is stays one press away, masked, and a key held down opens it at once', async ({ page, context }) => {
+    const body = '# Sổ tay\n\nGhi ở /Users/chu-may/vuon.txt';
+    attach(body);
+    await openReport(page);
+    const newTab = async (press: () => Promise<void>) => (await Promise.all([context.waitForEvent('page'), press()]))[0];
+    const held = await newTab(() => toFile(page).click({ modifiers: ['ControlOrMeta'] }));
+    await expect(held.locator('body')).toContainText('# Sổ tay');
+    await expect(title(page)).toHaveText(REPORT);
+    await toFile(page).click();
+    await expect(fileRich(page)).toContainText('Ghi ở ~/vuon.txt');
+    const raw = page.locator('#detail-file').getByRole('link', { name: 'Mở tệp gốc' });
+    expect([await raw.getAttribute('rel'), await raw.getAttribute('target')]).toEqual(['noopener noreferrer', '_blank']);
+    const tab = await newTab(() => raw.click());
+    await expect(tab.locator('body')).toHaveText('# Sổ tay\n\nGhi ở ~/vuon.txt');
+    await expect(title(page)).toHaveText('so-tay.md');
+  });
+
+  test('a card it names opens, and Back leads to the file, then to the card', async ({ page }) => {
+    attach(`${LONG}Xem #45, M46, [việc tưới](item:45), chính nó #44, việc cũ #20 và số #999.`);
+    await openReport(page);
+    const at = await goDown(page);
+    await toFile(page).click();
+    await expect(fileRich(page).getByRole('button')).toHaveText(['#45', 'M46', 'việc tưới']); // the others are not on the board, or are this card
+    const named = fileRich(page).getByRole('button', { name: 'việc tưới' });
+    await named.scrollIntoViewIfNeeded();
+    const inFile = await top(page);
+    expect(inFile).toBeGreaterThan(300);
+    await named.click();
+    await expect(title(page)).toHaveText(NEXT);
+    await expect(page.locator('#detail-facts')).toBeVisible();
+    await expect(close(page)).toHaveText('‹ Quay lại tệp');
+    await close(page).click();
+    await expect(title(page)).toHaveText('so-tay.md');
+    await expect(named).toBeFocused();
+    expect(Math.abs((await top(page)) - inFile)).toBeLessThan(2);
+    await page.reload();
+    await expect(title(page)).toHaveText('so-tay.md');
+    await expect(fileRich(page).getByRole('button')).toHaveCount(3);
+    await page.keyboard.press('Escape');
+    await expect(title(page)).toHaveText(REPORT);
+    await expect(toFile(page)).toBeFocused();
+    expect(Math.abs((await top(page)) - at)).toBeLessThan(2);
+  });
+
+  const spoil: Record<string, (where: string) => void> = {
+    gone: (where) => rmSync(where),
+    'too large': (where) => truncateSync(where, 21 * 1024 * 1024),
+    refused: (where) => { rmSync(where); symlinkSync('/etc/hosts', where); },
+  };
+  for (const [what, change] of Object.entries(spoil)) {
+    test(`one that is ${what} by now says so, and the way back works`, async ({ page }) => {
+      attach('# Sổ tay');
+      await openReport(page);
+      await goDown(page);
+      // Between the look at the list and the press; the list is read again, so also in the middle of that.
+      let first = true;
+      await page.route('**/api/file?*', async (route) => {
+        if (first) change(path.join(root, UP, 'so-tay.md'));
+        first = false;
+        await route.continue();
+      });
+      await toFile(page).click();
+      for (const round of [1, 2]) {
+        await expect(problem(page)).toContainText('Không mở được tệp này');
+        await expect(fileRich(page)).toHaveCount(0);
+        expect(await violations(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(title(page)).toHaveText(REPORT);
+        await expect(problem(page)).toBeEmpty();
+        if (round === 1) await page.goForward(); // by now the list itself says that it does not open
+      }
+    });
+  }
+
+  test('one that cannot be read because the board does not answer is read when it does', async ({ page }) => {
+    attach('# Sổ tay');
+    await openReport(page);
+    await page.route('**/api/file?*', (route) => route.abort());
+    await toFile(page).click();
+    await expect(problem(page)).toContainText('mất kết nối với bảng. Đang thử lại');
+    await page.unroute('**/api/file?*');
+    await expect(fileRich(page).locator('h3')).toHaveText('Sổ tay', { timeout: 15_000 });
+    await expect(problem(page)).toBeEmpty();
+  });
+
+  test('a long one shows its beginning in whole rows, says so and leads to the rest; an empty one says that', async ({ page }) => {
+    attach('| Luống | Độ ẩm |\n|---|---|\n' + '| Rau muống | 62% |\n'.repeat(20_000));
+    await openReport(page);
+    await toFile(page).click();
+    await expect(page.locator('#detail-file > p')).toHaveText(['Tệp dài, ở đây chỉ hiện phần đầu. Mở tệp gốc', '… Phần còn lại chỉ có trong tệp gốc. Mở tệp gốc']);
+    const cells = await fileRich(page).locator('td').evaluateAll((all) => [all.length, all.at(-1)!.textContent]);
+    expect(cells[0]).toBeGreaterThan(5000);
+    expect(cells[0]).toBeLessThanOrEqual(10_000);
+    expect(cells[1]).toBe('62%');
+    await close(page).click();
+    writeFileSync(path.join(root, UP, 'so-tay.md'), '\n');
+    await toFile(page).click();
+    await expect(page.locator('#detail-file')).toHaveText('Mở tệp gốcTệp này trống.');
   });
 });
 
@@ -415,7 +612,7 @@ test('pictures of a report that is read, for the docs', async ({ browser }) => {
   const folder = process.env.GIAO_BAN_PICTURES;
   test.skip(!folder, 'only when GIAO_BAN_PICTURES names a folder');
   test.setTimeout(300_000);
-  inside.set('bao-cao', { description: TEXT, files: [file('so-do-vuon.html', 'x'), file('luong-4.png', 'x'), { name: 'so-lieu-goc.xlsx', path: '/x', at: NOW - 60_000 }], urls: ['https://example.org/vuon-rau'] });
+  inside.set('bao-cao', { description: TEXT, files: [file('so-do-vuon.html', 'x'), file('luong-4.png', 'x'), file('so-tay-do-am.md', TEXT), { name: 'so-lieu-goc.xlsx', path: '/x', at: NOW - 60_000 }], urls: ['https://example.org/vuon-rau'] });
   for (const [width, height] of [[390, 844], [860, 1000], [1440, 900], [1920, 1080]] as const) {
     for (const scheme of ['light', 'dark'] as const) {
       const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, timezoneId: ZONE });
@@ -431,6 +628,10 @@ test('pictures of a report that is read, for the docs', async ({ browser }) => {
       await cardLink(page, '#45').click();
       await expect(title(page)).toHaveText(NEXT);
       await shot('named');
+      await close(page).click();
+      await page.getByRole('link', { name: 'so-tay-do-am.md' }).click();
+      await expect(page.locator('#detail-file table')).toBeVisible();
+      await shot('md');
       await context.close();
     }
   }

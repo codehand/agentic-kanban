@@ -490,6 +490,10 @@ body.with-detail { padding-right: var(--detail); }
 .detail-bar ~ * :is(a, button, .to-card, .frame) { scroll-margin-top: 64px; } /* what the keyboard goes to does not end under it */
 .sub { display: block; color: var(--muted); font-size: 13px; }
 .body { white-space: pre-wrap; }
+/* An attached file that is read in the panel: nothing of its card stands beside it. */
+.detail.with-file :is(.facts, .tabs, [role='tabpanel']) { display: none; }
+#detail-file > p { margin: 0 0 12px; }
+#detail-file > .rich + p { margin-top: 12px; }
 /* Headings, lists and tables of a text. */
 .rich { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .rich :is(h3, h4, h5, h6) { margin: 6px 0 -4px; font-size: 15px; font-weight: 700; line-height: 1.35; }
