@@ -560,6 +560,7 @@ body.with-detail { padding-right: var(--detail); }
 .facts dt.wide { margin-bottom: -6px; }
 .ask { font-weight: 600; }
 .text + .ask { margin-top: 6px; }
+.ask ~ .ask { margin-top: 16px; } /* clearly further from the choices before it than from its own */
 .options { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
 .options .name, .options .name > .body { display: inline; font-weight: 600; }
 .pick { color: var(--muted); }

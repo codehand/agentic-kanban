@@ -362,6 +362,11 @@ test.describe('in the open card', () => {
     await open(page, PRINT);
     await expect(panel(page).getByRole('radiogroup')).toHaveCount(2);
     await expect(panel(page).getByRole('radio')).toHaveCount(5);
+    for (const width of [390, 1440]) { // which choices belong to which question is seen by the space between them
+      await page.setViewportSize({ width, height: 900 });
+      const [first, own, second] = await panel(page).locator('.ask, .choices').evaluateAll((all) => all.map((one) => one.getBoundingClientRect()).map((at) => ({ top: at.top, bottom: at.bottom })));
+      expect(second!.top - own!.bottom).toBeGreaterThanOrEqual(3 * (own!.top - first!.bottom));
+    }
     await expect(panel(page).getByRole('radio', { checked: true })).toHaveCount(0); // the one the bot would take is named, not chosen
     await expect(bar(page)).toContainText('Còn 2 câu chưa chọn.');
     await send(page).click({ force: true });
@@ -521,6 +526,43 @@ test.describe('the message of one card while another one is open', () => {
       await calm(page);
       await page.keyboard.press('Enter');
       await expect.poll(live).toEqual([]);
+    });
+  }
+
+  for (const state of ['no message', 'a message standing', 'a message that went while a card was open just before'] as const) {
+    test(`390 px, ${state}: a press right after a card was opened counts`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      bed.cards.lan = [asking(LONG, 'e40', [PHO])];
+      await expect.poll(() => shown(LONG)?.status).toBe('needs_you');
+      await bed.openBoard(page);
+      if (state !== 'no message') {
+        await choice(page, COVER, 'Mâm cơm').click();
+        await expect(undo(page)).toBeVisible();
+        await calm(page);
+      }
+      if (state.startsWith('a message that went')) await open(page, PRINT);
+      // In the page itself: from here every step has to come well within the half second.
+      const took = await page.evaluate(async ({ title, wait }) => {
+        const until = async (is: () => unknown) => { while (!is()) await new Promise((done) => requestAnimationFrame(done)); };
+        const click = (node: Element) => node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, clientX: 5, clientY: 5 }));
+        const detail = document.querySelector<HTMLElement>('#detail')!;
+        if (wait) {
+          await until(() => !document.querySelector('#toast.on'));
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        }
+        const from = performance.now();
+        if (wait) {
+          click(document.querySelector('#detail-close')!);
+          await until(() => detail.hidden);
+        }
+        click([...document.querySelectorAll('.owner .card')].find((one) => one.textContent!.includes(title))!.querySelector('.open')!);
+        await until(() => document.querySelector<HTMLElement>('#detail-answer .choice')?.offsetParent);
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        click(document.querySelector('#detail-answer .choice')!);
+        return performance.now() - from;
+      }, { title: LONG, wait: state.startsWith('a message that went') });
+      expect(took).toBeLessThan(450);
+      await expect.poll(() => live().map(([, ask, choices]) => [ask, choices])).toContainEqual(['e40', [[0]]]);
     });
   }
 

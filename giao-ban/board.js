@@ -612,7 +612,7 @@
   let toast = null;          // { act, failed, place } of the last press that ended
   let toastTimer = null;
   let press = null;          // where the last press was, and until when a second one there counts as the same
-  let movedUntil = 0;        // on a phone the message has moved the buttons of the open card: until when a press on one may be meant for another
+  let movedUntil = 0;        // on a phone the buttons of the open card move when the message goes: until when a press on one may be meant for another
 
   const refKey = (ref) => JSON.stringify([ref.bot, ref.id]);
 
@@ -2323,6 +2323,7 @@
       tab: (at && at.tab) || 'history', answer: null, workers: {}, seen: null,
       gone: false, missed: false, reading: false, again: false, read: false, picked: !!at, rows: new Map(), picks: {},
     };
+    movedUntil = 0; // nothing in a card just opened has moved
     unfolded.clear();
     if (at) at.unfolded.forEach((key) => unfolded.add(key));
     parts = {};
@@ -2423,9 +2424,12 @@
     document.body.style.setProperty('--answer', $('detail-answer').offsetHeight + 'px');
   }).observe($('detail-answer'), { box: 'border-box' });
   // On a phone the open card ends where the message begins.
+  let strip = 0;
   new ResizeObserver(() => {
-    document.body.style.setProperty('--toast', $('toast').offsetHeight + 'px');
-    if (open && phone.matches) movedUntil = performance.now() + QUIET_MS;
+    const height = $('toast').offsetHeight;
+    document.body.style.setProperty('--toast', height + 'px');
+    if (strip > 0 && height === 0 && open && phone.matches) movedUntil = performance.now() + QUIET_MS;
+    strip = height;
   }).observe($('toast'), { box: 'border-box' });
 
   // Ask the server again and again, one request at a time, only while the page is visible.
