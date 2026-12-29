@@ -99,7 +99,7 @@ function boardWith(table: unknown, opts: Partial<Parameters<typeof createProject
 let serial = 0
 function item(title: string, over: Partial<SourceItem> = {}): SourceItem {
   serial += 1
-  return { id: `item-${serial}`, number: serial, title, status: 'planned', line: null, project: null, repos: [], workers: [], note: null, wakes: [], report: false, updatedAt: 0, closedAt: null, ...over }
+  return { id: `item-${serial}`, number: serial, title, status: 'planned', line: null, project: null, repos: [], workers: [], note: null, wakes: [], report: false, ask: null, updatedAt: 0, closedAt: null, ...over }
 }
 const worker = (ctx: string, ended = true): ItemWorker => ({ ctx, ended })
 const inRepo = (repo: string | null): WorkerPlace => ({ repo })

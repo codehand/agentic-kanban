@@ -84,7 +84,7 @@ let steps: SourceStep[];
 let broken: string[];
 
 const card = (id: string, number: number, title: string, over: Partial<SourceItem> = {}): SourceItem => ({
-  id, number, title, status: 'in_progress', line: null, project: null, repos: [], workers: [], note: null, wakes: [], report: false,
+  id, number, title, status: 'in_progress', line: null, project: null, repos: [], workers: [], note: null, wakes: [], report: false, ask: null,
   updatedAt: NOW - number * 60_000, closedAt: null, ...over,
 });
 let serial = 0;

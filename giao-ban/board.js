@@ -2036,7 +2036,7 @@
       if (mine.seen.item.seen) meta.appendChild(el('span', '', seenWords(mine.seen.item)));
     });
     drawClose(mine);
-    // The one thing that can be pressed in here: a report was seen, or not after all.
+    // A report was seen, or not after all.
     const now = item && (item.report || (item.seen && item.seen.undo)) ? item : null;
     part('mark', [now && [now.title, now.report, now.at], item && !!item.seen, saving.has(refKey(mine))], () => {
       const button = now ? [markButton({ bot: mine.bot, id: mine.id }, now.title, now.report, now.report ? 'seen' : 'unsee')] : [];

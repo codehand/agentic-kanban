@@ -478,6 +478,8 @@ describe('the file', () => {
     })
     expect(statSync(file).mode & 0o777).toBe(0o600)
     expect(readdirSync(join(file, '..'))).toEqual(['answers-4999.json'])
+    press(null)
+    expect(createAnswers({ file }).list()).toEqual([]) // the presses are kept, but none is an answer
   })
 
   it('keeps a press for 90 days, also when its card is long gone, and then lets it go', async () => {

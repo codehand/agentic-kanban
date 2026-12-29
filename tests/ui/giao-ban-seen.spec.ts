@@ -459,7 +459,7 @@ test.describe('sizes and colours', () => {
       test(`${width} px, ${scheme}: the group, the message, the panel: nothing scrolls sideways, buttons for a finger, no violation`, async ({ browser }) => {
         const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, timezoneId: ZONE });
         const page = await context.newPage();
-        bed.cards.sen!.push(report('Bản dịch bốn mươi công thức sang tiếng Anh đã soát hai lượt, kèm danh sách những chỗ còn phải hỏi lại người viết', { updatedAt: NOW }) as never);
+        (bed.cards.sen as SourceItem[]).push(report('Bản dịch bốn mươi công thức sang tiếng Anh đã soát hai lượt, kèm danh sách những chỗ còn phải hỏi lại người viết', { updatedAt: NOW }));
         await expect.poll(() => bed.board.snapshot().bots[1]!.items.length).toBe(4);
         const check = async (what: string) => {
           expect([what, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)]).toEqual([what, true]);

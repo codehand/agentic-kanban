@@ -709,8 +709,8 @@ export function createBoard(opts: {
         if (now() < entry.at + UNDO_MS) return []
         // As above: only for a card that was read, and that still asks the same.
         for (const state of bots.values()) {
-          const item = (state.bot.machine?.on ?? null) === entry.machine && state.items.find((i) => i.id === entry.uid)
-          if (item && answerOf(state, item)?.entry === entry) {
+          const item = state.items.find((i) => i.id === entry.uid)
+          if (item && answerOf(state, item)?.entry === entry) { // `entry` is of one machine
             const { uid, ask, choices, at } = entry
             return [{ uid, number: item.number, machine: state.bot.machine?.name ?? null, ask, choices, at }]
           }

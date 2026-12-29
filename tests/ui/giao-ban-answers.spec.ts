@@ -428,6 +428,16 @@ test.describe('in the open card', () => {
     await readNow(page);
     await expect(panel(page).locator('.choice').first()).toHaveText('Gửi hôm nay');
     await expect(bar(page)).toContainText('Còn 2 câu chưa chọn.');
+    // And another one while the page stays as it is: the first choice for the last one is not one for this.
+    await panel(page).locator('.choice', { hasText: 'Gửi hôm nay' }).click();
+    await expect(bar(page)).toContainText('Còn 1 câu chưa chọn.');
+    inside(PRINT, 'e22', [PAPER, WHEN]);
+    bed.cards.sen = [asking(PRINT, 'e22', [PAPER, WHEN], { id: bed.idOf(PRINT) })];
+    await expect.poll(() => shown(PRINT)!.ask!.id).toBe('e22');
+    await readNow(page);
+    await expect(panel(page).locator('.choice').first()).toHaveText('Giấy mỹ thuật', { timeout: 15_000 }); // the open card is read every 10 seconds
+    await expect(bar(page)).toContainText('Còn 2 câu chưa chọn.');
+    await expect(panel(page).getByRole('radio', { checked: true })).toHaveCount(0);
   });
 
   test('a failed press is said there too, over no button', async ({ page }) => {
