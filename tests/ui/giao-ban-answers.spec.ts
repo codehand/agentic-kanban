@@ -453,6 +453,106 @@ test.describe('in the open card', () => {
   });
 });
 
+test.describe('the message of one card while another one is open', () => {
+  /** What can be pressed in the open card and lies under the message, or is not in reach by scrolling, wherever the panel is scrolled to. */
+  const covered = (page: Page) => page.evaluate(() => {
+    const [box, message] = [document.querySelector('#detail')!, document.querySelector('#toast')!.getBoundingClientRect()];
+    const all = [...box.querySelectorAll('button, a, .choice, [tabindex="0"]')].filter((one) => (one as HTMLElement).offsetParent !== null);
+    const bad = new Set<string>();
+    const seen = new Set<Element>();
+    const before = box.scrollTop;
+    for (let top = 0; ; top += 40) {
+      box.scrollTop = top;
+      for (const one of all) {
+        const at = one.getBoundingClientRect();
+        if (at.left < message.right && at.right > message.left && at.top < message.bottom && Math.min(at.bottom, box.getBoundingClientRect().bottom) > message.top + 0.5) bad.add('under it: ' + one.textContent);
+        if (one.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2))) seen.add(one);
+      }
+      if (top >= box.scrollHeight - box.clientHeight) break;
+    }
+    box.scrollTop = before;
+    all.filter((one) => !seen.has(one)).forEach((one) => bad.add('never in reach: ' + one.textContent));
+    return { bad: [...bad], pressable: all.length };
+  });
+  const LINES = Array.from({ length: 60 }, (_, n) => `Dòng ${n + 1}: đã đọc lại.`).join('\n');
+
+  for (const [width, height] of [[360, 640], [390, 844], [860, 900], [1440, 900], [1920, 1080]] as const) {
+    test(`${width} px: covers nothing that can be pressed there, with "Hoàn tác" and after it, and stays in reach of the keyboard`, async ({ page, browserName }) => {
+      const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
+      await page.setViewportSize({ width, height });
+      const [one, two] = ['Chọn giấy gói quà', 'Chọn hoa cho bàn tiệc'];
+      bed.cards.lan = [
+        asking(LONG, 'e40', [WATER]), asking(one, 'e41', [PHO], {}, {}, LINES),
+        // 'Gửi' stands at every height of the window in one of these.
+        ...[0, 6, 12, 18, 24, 30].map((lines) => asking(`${two} ${lines}`, `e${lines + 50}`, [PAPER, WHEN], {}, {}, LINES.split('\n').slice(0, lines + 1).join('\n'))),
+      ];
+      await expect.poll(() => bed.board.snapshot().bots[2]!.items.length).toBe(8);
+      const clear = async (title: string) => {
+        await open(page, title);
+        await expect(toast(page)).toHaveClass(/on/);
+        await expect(toast(page)).toBeInViewport({ ratio: 1 });
+        await expect.poll(async () => [title, (await covered(page)).bad]).toEqual([title, []]);
+        expect((await covered(page)).pressable).toBeGreaterThan(4);
+        const [message, box] = [(await toast(page).boundingBox())!, (await panel(page).boundingBox())!];
+        expect([title, message.x + message.width <= box.x || message.y >= box.y + box.height - 0.5]).toEqual([title, true]);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        if (width <= 640) await page.locator('#detail-close').click();
+      };
+      const titles = [LONG, one, `${two} 0`, `${two} 6`, `${two} 12`, `${two} 18`, `${two} 24`, `${two} 30`];
+      // One round for each message: the page is asked anew, so that none is gone before the end.
+      for (const part of [titles.slice(0, 4), titles.slice(4)]) {
+        await bed.openBoard(page);
+        await choice(page, COVER, 'Mâm cơm').click();
+        await expect(undo(page)).toBeVisible();
+        for (const title of part) await clear(title);
+        await calm(page);
+        await undo(page).click();
+        await expect(page.locator('#toast-text')).toHaveText(`Đã hoàn tác câu trả lời cho “${COVER}”.`);
+        for (const title of part) await clear(title);
+        if (width > 640) await page.locator('#detail-close').click();
+      }
+      // With the keyboard, from the open card on.
+      await choice(page, COVER, 'Mâm cơm').click();
+      await expect(undo(page)).toBeVisible();
+      await open(page, PRINT);
+      await expect(page.locator('#detail-close')).toBeFocused();
+      for (let n = 0; n < 12 && !(await undo(page).evaluate((node) => node === document.activeElement)); n += 1) await page.keyboard.press(tab);
+      await expect(undo(page)).toBeFocused();
+      await calm(page);
+      await page.keyboard.press('Enter');
+      await expect.poll(live).toEqual([]);
+    });
+  }
+
+  test('on a phone the buttons move when it goes: a press just then is not taken for another choice, the next one is', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 640 });
+    bed.cards.lan = [asking(LONG, 'e40', [PHO], {}, {}, LINES)];
+    await expect.poll(() => shown(LONG)?.status).toBe('needs_you');
+    await bed.openBoard(page);
+    await choice(page, COVER, 'Mâm cơm').click();
+    await expect(undo(page)).toBeVisible();
+    await open(page, LONG);
+    const before = (await bar(page).boundingBox())!.y;
+    await page.evaluate(() => {
+      new MutationObserver((_, watch) => {
+        if (document.querySelector('#toast.on')) return;
+        watch.disconnect();
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const button = document.querySelector('#detail-answer .choice')!;
+          button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+          document.body.dataset.pressed = 'yes';
+        }));
+      }).observe(document.querySelector('#toast')!, { attributes: true });
+    });
+    await expect(page.locator('body')).toHaveAttribute('data-pressed', 'yes', { timeout: 15_000 });
+    await calm(page);
+    expect(live()).toHaveLength(1); // the one for the other card
+    expect((await bar(page).boundingBox())!.y).toBeGreaterThan(before + 30);
+    await bar(page).locator('.choice', { hasText: 'Tô phở' }).click();
+    await expect.poll(() => live().length).toBe(2);
+  });
+});
+
 test.describe('sizes and colours', () => {
   for (const [width, height] of [[360, 740], [390, 844], [860, 900], [1440, 900], [1920, 1080]] as const) {
     for (const scheme of ['light', 'dark'] as const) {

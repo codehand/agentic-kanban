@@ -242,7 +242,7 @@ button:focus-visible, a:focus-visible, .to-card:focus-visible { outline: 2px sol
 .missed { margin: 6px 0 0; color: var(--ev_warn); font-size: 14px; font-weight: 600; }
 
 /* ---- after a press that was saved, or could not be ---- */
-.toast { position: fixed; bottom: calc(var(--answer, 0px) + 16px); left: 16px; right: 16px; display: flex; justify-content: center; align-items: center; pointer-events: none; }
+.toast { position: fixed; bottom: 16px; left: 16px; right: 16px; display: flex; justify-content: center; align-items: center; pointer-events: none; }
 .toast.on {
   width: fit-content;
   max-width: min(640px, 100vw - 32px);
@@ -255,6 +255,7 @@ button:focus-visible, a:focus-visible, .to-card:focus-visible { outline: 2px sol
   box-shadow: 0 6px 24px rgb(0 0 0 / 25%);
   pointer-events: auto;
 }
+body.with-detail .toast { right: calc(var(--detail) + 16px); } /* beside the open card, never over it */
 .toast.failed { border: 2px solid var(--ev_warn); }
 .toast p { margin: 0; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
 
@@ -631,6 +632,11 @@ body.with-detail { padding-right: var(--detail); }
   .detail { left: 0; width: auto; padding: 0 12px 24px; border-left: 0; }
   .detail-bar, .answer { margin-inline: -12px; padding-inline: 12px; }
   .answer { bottom: -24px; }
+  /* The open card fills the screen: the message has a strip of its own under it, and covers nothing. */
+  .detail { bottom: var(--toast, 0px); }
+  body.with-detail .toast { right: 0; bottom: 0; left: 0; }
+  body.with-detail .toast.on { justify-content: space-between; width: auto; max-width: none; padding-inline: 12px; border-width: 1px 0 0; border-radius: 0; box-shadow: none; }
+  body.with-detail .toast.on.failed { border-top-width: 2px; }
   .facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .facts dd { margin-bottom: 10px; }
   .facts dt.wide { margin-bottom: 0; }

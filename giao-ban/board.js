@@ -612,6 +612,7 @@
   let toast = null;          // { act, failed, place } of the last press that ended
   let toastTimer = null;
   let press = null;          // where the last press was, and until when a second one there counts as the same
+  let movedUntil = 0;        // on a phone the message has moved the buttons of the open card: until when a press on one may be meant for another
 
   const refKey = (ref) => JSON.stringify([ref.bot, ref.id]);
 
@@ -824,7 +825,8 @@
   });
   // The second half of a double press: the card has gone by then, and what came into its place was not meant.
   document.addEventListener('click', (event) => {
-    if (press && performance.now() < press.until && (event.detail === 0 || Math.hypot(event.clientX - press.x, event.clientY - press.y) < 24)) {
+    const twice = press && performance.now() < press.until && (event.detail === 0 || Math.hypot(event.clientX - press.x, event.clientY - press.y) < 24);
+    if (twice || (event.detail > 0 && performance.now() < movedUntil && event.target.closest('#detail :is(.choice, .send)'))) {
       event.preventDefault();
       event.stopPropagation();
     } else if (event.target.closest('.seen, .unsee, .choice, .send, #toast-button')) press = { x: event.clientX, y: event.clientY, until: 0 };
@@ -2416,10 +2418,15 @@
     });
   });
   phone.addEventListener('change', syncCover);
-  // The message, and what the keyboard goes to, keep clear of the buttons that stay in view.
+  // What the keyboard goes to keeps clear of the buttons that stay in view.
   new ResizeObserver(() => {
     document.body.style.setProperty('--answer', $('detail-answer').offsetHeight + 'px');
   }).observe($('detail-answer'), { box: 'border-box' });
+  // On a phone the open card ends where the message begins.
+  new ResizeObserver(() => {
+    document.body.style.setProperty('--toast', $('toast').offsetHeight + 'px');
+    if (open && phone.matches) movedUntil = performance.now() + QUIET_MS;
+  }).observe($('toast'), { box: 'border-box' });
 
   // Ask the server again and again, one request at a time, only while the page is visible.
   let busy = false;
