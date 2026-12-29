@@ -358,6 +358,9 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .row .name { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; }
 .row .next { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 13px; }
 .row .next .note { padding: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
+/* In a narrow table the reports go to a second line; the title beside the date gives way first. */
+.row .next:has(.n-reports) { flex-wrap: wrap; gap: 0 8px; }
+.next:has(.n-reports) > .cut { flex: 1 1 0; }
 .n-reports { flex: none; display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--text); white-space: nowrap; }
 .row .n { position: relative; text-align: center; font-variant-numeric: tabular-nums; }
 .row .n.zero { color: color-mix(in srgb, var(--muted) 45%, transparent); }
