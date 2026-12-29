@@ -20,43 +20,13 @@
  *   npx playwright test tests/ui/giao-ban-seen.spec.ts --browser=chromium
  *   npx playwright test tests/ui/giao-ban-seen.spec.ts --browser=webkit
  */
-import { test, expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
-import AxeBuilder from '@axe-core/playwright';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, request as httpRequest, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { test, expect, type Page } from '@playwright/test';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createBoard, type Board } from '../../server/src/giao-ban/board';
-import { createDetail } from '../../server/src/giao-ban/detail';
-import { startBoardServer } from '../../server/src/giao-ban/http';
-import { createSeen } from '../../server/src/giao-ban/seen';
-import { SourceError, type SourceBot, type SourceDetail, type SourceItem } from '../../server/src/giao-ban/source';
+import type { SourceItem } from '../../server/src/giao-ban/source';
+import { Bed, calm, card, focusIn, MINUTE, NOW, OtherPage, readNow, report, violations, ZONE } from './giao-ban-bed';
 
-const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../giao-ban');
-const MINUTE = 60_000;
-const ZONE = 'Asia/Ho_Chi_Minh';
-process.env.TZ = ZONE;
-/** Tuesday 29 December 2026, 10:05, for the board and for every page. */
-const NOW = new Date(2026, 11, 29, 10, 5).getTime();
-const FULL = 'may-ban.example.ts.net'; // a made-up name of this Mac in a made-up tailnet
-const EVIL = 'trang-la.example';
 test.use({ timezoneId: ZONE });
-
-const MAI: SourceBot = { id: 'mai', name: 'Mai', machine: null };
-const SEN: SourceBot = { id: 'sen', name: 'Sen', machine: null };
-const LAN: SourceBot = { id: 'lan', name: 'Lan Anh', machine: { name: 'Máy phụ', on: 'may-phu' } };
-
-let serial: number;
-function card(title: string, over: Partial<SourceItem> = {}): SourceItem {
-  serial += 1;
-  return {
-    id: `item-${serial}`, number: 100 + serial, title, status: 'planned', line: null, project: null, repos: [], workers: [],
-    note: null, wakes: [], report: false, updatedAt: NOW - serial * MINUTE, closedAt: null, ...over,
-  };
-}
-const report = (title: string, over: Partial<SourceItem> = {}) => card(title, { status: 'needs_you', report: true, ...over });
 
 const SOIL = 'Kết quả đo độ ẩm sáu luống rau';
 const BOOKS = 'Đã nhập xong 200 đầu sách thiếu nhi';
@@ -64,75 +34,7 @@ const PRICE = 'Bảng giá hạt giống của ba nhà vườn';
 const ASK = 'Chọn ảnh bìa cho sổ tay nấu ăn';
 const REPORT_TEXT = `Đã đo xong sáu luống trong tuần này.\n\n${Array.from({ length: 14 }, (_, n) => `Lần ${n + 1}: luống ${(n % 6) + 1} đủ ẩm, chưa cần tưới thêm.`).join('\n')}\n\nLuống 4 khô hơn, sẽ đo lại sau ba ngày.`;
 
-let dir: string;
-let file: string;
-let cards: Record<string, SourceItem[] | Error>;
-let inside: Map<string, Partial<SourceDetail>>;
-let board: Board;
-let server: Server;
-let baseUrl: string;
-let port: number;
-/** Set by a test: the server holds its answers of an address back until this is done. */
-let hold: { path: string; until: Promise<void> } | null;
-/** Every request that reached the board's server. */
-let reached: { method: string; path: string; host: string; origin: string | undefined; status: number }[];
-
-function boot(): void {
-  const source = {
-    listBots: async () => ({ bots: [MAI, SEN, LAN], away: [] }),
-    listItems: async (bot: SourceBot) => {
-      const mine = cards[bot.id] ?? [];
-      if (mine instanceof Error) throw mine;
-      return mine;
-    },
-  };
-  board = createBoard({ source, seen: createSeen({ file }), pollMs: 20, staleAfterMs: 60 * MINUTE, now: () => NOW });
-  board.start();
-}
-
-async function start(at = 0): Promise<void> {
-  boot();
-  const titles = () => new Map(Object.values(cards).flatMap((list) => (list instanceof Error ? [] : list)).map((one) => [one.id, one.title]));
-  const detail = createDetail({
-    board: { find: (...args) => board.find(...args), lookup: (...args) => board.lookup(...args) },
-    source: {
-      showItem: async (_bot, id) => ({
-        doneMeans: 'Chủ bấm Đã xem', description: null, asks: false, report: null, questionLine: null, wait: null, wakes: [],
-        prs: [], urls: [], files: [], cards: [], workers: [], events: [], eventsCut: false, ...inside.get(titles().get(id) ?? ''),
-      }),
-      showNumbered: async () => null,
-      showWorker: async () => { throw new SourceError('failed', 'made up'); },
-      readWorker: async () => { throw new SourceError('failed', 'made up'); },
-    },
-    now: () => NOW,
-    freshMs: 0,
-  });
-  server = await startBoardServer({
-    port: at, webDir: WEB_DIR, snapshot: () => board.snapshot(), detail, extraHosts: [FULL],
-    seen: { cards: () => board.seenCards(), mark: (...args) => board.mark(...args) },
-  });
-  const [answer] = server.listeners('request') as ((req: unknown, res: unknown) => void)[];
-  server.removeAllListeners('request');
-  server.on('request', (req, res) => {
-    res.on('finish', () => reached.push({ method: req.method!, path: req.url!.split('?')[0]!, host: req.headers.host ?? '', origin: req.headers.origin, status: res.statusCode }));
-    if (hold && req.url!.startsWith(hold.path)) {
-      // The answer is made now and given later.
-      const end = res.end.bind(res);
-      const { until } = hold;
-      res.end = ((...given: unknown[]) => { void until.then(() => (end as (...all: unknown[]) => void)(...given)); return res; }) as typeof res.end;
-    }
-    answer!(req, res);
-  });
-  port = (server.address() as AddressInfo).port;
-  baseUrl = `http://127.0.0.1:${port}`;
-  await expect.poll(() => board.snapshot().state).toBe('ok');
-}
-
-async function stop(): Promise<void> {
-  board.stop();
-  server.closeAllConnections();
-  await new Promise<void>((done) => server.close(() => done()));
-}
+let bed: Bed;
 
 /** Two cards that ask, three reports, and other work, over three bots. */
 function morning(): Record<string, SourceItem[]> {
@@ -152,36 +54,12 @@ function morning(): Record<string, SourceItem[]> {
 }
 
 test.beforeEach(async () => {
-  serial = 0;
-  dir = mkdtempSync(path.join(tmpdir(), 'giao-ban-seen-ui-'));
-  file = path.join(dir, 'seen.json');
-  cards = morning();
-  inside = new Map([[SOIL, { report: REPORT_TEXT, description: 'Đo độ ẩm mỗi tuần một lần.' }]]);
-  hold = null;
-  reached = [];
-  await start();
+  bed = new Bed();
+  bed.cards = morning();
+  bed.inside = new Map([[SOIL, { report: REPORT_TEXT, description: 'Đo độ ẩm mỗi tuần một lần.' }]]);
+  await bed.start();
 });
-test.afterEach(async () => {
-  await stop();
-  rmSync(dir, { recursive: true, force: true });
-});
-
-/** Only `Date` stands still; the timers run. */
-async function standStill(context: BrowserContext): Promise<BrowserContext> {
-  await context.addInitScript((now) => {
-    const Real = Date;
-    window.Date = class extends Real {
-      constructor(...given: unknown[]) { super(...((given.length > 0 ? given : [now]) as [number])); }
-      static now() { return now; }
-    } as DateConstructor;
-  }, NOW);
-  return context;
-}
-async function openBoard(page: Page, view: '' | '#bot' | '#project' = ''): Promise<void> {
-  await standStill(page.context());
-  await page.goto(baseUrl + '/' + view);
-  await expect(page.locator('.cols, .list')).toBeVisible();
-}
+test.afterEach(() => bed.remove());
 
 const reports = (page: Page) => page.locator('.owner.reports');
 const urgent = (page: Page) => page.locator('.owner:not(.reports)');
@@ -190,21 +68,12 @@ const seenButton = (page: Page, title: string) => reportCard(page, title).locato
 const done = (page: Page) => page.locator('section.col[data-col="status:done"]');
 const toast = (page: Page) => page.locator('#toast');
 const undo = (page: Page) => page.getByRole('button', { name: 'Hoàn tác' });
-const saved = (): string[] => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).seen.map((one: { uid: string }) => one.uid) : []);
-const idOf = (title: string) => Object.values(cards).flatMap((list) => (list instanceof Error ? [] : list)).find((one) => one.title === title)!.id;
-const readNow = (page: Page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-const focusIn = (page: Page) => page.evaluate(() => document.activeElement!.getAttribute('aria-label') ?? document.activeElement!.id + document.activeElement!.textContent!.slice(0, 60));
-/** So long after a card has moved, another press on the same place is taken for the second half of a double one. */
-const calm = (page: Page) => page.waitForTimeout(550);
-
-async function violations(page: Page): Promise<string[]> {
-  const results = await new AxeBuilder({ page }).options({ runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } }).analyze();
-  return results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`);
-}
+const saved = (): string[] => (existsSync(bed.seenFile) ? JSON.parse(readFileSync(bed.seenFile, 'utf8')).seen.map((one: { uid: string }) => one.uid) : []);
+const idOf = (title: string) => bed.idOf(title);
 
 test.describe('the reports', () => {
   test('stand in a group of their own under what needs an answer, newest first; only they have the button', async ({ page }) => {
-    await openBoard(page);
+    await bed.openBoard(page);
     await expect(page.locator('.owner h2')).toHaveText(['Cần bạn 2', 'Báo cáo chưa xem 3']);
     await expect(reports(page).locator('h3')).toHaveText([BOOKS, SOIL, PRICE]);
     await expect(reports(page).locator('.seen')).toHaveText(['Đã xem', 'Đã xem', 'Đã xem']);
@@ -221,25 +90,25 @@ test.describe('the reports', () => {
 
   test('are counted apart in the tables, and leave "Không có việc nào cần bạn." right', async ({ page }) => {
     for (const view of ['#bot', '#project'] as const) {
-      await openBoard(page, view);
+      await bed.openBoard(page, view);
       await expect(page.locator('.owner h2')).toHaveText(['Cần bạn 2', 'Báo cáo chưa xem 3']);
       await expect(page.locator('.head .k')).toHaveCount(6);
     }
-    await openBoard(page, '#bot');
+    await bed.openBoard(page, '#bot');
     const row = (name: string) => page.locator('.row', { hasText: name });
     await expect(row('Mai').locator('.n').first()).toHaveText('1 Cần bạn');
     await expect(row('Mai').locator('.n-reports')).toHaveText('1 báo cáo');
     await expect(row('Lan Anh').locator('.n').first()).toHaveText('–'); // a report alone is nothing that needs an answer
     await expect(row('Lan Anh').locator('.n-reports')).toHaveText('1 báo cáo');
-    cards.lan = [];
-    cards.mai = [report(SOIL)];
-    cards.sen = [];
-    await expect.poll(() => board.snapshot().bots.flatMap((bot) => bot.items).length).toBe(1);
-    await openBoard(page);
+    bed.cards.lan = [];
+    bed.cards.mai = [report(SOIL)];
+    bed.cards.sen = [];
+    await expect.poll(() => bed.board.snapshot().bots.flatMap((bot) => bot.items).length).toBe(1);
+    await bed.openBoard(page);
     await expect(page.locator('.owner').first()).toHaveText('Không có việc nào cần bạn.');
     await expect(page.locator('.owner h2')).toHaveText(['Báo cáo chưa xem 1']);
-    cards.mai = [];
-    await expect.poll(() => board.snapshot().bots.flatMap((bot) => bot.items).length).toBe(0);
+    bed.cards.mai = [];
+    await expect.poll(() => bed.board.snapshot().bots.flatMap((bot) => bot.items).length).toBe(0);
     await readNow(page);
     await expect(reports(page)).toHaveCount(0);
   });
@@ -247,7 +116,7 @@ test.describe('the reports', () => {
 
 test.describe('a press', () => {
   test('moves the card to "Xong 24 giờ" with its time, opens nothing, and "Hoàn tác" brings it back', async ({ page }) => {
-    await openBoard(page);
+    await bed.openBoard(page);
     await seenButton(page, SOIL).click();
     await expect(reports(page).locator('h3')).toHaveText([BOOKS, PRICE]);
     await expect(page.locator('.owner h2')).toHaveText(['Cần bạn 2', 'Báo cáo chưa xem 2']);
@@ -266,7 +135,7 @@ test.describe('a press', () => {
   });
 
   test('"Hoàn tác" is there for about ten seconds; the card stays seen after that, after a reload, and after a restart of the board', async ({ page }) => {
-    await openBoard(page);
+    await bed.openBoard(page);
     await seenButton(page, BOOKS).click();
     await expect(undo(page)).toBeVisible();
     await page.waitForTimeout(8500);
@@ -275,9 +144,9 @@ test.describe('a press', () => {
     await expect(page.locator('#toast-text')).toHaveText('');
     await page.reload();
     await expect(done(page).locator('.card', { hasText: BOOKS })).toBeVisible();
-    const at = port;
-    await stop();
-    await start(at);
+    const at = bed.port;
+    await bed.stop();
+    await bed.start(at);
     await page.reload();
     await expect(done(page).locator('.card', { hasText: BOOKS }).locator('.when')).toHaveText('Đã xem 10:05');
     await expect(reports(page).locator('h3')).toHaveText([SOIL, PRICE]);
@@ -285,10 +154,10 @@ test.describe('a press', () => {
 
   test('twice in a row is one press: the report that comes into the place of the first is not seen', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    cards.mai = [report(SOIL, { id: idOf(SOIL), updatedAt: NOW - 20 * MINUTE })]; // cards of one height, one under the other
-    cards.sen = [report(BOOKS, { id: idOf(BOOKS), updatedAt: NOW - 5 * MINUTE })];
-    await expect.poll(() => board.snapshot().bots.flatMap((bot) => bot.items).length).toBe(4);
-    await openBoard(page);
+    bed.cards.mai = [report(SOIL, { id: idOf(SOIL), updatedAt: NOW - 20 * MINUTE })]; // cards of one height, one under the other
+    bed.cards.sen = [report(BOOKS, { id: idOf(BOOKS), updatedAt: NOW - 5 * MINUTE })];
+    await expect.poll(() => bed.board.snapshot().bots.flatMap((bot) => bot.items).length).toBe(4);
+    await bed.openBoard(page);
     const box = (await seenButton(page, BOOKS).boundingBox())!;
     const again = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await seenButton(page, BOOKS).dblclick();
@@ -306,9 +175,9 @@ test.describe('a press', () => {
   });
 
   test('is not shown as saved before the server has saved it, and is not taken twice meanwhile', async ({ page }) => {
-    await openBoard(page);
+    await bed.openBoard(page);
     let go = () => {};
-    hold = { path: '/api/mark', until: new Promise((done) => { go = done; }) };
+    bed.hold = { path: '/api/mark', until: new Promise((done) => { go = done; }) };
     await seenButton(page, SOIL).click();
     await expect(seenButton(page, SOIL)).toHaveText('Đang lưu…');
     await expect(seenButton(page, SOIL)).toHaveAttribute('aria-disabled', 'true');
@@ -316,16 +185,16 @@ test.describe('a press', () => {
     await page.waitForTimeout(200);
     await expect(done(page).locator('.card')).toHaveCount(0);
     await expect(page.locator('#toast-text')).toHaveText('');
-    hold = null;
+    bed.hold = null;
     go();
     await expect(done(page).locator('.card', { hasText: SOIL })).toBeVisible();
-    expect(reached.filter((one) => one.method === 'POST')).toHaveLength(1);
+    expect(bed.reached.filter((one) => one.method === 'POST')).toHaveLength(1);
   });
 
   test('while the page reads the board: an answer from before the press does not bring the card back', async ({ page }) => {
-    await openBoard(page);
+    await bed.openBoard(page);
     let go = () => {};
-    hold = { path: '/api/board', until: new Promise((done) => { go = done; }) };
+    bed.hold = { path: '/api/board', until: new Promise((done) => { go = done; }) };
     const asked = page.waitForRequest('**/api/board');
     await readNow(page);
     await asked;
@@ -333,7 +202,7 @@ test.describe('a press', () => {
     await seenButton(page, SOIL).click();
     await expect(done(page).locator('.card', { hasText: SOIL })).toBeVisible();
     const old = page.waitForResponse('**/api/board');
-    hold = null;
+    bed.hold = null;
     go();
     await (await old).finished();
     await page.waitForTimeout(200);
@@ -341,9 +210,9 @@ test.describe('a press', () => {
   });
 
   test('on two devices at once ends in one state on both; what one takes back the other sees', async ({ page, browser }) => {
-    await openBoard(page);
+    await bed.openBoard(page);
     const other = await (await browser.newContext({ timezoneId: ZONE })).newPage();
-    await openBoard(other);
+    await bed.openBoard(other);
     await Promise.all([seenButton(page, SOIL).click(), seenButton(other, SOIL).click()]);
     for (const one of [page, other]) await expect(done(one).locator('.card', { hasText: SOIL })).toBeVisible();
     expect(saved()).toEqual([idOf(SOIL)]);
@@ -358,15 +227,15 @@ test.describe('a press', () => {
   });
 
   test('that cannot be saved is said plainly, and the card stays', async ({ page }) => {
-    await openBoard(page);
-    writeFileSync(file, 'không phải JSON');
+    await bed.openBoard(page);
+    writeFileSync(bed.seenFile, 'không phải JSON');
     await seenButton(page, SOIL).click();
     await expect(page.locator('#toast-text')).toHaveText(`Chưa lưu được “Đã xem” cho “${SOIL}”: máy Mac không ghi được vào tệp của bảng.`);
     await expect(toast(page)).toHaveClass(/failed/);
     await expect(reports(page).locator('h3')).toHaveText([BOOKS, SOIL, PRICE]);
     await expect(done(page).locator('.card')).toHaveCount(0);
     await expect(page.locator('#problem')).toContainText('Không đọc được tệp ghi các báo cáo đã xem');
-    expect(readFileSync(file, 'utf8')).toBe('không phải JSON');
+    expect(readFileSync(bed.seenFile, 'utf8')).toBe('không phải JSON');
     expect(await violations(page)).toEqual([]);
     // It stays until it is closed, or until the press succeeds.
     await page.getByRole('button', { name: 'Đóng', exact: true }).click();
@@ -378,7 +247,7 @@ test.describe('a press', () => {
     await expect(page.locator('#toast-text')).toContainText('mất kết nối với bảng');
     await expect(reports(page).locator('h3')).toHaveText([BOOKS, SOIL, PRICE]);
     await page.unroute('**/api/mark');
-    rmSync(file);
+    rmSync(bed.seenFile);
     await calm(page);
     await seenButton(page, SOIL).click();
     await expect(page.locator('#toast-text')).toHaveText(`Đã xem “${SOIL}”.`);
@@ -386,9 +255,9 @@ test.describe('a press', () => {
   });
 
   test('on a card that has changed meanwhile: said, and the card is shown as it is now', async ({ page }) => {
-    await openBoard(page);
-    cards.mai = [card(SOIL, { id: idOf(SOIL), status: 'needs_you', line: 'Đo tiếp chứ?' })];
-    await expect.poll(() => board.snapshot().bots[0]!.items.length).toBe(1);
+    await bed.openBoard(page);
+    bed.cards.mai = [card(SOIL, { id: idOf(SOIL), status: 'needs_you', line: 'Đo tiếp chứ?' })];
+    await expect.poll(() => bed.board.snapshot().bots[0]!.items.length).toBe(1);
     await seenButton(page, SOIL).click();
     await expect(page.locator('#toast-text')).toContainText('việc này vừa đổi trên bảng');
     await expect(urgent(page).locator('.card', { hasText: SOIL })).toBeVisible();
@@ -397,7 +266,7 @@ test.describe('a press', () => {
 
   test('open rows, the place and the open card stay as they are', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 500 });
-    await openBoard(page, '#bot');
+    await bed.openBoard(page, '#bot');
     await page.locator('.row', { hasText: 'Mai' }).click();
     await page.locator('.row', { hasText: 'Sen' }).click();
     await page.locator('.list .card', { hasText: 'Thêm bộ lọc món chay' }).getByRole('button').click();
@@ -419,7 +288,7 @@ test.describe('a press', () => {
 
   test('with the keyboard only: the way back is one key away, a second Enter does nothing, and Tab goes on to the next report', async ({ page, browserName }) => {
     const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
-    await openBoard(page);
+    await bed.openBoard(page);
     for (let n = 0; n < 40 && (await focusIn(page)) !== `Đã xem: ${SOIL}`; n++) await page.keyboard.press(tab);
     expect(await focusIn(page)).toBe(`Đã xem: ${SOIL}`);
     await page.keyboard.press('Enter');
@@ -462,11 +331,11 @@ test.describe('inside the card', () => {
   };
 
   test('the report is shown whole and not as a question, with the description beside it', async ({ page }) => {
-    inside.get(SOIL)!.events = [{
+    bed.inside.get(SOIL)!.events = [{
       id: 'e1', at: NOW - 20 * MINUTE, kind: 'commented', actor: { kind: 'bot', botId: 'mai' }, from: null, to: null, text: REPORT_TEXT, ask: null,
       answers: null, images: 0, links: [], wait: null, fields: [],
     }];
-    await openBoard(page);
+    await bed.openBoard(page);
     await open(page, SOIL);
     await expect(page.locator('#detail-facts dt')).toHaveText(['Báo cáo', 'Mô tả', 'Xong khi']);
     const text = page.locator('#detail-facts dd').first();
@@ -488,15 +357,15 @@ test.describe('inside the card', () => {
       id, at: NOW - 5 * MINUTE, kind: 'edited', actor: { kind: 'bot', botId: 'mai' }, from: null, to: null, text: null, ask: null,
       answers: null, images: 0, links: [], wait: null, fields: [{ name, to }],
     });
-    inside.set(SOIL, { description: long, events: [
+    bed.inside.set(SOIL, { description: long, events: [
       edit('e1', 'description', older),
       { ...edit('e2', '', ''), kind: 'commented', text: long, fields: [] },
       { ...edit('e3', '', ''), kind: 'commented', text: 'Dòng cuối cùng của báo cáo.', fields: [] }, // short words that are in the report too are not the report
       edit('e4', 'description', long.replace(/\n/g, ' \n')),
     ] });
-    inside.set(ASK, { description: long, events: [edit('e5', 'description', long)] });
+    bed.inside.set(ASK, { description: long, events: [edit('e5', 'description', long)] });
     await page.setViewportSize({ width: 360, height: 640 });
-    await openBoard(page);
+    await bed.openBoard(page);
     await reportCard(page, SOIL).locator('.open').click();
     const text = page.locator('#detail-facts dd').first();
     await expect(page.locator('#detail-facts dt')).toHaveText(['Mô tả', 'Xong khi']);
@@ -539,7 +408,7 @@ test.describe('inside the card', () => {
   });
 
   test('has the button, and after it "Đánh dấu chưa xem" for as long as Orca has not closed the card', async ({ page }) => {
-    await openBoard(page);
+    await bed.openBoard(page);
     await open(page, SOIL);
     await mark(page).getByRole('button', { name: `Đã xem: ${SOIL}` }).press('Enter');
     await expect(mark(page)).toHaveText('Đánh dấu chưa xem');
@@ -562,8 +431,8 @@ test.describe('inside the card', () => {
     await expect(mark(page)).toHaveText('Đánh dấu chưa xem');
     await expect(page.locator('#detail-meta')).toContainText('Đã xem 10:05');
     // The bot closes it in Orca: it was seen, and that is not to be taken back here any more.
-    cards.mai = [card(SOIL, { id: idOf(SOIL), status: 'done', closedAt: NOW })];
-    await expect.poll(() => board.snapshot().bots[0]!.items[0]!.seen?.undo).toBe(false);
+    bed.cards.mai = [card(SOIL, { id: idOf(SOIL), status: 'done', closedAt: NOW })];
+    await expect.poll(() => bed.board.snapshot().bots[0]!.items[0]!.seen?.undo).toBe(false);
     await readNow(page);
     await expect(mark(page)).toBeEmpty();
     await expect(page.locator('#detail-meta')).toContainText('Đã xem 10:05');
@@ -572,12 +441,12 @@ test.describe('inside the card', () => {
   });
 
   test('a card that asks has no button; a failed press is said there too', async ({ page }) => {
-    await openBoard(page);
+    await bed.openBoard(page);
     await urgent(page).locator('.card', { hasText: ASK }).locator('.open').click();
     await expect(page.locator('#detail-title')).toHaveText(ASK);
     await expect(mark(page)).toBeEmpty();
     await open(page, PRICE);
-    writeFileSync(file, '{');
+    writeFileSync(bed.seenFile, '{');
     await mark(page).getByRole('button').click();
     await expect(toast(page)).toHaveClass(/failed/);
     await expect(mark(page)).toHaveText('Đã xem');
@@ -590,8 +459,8 @@ test.describe('sizes and colours', () => {
       test(`${width} px, ${scheme}: the group, the message, the panel: nothing scrolls sideways, buttons for a finger, no violation`, async ({ browser }) => {
         const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, timezoneId: ZONE });
         const page = await context.newPage();
-        cards.sen!.push(report('Bản dịch bốn mươi công thức sang tiếng Anh đã soát hai lượt, kèm danh sách những chỗ còn phải hỏi lại người viết', { updatedAt: NOW }) as never);
-        await expect.poll(() => board.snapshot().bots[1]!.items.length).toBe(4);
+        bed.cards.sen!.push(report('Bản dịch bốn mươi công thức sang tiếng Anh đã soát hai lượt, kèm danh sách những chỗ còn phải hỏi lại người viết', { updatedAt: NOW }) as never);
+        await expect.poll(() => bed.board.snapshot().bots[1]!.items.length).toBe(4);
         const check = async (what: string) => {
           expect([what, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)]).toEqual([what, true]);
           expect([what, await page.locator('#board *:visible, #toast.on, #toast.on *:visible, #detail-mark *:visible').evaluateAll((all) =>
@@ -603,10 +472,10 @@ test.describe('sizes and colours', () => {
         };
         try {
           for (const view of ['', '#bot', '#project'] as const) {
-            await openBoard(page, view);
+            await bed.openBoard(page, view);
             await check(`group ${view}`);
           }
-          await openBoard(page);
+          await bed.openBoard(page);
           await seenButton(page, SOIL).click();
           await expect(undo(page)).toBeVisible();
           await check('undo');
@@ -639,10 +508,10 @@ test.describe('sizes and colours', () => {
           await page.evaluate(() => (document.activeElement as HTMLElement).blur());
           await page.screenshot({ path: path.join(folder!, `reports-${name}-${width}-${scheme}.png`), fullPage });
         };
-        rmSync(file, { force: true });
-        cards = morning();
-        await expect.poll(() => board.snapshot().bots.flatMap((bot) => bot.items).filter((one) => one.report).map((one) => one.id).sort()).toEqual([SOIL, BOOKS, PRICE].map(idOf).sort());
-        await openBoard(page);
+        rmSync(bed.seenFile, { force: true });
+        bed.cards = morning();
+        await expect.poll(() => bed.board.snapshot().bots.flatMap((bot) => bot.items).filter((one) => one.report).map((one) => one.id).sort()).toEqual([SOIL, BOOKS, PRICE].map(idOf).sort());
+        await bed.openBoard(page);
         await shot('with-urgent', true);
         await seenButton(page, SOIL).click();
         await expect(undo(page)).toBeVisible();
@@ -650,27 +519,27 @@ test.describe('sizes and colours', () => {
         await calm(page);
         await undo(page).click();
         await expect(reportCard(page, SOIL)).toBeVisible();
-        await openBoard(page);
+        await bed.openBoard(page);
         await reportCard(page, SOIL).locator('.open').click();
         await expect(page.locator('#detail-facts dt')).toHaveText(['Báo cáo', 'Mô tả', 'Xong khi']);
         await shot('panel');
-        inside.set(SOIL, { description: [REPORT_TEXT, REPORT_TEXT, REPORT_TEXT].join('\n\n') });
-        await openBoard(page);
-        await page.goto(baseUrl + '/?');
+        bed.inside.set(SOIL, { description: [REPORT_TEXT, REPORT_TEXT, REPORT_TEXT].join('\n\n') });
+        await bed.openBoard(page);
+        await page.goto(bed.baseUrl + '/?');
         await reportCard(page, SOIL).locator('.open').click();
         await expect(page.locator('#detail-facts dt')).toHaveText(['Mô tả', 'Xong khi']);
         await page.locator('#detail').evaluate((box) => { box.scrollTop = 500; });
         await shot('long');
-        inside.set(SOIL, { report: REPORT_TEXT, description: 'Đo độ ẩm mỗi tuần một lần.' });
-        writeFileSync(file, 'hỏng');
-        await openBoard(page);
-        await page.goto(baseUrl + '/?'); // without the card that was open
+        bed.inside.set(SOIL, { report: REPORT_TEXT, description: 'Đo độ ẩm mỗi tuần một lần.' });
+        writeFileSync(bed.seenFile, 'hỏng');
+        await bed.openBoard(page);
+        await page.goto(bed.baseUrl + '/?'); // without the card that was open
         await seenButton(page, SOIL).click();
         await expect(toast(page)).toHaveClass(/failed/);
         await shot('failed');
-        rmSync(file);
-        for (const list of Object.values(cards) as SourceItem[][]) list.splice(0, list.length, ...list.filter((one) => one.status !== 'needs_you' || one.report));
-        await expect.poll(() => [board.snapshot().seenProblem, board.snapshot().bots.flatMap((bot) => bot.items).filter((one) => one.status === 'needs_you' && !one.report).length]).toEqual([null, 0]);
+        rmSync(bed.seenFile);
+        for (const list of Object.values(bed.cards) as SourceItem[][]) list.splice(0, list.length, ...list.filter((one) => one.status !== 'needs_you' || one.report));
+        await expect.poll(() => [bed.board.snapshot().seenProblem, bed.board.snapshot().bots.flatMap((bot) => bot.items).filter((one) => one.status === 'needs_you' && !one.report).length]).toEqual([null, 0]);
         await page.reload();
         await expect(page.locator('.owner').first()).toHaveText('Không có việc nào cần bạn.');
         await shot('only', true);
@@ -683,119 +552,22 @@ test.describe('sizes and colours', () => {
 // ---- another web page, open in the same browser ----
 
 test.describe('another web page cannot press it', () => {
-  let evil: Server;
-  let proxy: Server;
-  const portOf = (one: Server) => (one.address() as AddressInfo).port;
-
+  let other: OtherPage;
   test.beforeEach(async () => {
-    evil = createServer((_req, res) => {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end('<!doctype html><title>Trang lạ</title><p>Một trang web khác');
-    });
-    // Stands in for the names: the browser asks it for every made-up host, and it goes to the board or to the other page.
-    proxy = createServer((req, res) => {
-      const url = new URL(req.url!);
-      const to = url.hostname === EVIL || url.port === String(portOf(evil)) ? portOf(evil) : url.hostname === FULL || url.port === String(port) ? port : null;
-      if (to === null) { res.writeHead(502); res.end(); return; }
-      const on = httpRequest({ host: '127.0.0.1', port: to, method: req.method, path: url.pathname + url.search, headers: { ...req.headers, host: url.host } }, (back) => {
-        res.writeHead(back.statusCode!, back.headers);
-        back.pipe(res);
-      });
-      on.on('error', () => res.destroy());
-      req.pipe(on);
-    });
-    for (const one of [evil, proxy]) await new Promise<void>((done) => one.listen(0, '127.0.0.1', done));
+    other = new OtherPage(bed);
+    await other.start();
   });
-  test.afterEach(async () => {
-    for (const one of [evil, proxy]) {
-      one.closeAllConnections();
-      await new Promise<void>((done) => one.close(() => done()));
-    }
-  });
+  test.afterEach(() => other.stop());
 
-  /** The other page tries everything a page can do. What it is told matters less than what the board has saved. */
-  async function attack(page: Page, target: string, press: { bot: string; id: string; seen: boolean }): Promise<Record<string, string>> {
-    return page.evaluate(async ({ target, press }) => {
-      const body = JSON.stringify(press);
-      const outcome: Record<string, string> = {};
-      const attempt = async (name: string, init: RequestInit) => {
-        try {
-          const res = await fetch(target, { method: 'POST', body, signal: AbortSignal.timeout(5000), ...init });
-          outcome[name] = `${res.type} ${res.status}`;
-        } catch (err) {
-          outcome[name] = (err as Error).name;
-        }
-      };
-      await attempt('plain', {});
-      await attempt('no-cors', { mode: 'no-cors' });
-      await attempt('no-cors text/plain', { mode: 'no-cors', headers: { 'Content-Type': 'text/plain' }, credentials: 'include' });
-      await attempt('no-cors json', { mode: 'no-cors', headers: { 'Content-Type': 'application/json' } }); // the browser drops this type
-      await attempt('json', { headers: { 'Content-Type': 'application/json' } }); // the browser asks first (OPTIONS)
-      navigator.sendBeacon(target, new Blob([body], { type: 'text/plain' }));
-      const frame = (name: string) => {
-        const node = document.body.appendChild(document.createElement('iframe'));
-        node.name = name;
-        return node;
-      };
-      // A form whose text/plain body reads as JSON.
-      const into = frame('form');
-      const form = document.body.appendChild(document.createElement('form'));
-      Object.assign(form, { method: 'POST', enctype: 'text/plain', action: target, target: 'form' });
-      const field = form.appendChild(document.createElement('input'));
-      field.name = body.slice(0, -1) + ',"x":"';
-      field.value = '"}';
-      const loaded = new Promise((done) => { into.addEventListener('load', done); setTimeout(done, 1500); });
-      form.submit();
-      await loaded;
-      // The same from a page without an origin ("Origin: null").
-      const sandbox = frame('sandbox');
-      sandbox.setAttribute('sandbox', 'allow-scripts allow-forms');
-      sandbox.srcdoc = `<script>fetch(${JSON.stringify(target)}, { method: 'POST', mode: 'no-cors', body: ${JSON.stringify(body)} }).finally(() => parent.postMessage('done', '*'))</${'script'}>`;
-      await new Promise((done) => { addEventListener('message', done); setTimeout(done, 1500); });
-      // GET, by an image and by a frame.
-      const query = '?' + new URLSearchParams({ bot: press.bot, id: press.id, seen: 'true' });
-      await new Promise((done) => {
-        const image = new Image();
-        image.onload = image.onerror = done;
-        setTimeout(done, 1500);
-        image.src = target + query;
-      });
-      frame('get').src = target + query;
-      await new Promise((done) => setTimeout(done, 300));
-      return outcome;
-    }, { target, press });
-  }
-
-  async function contextOf(browser: Browser): Promise<Page> {
-    const context = await browser.newContext({ proxy: { server: `http://127.0.0.1:${portOf(proxy)}` }, timezoneId: ZONE });
-    return (await standStill(context)).newPage();
-  }
-
-  for (const [name, target, from] of [
-    ['127.0.0.1, from another port of this Mac', () => `http://127.0.0.1:${port}`, () => `http://127.0.0.1:${portOf(evil)}/`],
-    ['127.0.0.1, from another site', () => `http://127.0.0.1:${port}`, () => `http://${EVIL}/`],
-    ['the name in the tailnet, from another site', () => `http://${FULL}`, () => `http://${EVIL}/`],
-  ] as const) {
-    test(`at ${name}: fetch with and without no-cors, JSON, a form, a beacon, a page without an origin, an image: nothing is written`, async ({ browser }) => {
-      const page = await contextOf(browser);
-      const press = { bot: board.snapshot().bots[0]!.key, id: idOf(SOIL), seen: true };
+  for (const place of OtherPage.PLACES) {
+    test(`at ${place[0]}: fetch with and without no-cors, JSON, a form, a beacon, a page without an origin, an image: nothing is written`, async ({ browser }) => {
+      const press = { bot: bed.board.snapshot().bots[0]!.key, id: idOf(SOIL), seen: true };
+      const { page, board } = await other.triesAll(browser, place, '/api/mark', press);
       try {
-        await page.goto(from());
-        await expect(page).toHaveTitle('Trang lạ');
-        reached = [];
-        const outcome = await attack(page, `${target()}/api/mark`, press);
-        expect(outcome.json).toBe('TypeError'); // the browser asked, and the answer was no
-        expect(outcome.plain).toBe('TypeError'); // it may not read the answer
-        // The requests did come to the board, which refused them: not the browser alone kept them away.
-        const posts = reached.filter((one) => one.method === 'POST');
-        expect(posts.length).toBeGreaterThanOrEqual(5);
-        expect(posts.every((one) => one.status === 403 && one.origin !== target())).toBe(true);
-        expect(reached.filter((one) => one.method !== 'POST').map((one) => one.status).filter((status) => status !== 405)).toEqual([]);
-        expect(reached.some((one) => one.method === 'OPTIONS')).toBe(true);
-        expect(existsSync(file)).toBe(false);
-        expect(board.snapshot().bots[0]!.items.find((one) => one.id === press.id)!.status).toBe('needs_you');
+        expect(existsSync(bed.seenFile)).toBe(false);
+        expect(bed.board.snapshot().bots[0]!.items.find((one) => one.id === press.id)!.status).toBe('needs_you');
         // The board's own page, in the same browser and at the same address, can.
-        await page.goto(target());
+        await page.goto(board);
         await seenButton(page, SOIL).click();
         await expect(done(page).locator('.card', { hasText: SOIL })).toBeVisible();
         expect(saved()).toEqual([press.id]);

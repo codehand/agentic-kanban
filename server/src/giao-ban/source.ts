@@ -52,10 +52,25 @@ export interface SourceItem {
   wakes: ItemWake[]
   /** True for a report: it needs its owner only to be seen, and asks nothing. */
   report: boolean
+  /** What the item asks its owner now, when the board may offer buttons for it; null for anything else. */
+  ask: ItemAsk | null
   /** Milliseconds since the epoch. */
   updatedAt: number
   closedAt: number | null
 }
+
+/**
+ * What an item asks, when its bot has said that it can be answered on the
+ * board: one question or several, each with choices of which one is taken.
+ */
+export interface ItemAsk {
+  /** ASK_ID: the id of the entry that asked it ('e2289'). A new question has a new one. */
+  id: string
+  questions: SourceAsk[]
+}
+
+/** The id of a question: that of the entry of the history that asked it. */
+export const ASK_ID = /^e\d{1,15}$/
 
 /** A worker of an item, as far as the list of items tells: enough to ask where it runs. */
 export interface ItemWorker {

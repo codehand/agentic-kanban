@@ -1,6 +1,6 @@
 /**
  * http.ts — the Giao ban board over HTTP: one page, its two assets, JSON reads,
- * the attached files of a card, one write.
+ * the attached files of a card, two writes.
  *
  *   GET /            the page (giao-ban/index.html)
  *   GET /board.css   GET /board.js
@@ -14,17 +14,21 @@
  *   GET /api/worker?bot=<bot key>&id=<item id>&worker=<key>[&last=<step key>][&more=1]
  *                    the steps of one worker of that item (WorkerAnswer)
  *   GET /api/seen    the reports the owner has seen and Orca has not closed, for the bots
+ *   GET /api/answers the answers to questions Orca still has open, for the bots
  *   POST /api/mark   the owner has seen a report, or takes that back
+ *   POST /api/answer the owner answers a question, or takes that back
  *   GET /healthz     {"status":"ok"}
  *
- * Every other method is refused: the board only reads, with the one exception
- * of /api/mark. The reads of an item answer 404 for anything that is not
+ * Every other method is refused: the board only reads, with the two exceptions
+ * /api/mark and /api/answer. The reads of an item answer 404 for anything that is not
  * on the board now, or named by an open card of it; what they are given is
  * only ever compared with what the board holds (detail.ts).
  *
- * The one door that writes, /api/mark, takes {"bot","id","seen"} and changes
- * only the board's own list of seen reports (seen.ts). Any web page the owner
- * has open could send a request to this address, so it must come from the
+ * The two doors that write change only files of the board's own. /api/mark
+ * takes {"bot","id","seen"} for the list of seen reports (seen.ts), and
+ * /api/answer {"bot","id","ask","choices"} for the answers (answers.ts): ids
+ * and the numbers of choices, never words of an answer. Any web page the owner
+ * has open could send a request to these addresses, so it must come from the
  * board's own page: its Origin is this very address, and its body is JSON,
  * which a browser sends to another origin only after asking, and the answer
  * to that question (OPTIONS) is no. Browsers often send no Sec-Fetch-Site
@@ -46,11 +50,14 @@
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isIP } from 'node:net'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { guardRequests, type RequestHandler } from '../http/guard.js'
-import type { BoardSnapshot, MarkResult, SeenCard } from './board.js'
+import { isChoices } from './answers.js'
+import type { BoardSnapshot, GivenAnswer, MarkResult, SeenCard } from './board.js'
 import type { DetailService } from './detail.js'
+import { ASK_ID } from './source.js'
 
 /** The only files served, by URL path. */
 const FILES = new Map([
@@ -130,12 +137,17 @@ export interface BoardServerOptions {
   snapshot: () => BoardSnapshot
   /** What is inside an item. Without it the two reads of an item answer 404. */
   detail?: DetailService
-  /** The reports the owner has seen. Without it /api/seen answers 404, and nothing here writes. */
+  /** The reports the owner has seen. Without it /api/seen and /api/mark answer 404. */
   seen?: { cards(): SeenCard[]; mark(botKey: string, itemId: string, seen: boolean): MarkResult }
+  /** What the owner has answered. Without it /api/answers and /api/answer answer 404. */
+  answers?: {
+    given(): GivenAnswer[]
+    answer(botKey: string, itemId: string, ask: string, choices: number[][] | null, device: string | null): MarkResult
+  }
 }
 
-/** A body larger than this is refused. The largest the page sends is a key and an id. */
-const MARK_MAX_BYTES = 1024
+/** A body larger than this is refused. The page sends a key, an id or two, and a few numbers. */
+const PRESS_MAX_BYTES = 1024
 
 /** The body of a request; null when it is too large or was cut off. */
 async function bodyOf(req: IncomingMessage): Promise<Buffer | null> {
@@ -144,7 +156,7 @@ async function bodyOf(req: IncomingMessage): Promise<Buffer | null> {
   try {
     for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
       size += chunk.length
-      if (size > MARK_MAX_BYTES) return null
+      if (size > PRESS_MAX_BYTES) return null
       chunks.push(chunk)
     }
   } catch {
@@ -153,26 +165,59 @@ async function bodyOf(req: IncomingMessage): Promise<Buffer | null> {
   return Buffer.concat(chunks)
 }
 
-/** Exactly {"bot": string, "id": string, "seen": boolean}, or null. */
-function parseMark(body: Buffer): { bot: string; id: string; seen: boolean } | null {
+/** The object that a body is, or null. */
+function objectIn(body: Buffer): Record<string, unknown> | null {
   let value: unknown
   try {
     value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body))
   } catch {
     return null
   }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-  const { bot, id, seen, ...more } = value as Record<string, unknown>
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+}
+
+/** Exactly {"bot": string, "id": string, "seen": boolean}, or null. */
+function parseMark(value: Record<string, unknown>): { bot: string; id: string; seen: boolean } | null {
+  const { bot, id, seen, ...more } = value
   if (typeof bot !== 'string' || typeof id !== 'string' || typeof seen !== 'boolean' || Object.keys(more).length > 0) return null
   return { bot, id, seen }
+}
+
+/** Exactly {"bot": string, "id": string, "ask": 'e2289', "choices": a list of lists of numbers, or null}, or null. */
+function parseAnswer(value: Record<string, unknown>): { bot: string; id: string; ask: string; choices: number[][] | null } | null {
+  const { bot, id, ask, choices, ...more } = value
+  if (typeof bot !== 'string' || typeof id !== 'string' || Object.keys(more).length > 0) return null
+  if (typeof ask !== 'string' || !ASK_ID.test(ask) || (choices !== null && !isChoices(choices))) return null
+  return { bot, id, ask, choices }
+}
+
+/** The longest an IP address is: an IPv6 one that ends in the form of an IPv4 one. */
+const ADDRESS_MAX = 45
+
+/**
+ * The address of the device a request came from, as `tailscale serve` names
+ * it; of several the last one, which was added nearest to here. null without
+ * one in the shape of an address. A program on this Mac can write what it
+ * likes there: it is a note, and nothing is allowed or refused by it.
+ */
+function deviceOf(req: IncomingMessage): string | null {
+  const named = String(req.headers['x-forwarded-for'] ?? '').split(',').pop()!.trim()
+  return named.length <= ADDRESS_MAX && isIP(named) !== 0 ? named : null
 }
 
 export function createBoardHandler(opts: BoardServerOptions): RequestHandler {
   const own = [`127.0.0.1:${opts.port}`, `localhost:${opts.port}`]
   const hosts = new Set([...own, ...(opts.extraHosts ?? [])])
 
-  /** The one door that writes. The Host of the request has been checked. */
-  async function mark(req: IncomingMessage, res: ServerResponse, seen: NonNullable<BoardServerOptions['seen']>): Promise<void> {
+  /**
+   * A door that writes: `press` takes what the body says to the board, and is
+   * null for one that is not in its shape. The Host of the request has been checked.
+   */
+  async function door(
+    req: IncomingMessage,
+    res: ServerResponse,
+    press: (body: Record<string, unknown>) => MarkResult | null,
+  ): Promise<void> {
     const site = req.headers['sec-fetch-site']
     if (req.headers.origin !== `http://${req.headers.host!.toLowerCase()}` || (site !== undefined && site !== 'same-origin')) {
       return sendJson(res, 403, { error: 'Forbidden origin' })
@@ -182,14 +227,29 @@ export function createBoardHandler(opts: BoardServerOptions): RequestHandler {
     }
     const body = await bodyOf(req)
     if (body === null) return sendJson(res, 413, { error: 'Too large' }, { Connection: 'close' })
-    const wanted = parseMark(body)
-    if (wanted === null) return sendJson(res, 400, { error: 'Bad request' })
-    const result = seen.mark(wanted.bot, wanted.id, wanted.seen)
+    const value = objectIn(body)
+    const result = value && press(value)
+    if (result === null) return sendJson(res, 400, { error: 'Bad request' })
     if (result === 'unknown') return sendJson(res, 404, { error: 'not found' })
-    if (result === 'refused') return sendJson(res, 409, { error: 'not a report to mark' })
+    if (result === 'refused') return sendJson(res, 409, { error: 'not possible for this card now' })
     if (result === 'not-saved') return sendJson(res, 503, { error: 'not saved' })
     // The board as it is after the press: the page needs no second request for it.
     return sendJson(res, 200, opts.snapshot())
+  }
+
+  const { seen, answers } = opts
+  const doors = new Map<string, (body: Record<string, unknown>, req: IncomingMessage) => MarkResult | null>()
+  if (seen) {
+    doors.set('/api/mark', (body) => {
+      const wanted = parseMark(body)
+      return wanted && seen.mark(wanted.bot, wanted.id, wanted.seen)
+    })
+  }
+  if (answers) {
+    doors.set('/api/answer', (body, req) => {
+      const wanted = parseAnswer(body)
+      return wanted && answers.answer(wanted.bot, wanted.id, wanted.ask, wanted.choices, deviceOf(req))
+    })
   }
 
   return (req: IncomingMessage, res: ServerResponse) => {
@@ -202,15 +262,17 @@ export function createBoardHandler(opts: BoardServerOptions): RequestHandler {
       return sendJson(res, 403, { error: 'Forbidden host' })
     }
     const [path, search = ''] = (req.url ?? '/').split(/\?(.*)/s) as [string, string?]
-    if (opts.seen && path === '/api/mark') {
-      if (req.method === 'POST') return mark(req, res, opts.seen)
+    const press = doors.get(path)
+    if (press) {
+      if (req.method === 'POST') return door(req, res, (body) => press(body, req))
       return sendJson(res, 405, { error: 'Method not allowed' }, { Allow: 'POST' })
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return sendJson(res, 405, { error: 'Method not allowed' }, { Allow: 'GET, HEAD' })
     }
     if (path === '/api/board') return sendJson(res, 200, opts.snapshot())
-    if (opts.seen && path === '/api/seen') return sendJson(res, 200, { version: 1, seen: opts.seen.cards() })
+    if (seen && path === '/api/seen') return sendJson(res, 200, { version: 1, seen: seen.cards() })
+    if (answers && path === '/api/answers') return sendJson(res, 200, { version: 1, answers: answers.given() })
     if (opts.detail && (path === '/api/item' || path === '/api/worker')) {
       const query = new URLSearchParams(search)
       const [bot, id, worker] = [query.get('bot'), query.get('id'), query.get('worker')]

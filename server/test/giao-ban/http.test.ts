@@ -9,11 +9,11 @@
  *    that is not a list of plain host names is an error;
  *  - a request that came through Tailscale Funnel gets no data, whatever its Host;
  *  - no cross-origin allowance header, whatever the request sends;
- *  - read only: GET and HEAD, nothing else (the one exception is in seen.test.ts);
+ *  - read only: GET and HEAD, nothing else (the two exceptions are in seen.test.ts and answers.test.ts);
  *  - the page and its two assets are served, and nothing else from the disk;
  *  - the page loads nothing from another host, shows text only as text, makes
- *    no request but the reads of its own data and the one that says a report
- *    was seen, and has no other button that would change anything;
+ *    no request but the reads of its own data and the two that say what was
+ *    pressed, and has no other button that would change anything;
  *  - its colours are those of design-system/theme.css.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
@@ -40,6 +40,7 @@ const snapshot: BoardSnapshot = {
   projects: { names: [], unread: null },
   waiting: { somebody: [{ bot: '["","bot-1"]', id: 'item-1' }], day: [] },
   seenProblem: null,
+  answersProblem: null,
   bots: [
     {
       key: '["","bot-1"]',
@@ -49,7 +50,7 @@ const snapshot: BoardSnapshot = {
       readAt: 1_800_000_000_000,
       stale: false,
       error: null,
-      items: [{ id: 'item-1', number: 54, title: SECRET_TITLE, status: 'waiting', line: 'Đợi bản dựng', project: null, belongsTo: null, waitsFor: 'somebody', next: null, due: null, report: false, seen: null, at: 1 }],
+      items: [{ id: 'item-1', number: 54, title: SECRET_TITLE, status: 'waiting', line: 'Đợi bản dựng', project: null, belongsTo: null, waitsFor: 'somebody', next: null, due: null, report: false, seen: null, ask: null, answered: null, at: 1 }],
     },
   ],
 }
@@ -442,9 +443,9 @@ describe('the page', () => {
     expect(js).toContain('textContent')
   })
 
-  it('makes five kinds of request to its own server: four reads, and the one that says a report was seen', () => {
+  it('makes six kinds of request to its own server: four reads, and the two that say what was pressed', () => {
     expect(js.match(/fetch\([^,)]*/g)).toEqual([
-      "fetch('/api/mark'",
+      'fetch(act.door',
       "fetch('/api/item?' + new URLSearchParams({ bot: mine.bot", // which file it is by now
       "fetch('/api/file?' + new URLSearchParams({ bot: mine.bot",
       "fetch('/api/worker?' + query",
@@ -452,11 +453,12 @@ describe('the page', () => {
       "fetch('/api/board'",
     ])
     expect(js.match(/method\s*:\s*\S+/g)).toEqual(["method: 'POST',"])
+    expect(js.match(/\bdoor: .*?,/g)).toEqual(["door: '/api/mark',", "door: '/api/answer',"])
     expect(js).not.toMatch(/XMLHttpRequest|sendBeacon|WebSocket|EventSource|\.submit\(|<form/)
     expect(html).not.toMatch(/<form|<input|<textarea|<a\s/)
   })
 
-  it('has one button that changes something, "Đã xem" with its way back; the others switch the view, and open, fold and close what is shown', () => {
+  it('changes something with "Đã xem" and with a choice of a question only, each with its way back; the other buttons switch the view, and open, fold and close what is shown', () => {
     expect(html.match(/<button\b[^>]*>[^<]*/g)).toEqual([
       '<button type="button" id="view-status" aria-pressed="true">Theo trạng thái',
       '<button type="button" id="view-bot" aria-pressed="false">Theo bot',
@@ -479,14 +481,19 @@ describe('the page', () => {
       "el('button', 'row')",
       "el('button', 'all')",
       "el('button', className, words)",
+      "el('button', 'choice')",
+      "el('button', 'to-answer', 'Trả lời ' + questions.length + ' câu hỏi')",
       "el('button', 'fold')",
+      "el('button', 'send', busy ? 'Đang lưu…' : 'Gửi')",
       "el('button', 'earlier', 'Xem các bước trước')",
       "el('button', 'fold')",
     ])
     // The one other thing to press is no <button>: a card that a text names, which opens it.
     expect(js.match(/'role', 'button'/g)).toHaveLength(1)
-    // A question to the owner is only shown; it is answered in Orca.
-    expect(html + js).not.toMatch(/Giao việc|Làm đi|Để sau|Đã bật|Gửi trả lời|Chọn câu này/)
+    // A question gets buttons only where the server says that it can be answered here, and nothing can be written into an answer.
+    expect(js).toContain('...(item.ask ? askNodes(')
+    expect(js.match(/el\('input'\)|input\.type = '\w+'/g)).toEqual(["el('input')", "input.type = 'radio'"])
+    expect(html + js).not.toMatch(/contenteditable|textarea|Giao việc|Để sau/i)
     // A run of a tool on another machine is only shown too: nothing approves, rejects, runs or stops one.
     expect(html + js).not.toMatch(/Duyệt lượt|Trả lại lượt|Chạy lại|Dừng lượt|Huỷ lượt/)
   })

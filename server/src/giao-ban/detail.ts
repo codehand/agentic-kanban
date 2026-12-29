@@ -122,8 +122,12 @@ export interface ItemDetail {
   description: string | null
   /** What a report says, when it stands in the bot's comment. Not given when the description says it already. */
   report: string | null
-  /** What the item asks its owner now; null when it asks nothing. */
-  question: { context: string | null; questions: SourceAsk[] } | null
+  /**
+   * What the item asks its owner now; null when it asks nothing. `id` is that
+   * of the question (ItemAsk): the page puts buttons only beside the question
+   * they answer. null when the history does not show it.
+   */
+  question: { id: string | null; context: string | null; questions: SourceAsk[] } | null
   wait: { text: string; at: number | null } | null
   /** When the bot looks at the item again by itself: the soonest time that is still ahead, else null. */
   wakesAt: number | null
@@ -214,7 +218,7 @@ function openQuestion(detail: SourceDetail): ItemDetail['question'] {
   if (!detail.asks) return null
   const answered = new Set(detail.events.flatMap((event) => (event.answers === null ? [] : [event.answers])))
   const asked = [...detail.events].reverse().find((event) => event.ask !== null && !answered.has(event.id))
-  return asked?.ask ?? { context: detail.questionLine, questions: [] }
+  return asked ? { id: asked.id, ...asked.ask! } : { id: null, context: detail.questionLine, questions: [] }
 }
 
 /**

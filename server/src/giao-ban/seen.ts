@@ -1,8 +1,8 @@
 /**
- * seen.ts — which reports the owner has seen: the only thing the board writes.
+ * seen.ts — which reports the owner has seen.
  *
  * Orca lets only the bot that owns a card write to it, so the board does not
- * tell Orca. It keeps a file of its own, one per port, for the user alone:
+ * tell Orca. It keeps a file of its own (kept-file.ts):
  *
  *   {"version":1,"seen":[{"uid":"…","machine":null,"at":<ms>,"closed":true}]}
  *
@@ -10,23 +10,13 @@
  * Mac), when it was seen, and `closed` once Orca has closed the card. Nothing
  * else: no title, no text.
  *
- *   - The file is the truth. It is read again before every change, written
- *     whole under another name and then put in place. Nothing counts as seen
- *     before it is on the disk.
- *   - A file that is there and cannot be used is never written over. The board
- *     goes on with what it knew, says so, and saves nothing until the file is
- *     usable again (or gone): it looks at every round.
  *   - What a round finds out (closed, not a report any more, gone) holds at
  *     once, also when it cannot be written. It is then written later.
  *   - An entry goes only when its card was really read. A card counts as gone
  *     when it is missing in two rounds in a row in which every bot of its
  *     machine was read, with a new list of bots for each.
- *
- * Reading and writing are synchronous: the file is small, and two presses can
- * never come between each other.
  */
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { createKeptFile, keptIn, type FileProblem } from './kept-file.js'
 
 export interface SeenEntry {
   uid: string
@@ -38,9 +28,6 @@ export interface SeenEntry {
   closed: boolean
 }
 
-/** unreadable — the file is there and cannot be used; unwritable — a change could not be put on the disk. */
-export type SeenProblem = 'unreadable' | 'unwritable'
-
 /**
  * What a read says of a card: still a report nobody answers for; closed in
  * the last 24 hours; or anything else (it asks something now, it is at work
@@ -51,7 +38,7 @@ export type CardFact = 'report' | 'closed' | 'other'
 export interface Seen {
   get(machine: string | null, uid: string): SeenEntry | undefined
   list(): SeenEntry[]
-  problem(): SeenProblem | null
+  problem(): FileProblem | null
   /** Put a card down as seen at `at`, or with null as not seen. False when that is not on the disk. */
   mark(machine: string | null, uid: string, at: number | null): boolean
   /** The cards of one bot were read. */
@@ -63,9 +50,9 @@ export interface Seen {
   endRound(machine: string | null, found: Set<string> | null, roster: number): void
 }
 
-/** The file a board on `port` keeps the seen reports in, beside its numbers of runs (runs.ts). */
+/** The file a board on `port` keeps the seen reports in. */
 export function seenFileOf(home: string, port: number): string {
-  return join(home, 'Library', 'Application Support', 'giao-ban', `seen-${port}.json`)
+  return keptIn(home, `seen-${port}.json`)
 }
 
 type Entries = Map<string, SeenEntry>
@@ -102,50 +89,13 @@ function textOf(entries: Entries): string {
 export function createSeen(opts: {
   file: string
   /** Called when the file stops or starts being usable. */
-  onChange?: (problem: SeenProblem | null) => void
+  onChange?: (problem: FileProblem | null) => void
 }): Seen {
-  const { file } = opts
-  let entries: Entries = new Map()
-  let problem: SeenProblem | null = null
+  const kept = createKeptFile<Entries>({ ...opts, empty: () => new Map(), parse, textOf })
   /** What was found out and is not on the disk yet. */
   const pending = new Map<string, 'drop' | 'close'>()
   /** Cards that were missing in the last whole round, with the list of bots of that round. */
   const missing = new Map<string, number>()
-
-  function load(): Entries {
-    let text: string
-    try {
-      text = readFileSync(file, 'utf8')
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return new Map()
-      throw err
-    }
-    return parse(text)
-  }
-
-  function write(text: string): void {
-    const half = `${file}.${process.pid}.tmp`
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    rmSync(half, { force: true })
-    try {
-      const fd = openSync(half, 'wx', 0o600)
-      try {
-        writeFileSync(fd, text)
-        fsyncSync(fd)
-      } finally {
-        closeSync(fd)
-      }
-      renameSync(half, file)
-    } catch (err) {
-      rmSync(half, { force: true })
-      throw err
-    }
-  }
-
-  function setProblem(next: SeenProblem | null): void {
-    if (next !== problem) opts.onChange?.(next)
-    problem = next
-  }
 
   function settle(into: Entries): void {
     for (const [key, what] of pending) {
@@ -155,46 +105,29 @@ export function createSeen(opts: {
     }
   }
 
-  /** Take what the file holds, change it, and put it back when that is something else. False: nothing was saved. */
+  /** Change the file, with what was found out before. False: nothing was saved. */
   function change(edit: (entries: Entries) => void = () => {}): boolean {
-    let next: Entries
-    try {
-      next = load()
-    } catch {
-      setProblem('unreadable')
-      return false
-    }
-    const before = textOf(next)
-    settle(next)
-    edit(next)
-    const after = textOf(next)
-    try {
-      if (after !== before) write(after)
-    } catch {
-      setProblem('unwritable')
-      return false
-    }
-    entries = next
-    pending.clear()
-    setProblem(null)
-    return true
+    const saved = kept.change((entries) => {
+      settle(entries)
+      edit(entries)
+    })
+    if (saved) pending.clear()
+    return saved
   }
 
   /** Something was found out: it holds now, and goes to the disk when that works. */
   function found(facts: [string, 'drop' | 'close'][]): void {
     for (const [key, what] of facts) pending.set(key, what)
-    settle(entries)
+    settle(kept.value())
     change()
   }
 
-  const ofMachine = (machine: string | null) => [...entries].filter(([, entry]) => entry.machine === machine)
-
-  change()
+  const ofMachine = (machine: string | null) => [...kept.value()].filter(([, entry]) => entry.machine === machine)
 
   return {
-    get: (machine, uid) => entries.get(keyOf(machine, uid)),
-    list: () => [...entries.values()],
-    problem: () => problem,
+    get: (machine, uid) => kept.value().get(keyOf(machine, uid)),
+    list: () => [...kept.value().values()],
+    problem: kept.problem,
 
     mark(machine, uid, at) {
       const key = keyOf(machine, uid)

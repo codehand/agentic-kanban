@@ -1,7 +1,8 @@
 /**
  * main.ts — entry point of the Giao ban board: a page that shows the work items
- * of every Orca bot, on this Mac only. It changes nothing in Orca; the one thing
- * it writes for its reader is which reports they have seen (seen.ts).
+ * of every Orca bot, on this Mac only. It changes nothing in Orca; what
+ * it writes for its reader is which reports they have seen (seen.ts) and what
+ * they have answered (answers.ts).
  *
  * A process of its own, apart from the Task Hub (index.ts): it has no
  * database and loads none of the hub's code, so nothing the board reads can
@@ -24,10 +25,12 @@
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { logger } from '../logger.js'
+import { answersFileOf, createAnswers } from './answers.js'
 import { createBoard } from './board.js'
 import { createDetail } from './detail.js'
 import { attachmentsOf, createFiles } from './files.js'
 import { parseExtraHosts, startBoardServer } from './http.js'
+import type { FileProblem } from './kept-file.js'
 import { createOrcaSource } from './orca-source.js'
 import { createProjects } from './projects.js'
 import { createRuns, keepFileOf, keptFrom } from './runs.js'
@@ -47,17 +50,20 @@ const projects = createProjects({
     else logger.warn({ what: 'table of projects', reason }, 'not read; the board keeps the last table')
   },
 })
-// Which reports the owner has seen. Only the kind of a problem is logged, never a card.
-const seen = createSeen({
-  file: seenFileOf(homedir(), port),
-  onChange: (problem) => {
-    if (problem === null) logger.info({ what: 'seen reports' }, 'usable again')
-    else logger.warn({ what: 'seen reports', problem }, 'the file cannot be used; nothing is saved until it can')
+// Which reports the owner has seen, and what they have answered. Only the kind of a problem is logged, never a card.
+const kept = (what: string, file: string) => ({
+  file,
+  onChange: (problem: FileProblem | null) => {
+    if (problem === null) logger.info({ what }, 'usable again')
+    else logger.warn({ what, problem }, 'the file cannot be used; nothing is saved until it can')
   },
 })
+const seen = createSeen(kept('seen reports', seenFileOf(homedir(), port)))
+const answers = createAnswers(kept('answers', answersFileOf(homedir(), port)))
 const board = createBoard({
   source,
   seen,
+  answers,
   projects,
   automations: source,
   onChange: (what, error) => {
@@ -104,6 +110,7 @@ try {
     snapshot: board.snapshot,
     detail,
     seen: { cards: board.seenCards, mark: board.mark },
+    answers: { given: board.givenAnswers, answer: board.answer },
     extraHosts,
   })
   const also = extraHosts.length > 0 ? { extraHosts } : {}
