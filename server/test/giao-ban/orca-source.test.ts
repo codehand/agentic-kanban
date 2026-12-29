@@ -610,6 +610,46 @@ describe('what an item waits for', () => {
     })
   })
 
+  it('a report: it needs its owner, is done when they press "Đã xem", and asks nothing', async () => {
+    const TEXT = 'Đã đo xong sáu luống. Đợt sau ngày 3/1.'
+    const said = { eventId: 'e-7', text: TEXT, gist: 'Đã đo xong sáu luống.' }
+    const decision = { question: 'Đo tiếp chứ?', replies: [{ label: 'Có', recommended: true }] }
+    const cases: [string, boolean, Record<string, unknown>][] = [
+      // What stands in `question`.
+      ['no question', true, { question: null }],
+      ['a comment, no decisions', true, { question: said }],
+      ['a comment, an empty list', true, { question: { ...said, decisions: [] } }],
+      ['one decision', false, { question: { ...said, decisions: [decision] } }],
+      ['a decision without replies', false, { question: { ...said, decisions: [{ question: 'Đo tiếp chứ?', replies: [] }] } }],
+      ['decisions that are an object', false, { question: { ...said, decisions: {} } }],
+      ['decisions that are null', false, { question: { ...said, decisions: null } }],
+      ['decisions that are a text', false, { question: { ...said, decisions: '' } }],
+      ['answered in part', false, { question: { ...said, partiallyAnswered: true } }],
+      ['answered in part, an empty list', false, { question: { ...said, decisions: [], partiallyAnswered: true } }],
+      ['a question that is a text', false, { question: TEXT }],
+      ['a question that is a list', false, { question: [] }],
+      ['the field is not there', false, { question: undefined }],
+      // What "done" means: trimmed, without a last full stop, upper and lower case alike.
+      ['with a full stop', true, { doneMeans: 'Chủ bấm Đã xem.' }],
+      ['with spaces, other case', true, { doneMeans: '  CHỦ BẤM đã xem.\n' }],
+      ['with more words', false, { doneMeans: 'Chủ bấm Đã xem và trả lời' }],
+      ['two full stops', false, { doneMeans: 'Chủ bấm Đã xem..' }],
+      ['without the marks', false, { doneMeans: 'Chu bam Da xem' }],
+      ['two spaces inside', false, { doneMeans: 'Chủ bấm  Đã xem' }],
+      ['none', false, { doneMeans: null }],
+      // The status.
+      ...['planned', 'in_progress', 'waiting', 'done', 'canceled'].map((status): [string, boolean, Record<string, unknown>] => [status, false, { status, closedAt: status === 'done' ? 5 : null }]),
+    ]
+    const rows = cases.map(([uid, , over]) => item({ uid, status: 'needs_you', doneMeans: 'Chủ bấm Đã xem', question: null, ...over }))
+    start({ bots: [{ id: 'bot-1', name: 'Mai' }], items: { '|Mai': rows } })
+    const got = await source.listItems(MAI, 0)
+    expect(Object.fromEntries(got.map((one) => [one.id, one.report]))).toEqual(Object.fromEntries(cases.map(([uid, report]) => [uid, report])))
+    // The dates a report tells of are no dates of the card; those of a question are.
+    const note = (uid: string) => got.find((one) => one.id === uid)!.note
+    expect([note('a comment, no decisions'), note('one decision')]).toEqual([null, TEXT])
+    expect(got.find((one) => one.id === 'a comment, no decisions')!.line).toBe('Đã đo xong sáu luống.')
+  })
+
   it('of an automation the id and when it runs, and nothing else', async () => {
     start({
       bots: [],

@@ -9,11 +9,11 @@
  *    that is not a list of plain host names is an error;
  *  - a request that came through Tailscale Funnel gets no data, whatever its Host;
  *  - no cross-origin allowance header, whatever the request sends;
- *  - read only: GET and HEAD, nothing else;
+ *  - read only: GET and HEAD, nothing else (the one exception is in seen.test.ts);
  *  - the page and its two assets are served, and nothing else from the disk;
  *  - the page loads nothing from another host, shows text only as text, makes
- *    no request but the three reads of its own data, and has no button that
- *    would change anything;
+ *    no request but the reads of its own data and the one that says a report
+ *    was seen, and has no other button that would change anything;
  *  - its colours are those of design-system/theme.css.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
@@ -39,6 +39,7 @@ const snapshot: BoardSnapshot = {
   unknownStatus: 0,
   projects: { names: [], unread: null },
   waiting: { somebody: [{ bot: '["","bot-1"]', id: 'item-1' }], day: [] },
+  seenProblem: null,
   bots: [
     {
       key: '["","bot-1"]',
@@ -48,7 +49,7 @@ const snapshot: BoardSnapshot = {
       readAt: 1_800_000_000_000,
       stale: false,
       error: null,
-      items: [{ id: 'item-1', number: 54, title: SECRET_TITLE, status: 'waiting', line: 'Đợi bản dựng', project: null, belongsTo: null, waitsFor: 'somebody', next: null, due: null, at: 1 }],
+      items: [{ id: 'item-1', number: 54, title: SECRET_TITLE, status: 'waiting', line: 'Đợi bản dựng', project: null, belongsTo: null, waitsFor: 'somebody', next: null, due: null, report: false, seen: null, at: 1 }],
     },
   ],
 }
@@ -441,17 +442,19 @@ describe('the page', () => {
     expect(js).toContain('textContent')
   })
 
-  it('makes three kinds of request, all of them reads of its own data', () => {
+  it('makes four kinds of request to its own server: three reads, and the one that says a report was seen', () => {
     expect(js.match(/fetch\([^,)]*/g)).toEqual([
+      "fetch('/api/mark'",
       "fetch('/api/worker?' + query",
       "fetch('/api/item?' + new URLSearchParams({ bot: mine.bot",
       "fetch('/api/board'",
     ])
-    expect(js).not.toMatch(/XMLHttpRequest|sendBeacon|WebSocket|EventSource|method\s*:|\.submit\(|<form/)
+    expect(js.match(/method\s*:\s*\S+/g)).toEqual(["method: 'POST',"])
+    expect(js).not.toMatch(/XMLHttpRequest|sendBeacon|WebSocket|EventSource|\.submit\(|<form/)
     expect(html).not.toMatch(/<form|<input|<textarea|<a\s/)
   })
 
-  it('has no button that would change anything: they switch the view, and open, fold and close what is shown', () => {
+  it('has one button that changes something, "Đã xem" with its way back; the others switch the view, and open, fold and close what is shown', () => {
     expect(html.match(/<button\b[^>]*>[^<]*/g)).toEqual([
       '<button type="button" id="view-status" aria-pressed="true">Theo trạng thái',
       '<button type="button" id="view-bot" aria-pressed="false">Theo bot',
@@ -460,7 +463,11 @@ describe('the page', () => {
       '<button type="button" role="tab" id="tab-runs" aria-controls="panel-runs" aria-selected="false" tabindex="-1" hidden>',
       '<button type="button" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="true">Lịch sử',
       '<button type="button" role="tab" id="tab-tools" aria-controls="panel-tools" aria-selected="false" tabindex="-1">Công cụ',
+      '<button type="button" id="toast-button" hidden>',
     ])
+    // Only a report gets the button, on its card and in its detail.
+    expect(js.match(/markButton\(/g)).toHaveLength(3)
+    expect(js).toContain("item.report ? [markButton(")
     // The buttons the script adds: a card's title opens it, a long column or text opens and
     // closes, a row of a list (by bot, by project) opens and closes, and so do all rows of
     // it, a worker's earlier steps are shown, and the earlier rounds of a run open and close.
@@ -469,6 +476,7 @@ describe('the page', () => {
       "el('button', 'more')",
       "el('button', 'row')",
       "el('button', 'all')",
+      "el('button', className, words)",
       "el('button', 'fold')",
       "el('button', 'earlier', 'Xem các bước trước')",
       "el('button', 'fold')",

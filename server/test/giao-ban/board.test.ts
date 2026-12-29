@@ -738,7 +738,7 @@ describe('the project of every item', () => {
       })
       // Of an item exactly these fields, and of a worker nothing: not its handle, not where it runs.
       for (const one of answer.bots.flatMap((b) => b.items)) {
-        expect(Object.keys(one).sort()).toEqual(['at', 'belongsTo', 'due', 'id', 'line', 'next', 'number', 'project', 'status', 'title', 'waitsFor'])
+        expect(Object.keys(one).sort()).toEqual(['at', 'belongsTo', 'due', 'id', 'line', 'next', 'number', 'project', 'report', 'seen', 'status', 'title', 'waitsFor'])
       }
       for (const never of ['ctx_a1', 'nguoi-dung-bia', 'orca/workspaces', 'nhanh-thu', '11111111-1111']) expect(text).not.toContain(never)
     } finally {

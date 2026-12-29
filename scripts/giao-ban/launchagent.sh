@@ -75,7 +75,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/$LABEL.log"
 DOMAIN="gui/$(id -u)"
-RUNS_KEPT="$HOME/Library/Application Support/giao-ban" # where a board keeps the last numbers of runs (runs.ts)
+RUNS_KEPT="$HOME/Library/Application Support/giao-ban" # where a board keeps the last numbers of runs (runs.ts) and the reports that were seen (seen.ts)
 NODE_BIN="${NODE:-$(command -v node || true)}"
 
 [ "$(uname)" = "Darwin" ] || { echo "This script is for macOS (launchd)." >&2; exit 1; }
@@ -656,6 +656,7 @@ remove() {
   rm -f "$PLIST" "$LOG"
   forget_runs "$PORT"
   echo "The Giao ban board is removed: no LaunchAgent, no log. The checkout itself is untouched."
+  [ ! -e "$RUNS_KEPT/seen-$PORT.json" ] || echo "The list of the reports you have seen stays: $RUNS_KEPT/seen-$PORT.json"
   [ -z "${CLOSED:-}" ] || echo "Its address in your tailnet is closed too."
   [ -z "$left" ] || left_behind phone-off
   old_note

@@ -291,6 +291,7 @@ describe('what is taken out of an item', () => {
       description: 'Bộ lọc ở đầu trang công thức.',
       asks: true,
       questionLine: 'Nút lọc màu gì?',
+      report: null,
       wait: { text: 'Đợi bản dựng đêm nay', at: 1_700_000_100_000 },
       // Every timer that is on, in the order of the links; which one is shown is chosen when the page asks.
       wakes: [1_700_000_900_000, 1_700_000_200_000],
@@ -391,6 +392,18 @@ describe('what is taken out of an item', () => {
     }
   })
 
+  it('a report in the comment is given whole and is no question; a card that asks has none', async () => {
+    const body = `# Kết quả\n${'Luống này đủ ẩm. '.repeat(200)}\nHết, khoá ${token('baocao')}`
+    const report = (uid: string, over: Record<string, unknown> = {}) =>
+      item({ uid, status: 'needs_you', doneMeans: 'Chủ bấm Đã xem', question: { eventId: 'e1', text: body, gist: 'Kết quả', ...over } })
+    const src = start({ items: { '|Mai': [report('a'), report('b', { decisions: [{ question: 'Đo tiếp chứ?', replies: [] }] }), report('c', { text: '' })] } })
+    const [a, b, c] = await Promise.all(['a', 'b', 'c'].map((uid) => src.showItem(MAI, uid)))
+    expect(a!.asks).toBe(false)
+    expect(a!.report).toMatch(/^# Kết quả\nLuống này[^]*Hết, khoá \[đã che\]$/)
+    expect([b!.asks, b!.report]).toEqual([true, null])
+    expect([c!.asks, c!.report]).toEqual([false, null])
+  })
+
   it('a plain item: no question, no wait, no links, no history', async () => {
     const src = start({ items: { '|Mai': [item({ uid: 'item-a', description: '  ', doneMeans: 'Xong khi có kết quả' })] } })
     expect(await src.showItem(MAI, 'item-a')).toEqual({
@@ -398,6 +411,7 @@ describe('what is taken out of an item', () => {
       description: null,
       asks: false,
       questionLine: null,
+      report: null,
       wait: null,
       wakes: [],
       prs: [],

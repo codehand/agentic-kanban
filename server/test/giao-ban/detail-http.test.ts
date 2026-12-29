@@ -97,7 +97,7 @@ beforeAll(async () => {
               state: 'working',
               settledAt: null,
               title: `Nhiệm vụ ${SECRET.spec}`,
-              report: { subject: 'Xong', body: `Báo cáo ${SECRET.report}` },
+              report: { subject: 'Xong', body: `Báo lại ${SECRET.report}` },
               pr: { ref: 'ban-be/so-tay#12', number: 12, url: 'https://example.org/ban-be/so-tay/pull/12', state: 'open', checks: 'success', review: null, title: 'Thêm bộ lọc', worktreeId: 'worktree-rieng-1' },
             }),
             workerLink('ctx_gone'),
@@ -335,7 +335,7 @@ describe('what is inside an item, over HTTP', () => {
       expect([where, everything.includes(secret.slice(4, 24))]).toEqual([where, false])
     }
     for (const word of PRIVATE) expect([word, everything.includes(word)]).toEqual([word, false])
-    for (const word of ['curl -H', 'export KHOA', 'HTTP 200', 'Nhiệm vụ', 'Tôi sẽ dùng', 'Báo cáo', 'Thông báo', 'man-hinh.png', 'Orca từ chối']) {
+    for (const word of ['curl -H', 'export KHOA', 'HTTP 200', 'Nhiệm vụ', 'Tôi sẽ dùng', 'Báo lại', 'Thông báo', 'man-hinh.png', 'Orca từ chối']) {
       expect([word, everything.includes(word)]).toEqual([word, false])
     }
     // The refusals were reported, as a kind and Orca's word for it.
