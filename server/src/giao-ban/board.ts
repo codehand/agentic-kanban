@@ -27,9 +27,15 @@
  * For what a waiting item waits for (waits.ts) the automations of a machine
  * are read in the same way: after a round, never as a part of it. A read that
  * fails keeps the last answer.
+ *
+ * A report (a card its owner only has to see) that the owner has marked as
+ * seen is done for the board, from the moment of the press on, whatever Orca
+ * says of it. What is marked is kept in seen.ts; what a round learns about
+ * those cards is told there, and never a read that failed.
  */
 import type { Moment } from './dates.js'
 import type { Projects } from './projects.js'
+import type { CardFact, Seen, SeenProblem } from './seen.js'
 import {
   SourceError,
   type AutomationSource,
@@ -70,9 +76,29 @@ export interface BoardItem {
   next: Moment | null
   /** Until when it has to be done, from its title or its note; null when they name no such date ahead, and for a done item. */
   due: Moment | null
-  /** When it was closed (done) or last changed (open), ms since the epoch. */
+  /** True for a report the owner has not seen: it needs them, but only to press "Đã xem". */
+  report: boolean
+  /** Set when the owner has marked it as seen: whether that can still be taken back (Orca has not closed it). */
+  seen: { undo: boolean } | null
+  /** When it was closed or seen (done) or last changed (open), ms since the epoch. */
   at: number
 }
+
+/** A card marked as seen that Orca has not closed yet, for the bots (GET /api/seen). */
+export interface SeenCard {
+  uid: string
+  number: number | null
+  /** Name of the other machine; null for this Mac. */
+  machine: string | null
+  at: number
+}
+
+/**
+ * How a press ended: saved (or it was so already); no such card here; a card
+ * for which it does not hold (no report, or for the way back not seen or
+ * closed by Orca); not on the disk.
+ */
+export type MarkResult = 'saved' | 'unknown' | 'refused' | 'not-saved'
 
 export interface BoardBot {
   /** Identity: machine + bot id. */
@@ -121,6 +147,8 @@ export interface BoardSnapshot {
    * nearest next date first, those without one last, then the newest change.
    */
   waiting: Record<WaitsFor, ItemRef[]>
+  /** Why reports cannot be marked as seen now (seen.ts); null when they can. */
+  seenProblem: SeenProblem | null
   bots: BoardBot[]
 }
 
@@ -162,6 +190,10 @@ export interface Board {
    * ever read for an item found here.
    */
   find(botKey: string, itemId: string): { bot: SourceBot; names: Map<string, string> } | null
+  /** The owner has seen a report (`seen`), or takes that back. */
+  mark(botKey: string, itemId: string, seen: boolean): MarkResult
+  /** The cards marked as seen that Orca still has open, also those that have left the board. */
+  seenCards(): SeenCard[]
 }
 
 function reasonOf(err: unknown): SourceFailure {
@@ -240,12 +272,19 @@ function closedLongAgo(item: SourceItem, at: number): boolean {
   return item.status === 'done' && (item.closedAt === null || item.closedAt <= at - DONE_WINDOW_MS)
 }
 
+/** What a read says of an item to the list of seen reports. */
+function factOf(item: SourceItem, at: number): CardFact {
+  return item.report ? 'report' : item.status === 'done' && !closedLongAgo(item, at) ? 'closed' : 'other'
+}
+
 export function createBoard(opts: {
   source: BoardSource
   /** Which project an item belongs to. Without it no item has one. */
   projects?: Projects
   /** Which wake-ups only watch something. Without it, or before it is read, every one that no event starts is a date. */
   automations?: AutomationSource
+  /** Which reports the owner has seen. Without it a report is a card like any other that needs the owner. */
+  seen?: Seen
   pollMs?: number
   /**
    * A bot whose last good read is older than this is shown as old even
@@ -267,6 +306,7 @@ export function createBoard(opts: {
   const automations = new Map<string, Automations>() // machine → its automations
   let rosterLoop: Loop | null = null
   let rosterReadAt: number | null = null
+  let rosterReads = 0 // tells one read of the list from another
   let rosterError: SourceFailure | null = null
   let away: string[] = []
   let stopped = true
@@ -302,6 +342,22 @@ export function createBoard(opts: {
     }
   }
 
+  /**
+   * How the board shows an item: its status, since when, and whether it was
+   * marked as seen. null for one it does not show: a status it does not know,
+   * or done more than 24 hours ago. A seen report counts from the press on,
+   * also after Orca has closed it.
+   */
+  function shownAs(bot: SourceBot, item: SourceItem, at: number): Pick<BoardItem, 'status' | 'seen' | 'at'> | null {
+    const status = STATUSES.find((s) => s === item.status)
+    const entry = opts.seen?.get(bot.machine?.on ?? null, item.id)
+    if (entry && (entry.closed ? status === 'done' : item.report)) {
+      return entry.at <= at - DONE_WINDOW_MS ? null : { status: 'done', seen: { undo: !entry.closed }, at: entry.at }
+    }
+    if (!status || closedLongAgo(item, at)) return null
+    return { status, seen: null, at: status === 'done' ? item.closedAt! : item.updatedAt }
+  }
+
   function report(what: string, before: SourceFailure | null, err: unknown): void {
     const after = err === null ? null : reasonOf(err)
     if (after !== before) opts.onChange?.(what, err)
@@ -330,7 +386,8 @@ export function createBoard(opts: {
 
   async function readMachine(machine: string): Promise<void> {
     const states = [...bots.values()].filter((s) => machineOf(s.bot) === machine)
-    let read = false
+    const found = new Set<string>()
+    let [read, whole] = [false, true]
     for (const state of states) {
       if (stopped) return
       try {
@@ -340,17 +397,25 @@ export function createBoard(opts: {
         state.readAt = now()
         state.error = null
         read = true
+        items.forEach((item) => found.add(item.id))
+        opts.seen?.learn(state.bot.machine?.on ?? null, new Map(items.map((item) => [item.id, factOf(item, now())])))
       } catch (err) {
         if (stopped) return // the read was cut off by the shutdown, not by a failure
         report(`items of ${state.bot.name}`, state.error, err)
         state.error = reasonOf(err)
+        whole = false
       }
+    }
+    if (states.length > 0) {
+      opts.seen?.endRound(states[0]!.bot.machine?.on ?? null, whole ? found : null, rosterReads)
     }
     // Where the workers of the items on the board run, for the view by project. Only started
     // here: the round does not wait for it, and a machine that gave no answer is not asked.
     if (read) {
-      const onBoard = (item: SourceItem) => STATUSES.some((s) => s === item.status) && !closedLongAgo(item, now())
-      opts.projects?.learn(states[0]!.bot.machine, states.flatMap((state) => state.items.filter(onBoard)))
+      opts.projects?.learn(
+        states[0]!.bot.machine,
+        states.flatMap((state) => state.items.filter((item) => shownAs(state.bot, item, now()) !== null)),
+      )
       void readAutomations(states[0]!.bot.machine)
     }
   }
@@ -368,6 +433,7 @@ export function createBoard(opts: {
     if (stopped) return
     report('bot list', rosterError, null)
     rosterReadAt = now()
+    rosterReads++
     rosterError = null
     away = roster.away
 
@@ -417,22 +483,23 @@ export function createBoard(opts: {
       const { bot } = state
       const items: BoardItem[] = []
       for (const item of state.items) {
-        const status = STATUSES.find((s) => s === item.status)
-        if (!status) {
-          if (item.status !== 'canceled') unknownStatus++
+        const as = shownAs(bot, item, at)
+        if (!as) {
+          if (item.status !== 'canceled' && !STATUSES.some((s) => s === item.status)) unknownStatus++
           continue
         }
-        if (closedLongAgo(item, at)) continue
         const made: BoardItem = {
           id: item.id,
           number: item.number,
           title: item.title,
-          status,
+          status: as.status,
           line: item.line,
           project: item.project,
           belongsTo: null,
-          ...waitOf(status, item, automations.get(machineOf(bot))?.watching ?? null, at),
-          at: status === 'done' ? item.closedAt! : item.updatedAt,
+          ...waitOf(as.status, item, automations.get(machineOf(bot))?.watching ?? null, at),
+          report: opts.seen !== undefined && item.report && as.seen === null,
+          seen: as.seen,
+          at: as.at,
         }
         items.push(made)
         shown.push({ made, machine: bot.machine, item })
@@ -481,6 +548,7 @@ export function createBoard(opts: {
       unknownStatus,
       projects: { names: placed.names, unread: placed.unread },
       waiting: { somebody: group('somebody'), day: group('day') },
+      seenProblem: opts.seen?.problem() ?? null,
       bots: out,
     }
   }
@@ -501,9 +569,31 @@ export function createBoard(opts: {
     find(botKey, itemId) {
       const state = bots.get(botKey)
       const item = state?.items.find((i) => i.id === itemId)
-      if (!state || !item || !STATUSES.some((s) => s === item.status) || closedLongAgo(item, now())) return null
+      if (!state || !item || !shownAs(state.bot, item, now())) return null
       const sameMachine = [...bots.values()].filter((other) => machineOf(other.bot) === machineOf(state.bot))
       return { bot: state.bot, names: new Map(sameMachine.map((other) => [other.bot.id, other.bot.name])) }
+    },
+    mark(botKey, itemId, wanted) {
+      const state = bots.get(botKey)
+      const item = state?.items.find((i) => i.id === itemId)
+      if (!opts.seen || !state || !item) return 'unknown'
+      const machine = state.bot.machine?.on ?? null
+      const entry = opts.seen.get(machine, itemId)
+      if (!item.report || (!wanted && !entry)) return 'refused'
+      if (wanted && entry) return shownAs(state.bot, item, now()) ? 'saved' : 'unknown' // seen already: the first time stays
+      return opts.seen.mark(machine, itemId, wanted ? now() : null) ? 'saved' : 'not-saved'
+    },
+    seenCards() {
+      return (opts.seen?.list() ?? []).flatMap((entry): SeenCard[] => {
+        // One that was not read since the board started is left out: Orca may have closed it, or opened it again.
+        for (const { bot, items } of bots.values()) {
+          const item = (bot.machine?.on ?? null) === entry.machine && items.find((i) => i.id === entry.uid)
+          if (item && item.report && !entry.closed) {
+            return [{ uid: entry.uid, number: item.number, machine: bot.machine?.name ?? null, at: entry.at }]
+          }
+        }
+        return []
+      })
     },
   }
 }

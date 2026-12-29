@@ -1,6 +1,7 @@
 /**
- * main.ts — entry point of the Giao ban board: a read-only page that shows the
- * work items of every Orca bot, on this Mac only.
+ * main.ts — entry point of the Giao ban board: a page that shows the work items
+ * of every Orca bot, on this Mac only. It changes nothing in Orca; the one thing
+ * it writes for its reader is which reports they have seen (seen.ts).
  *
  * A process of its own, apart from the Task Hub (index.ts): it has no
  * database and loads none of the hub's code, so nothing the board reads can
@@ -30,6 +31,7 @@ import { createOrcaSource } from './orca-source.js'
 import { createProjects } from './projects.js'
 import { createRuns, keepFileOf, keptFrom } from './runs.js'
 import { parseRunsUrl, readRuns } from './runs-source.js'
+import { createSeen, seenFileOf } from './seen.js'
 
 const port = Number(process.env.GIAO_BAN_PORT ?? 4780)
 
@@ -44,8 +46,17 @@ const projects = createProjects({
     else logger.warn({ what: 'table of projects', reason }, 'not read; the board keeps the last table')
   },
 })
+// Which reports the owner has seen. Only the kind of a problem is logged, never a card.
+const seen = createSeen({
+  file: seenFileOf(homedir(), port),
+  onChange: (problem) => {
+    if (problem === null) logger.info({ what: 'seen reports' }, 'usable again')
+    else logger.warn({ what: 'seen reports', problem }, 'the file cannot be used; nothing is saved until it can')
+  },
+})
 const board = createBoard({
   source,
+  seen,
   projects,
   automations: source,
   onChange: (what, error) => {
@@ -90,6 +101,7 @@ try {
     webDir: resolve(process.cwd(), 'giao-ban'),
     snapshot: board.snapshot,
     detail,
+    seen: { cards: board.seenCards, mark: board.mark },
     extraHosts,
   })
   const also = extraHosts.length > 0 ? { extraHosts } : {}

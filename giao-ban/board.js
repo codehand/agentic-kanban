@@ -1,8 +1,9 @@
 /* Giao ban board — draws what GET /api/board returns and, for the card that
  * is open, what GET /api/item and GET /api/worker return.
  *
- * Read only: those three GETs, to its own server, are the only requests this
- * page ever makes. Text that comes from an item, a bot, a machine or a
+ * Those three GETs and one POST, to its own server, are the only requests this
+ * page ever makes. The POST says that the owner has seen a report, or takes
+ * that back; nothing else can be changed here. Text that comes from an item, a bot, a machine or a
  * worker's log is always put in the page as text, never as HTML; an http or
  * https address in it becomes a link, and nothing else does. Three marks of
  * Markdown are shown in such a text (bold, code, a link with its words), as
@@ -28,11 +29,12 @@
     ['needs_you', 'Cần bạn'], ['in_progress', 'Đang làm'], ['somebody', 'Đợi người'],
     ['day', 'Đợi ngày'], ['planned', 'Sắp làm'], ['done', 'Xong'],
   ];
-  const KIND_ORDER = COUNTS.map(([kind]) => kind);
+  // A report has no count of its own there: how many there are stands beside the nearest date.
+  const KIND_ORDER = ['needs_you', 'report', ...COUNTS.slice(1).map(([kind]) => kind)];
   // 'waiting' is what the history of an item says; an item that waits now is one of the two after it.
   const LABELS = {
     planned: 'Sắp làm', in_progress: 'Đang làm', waiting: 'Đang đợi', somebody: 'Đợi người khác', day: 'Đợi đến ngày',
-    needs_you: 'Cần bạn', done: 'Xong 24 giờ',
+    needs_you: 'Cần bạn', report: 'Báo cáo chưa xem', done: 'Xong 24 giờ',
   };
   const NO_PROJECT = 'Chưa có project';
   const phone = matchMedia('(max-width: 640px)'); // the phone width of board.css
@@ -115,7 +117,7 @@
   }
 
   function dot(kind) {
-    const node = el('span', kind === 'day' ? 'dot ring' : 'dot');
+    const node = el('span', kind === 'day' || kind === 'report' ? 'dot ring' : 'dot');
     node.dataset.status = kind;
     return node;
   }
@@ -142,8 +144,8 @@
     return node;
   }
 
-  /** Which column an item stands in: its status, and for a waiting one what it waits for. */
-  const kindOf = (item) => (item.status === 'waiting' ? item.waitsFor || 'somebody' : item.status);
+  /** Which column an item stands in: its status, and for a waiting one what it waits for. A report is told from what must be answered. */
+  const kindOf = (item) => (item.status === 'waiting' ? item.waitsFor || 'somebody' : item.report ? 'report' : item.status);
 
   /** The nearer next date first, those without one last, then the newest change. */
   const byDate = (a, b) => {
@@ -176,7 +178,8 @@
   }
 
   const twoLines = (item) => (item.line ? [el('p', 'line two', item.line)] : []);
-  const labelOf = (item) => { const label = dateLabel(item.next, item.due); return label ? [label] : []; };
+  const seenWords = (item) => 'Đã xem ' + when(item.at);
+  const labelOf = (item) => { if (item.seen) return [el('span', 'when', seenWords(item))]; const label = dateLabel(item.next, item.due); return label ? [label] : []; };
 
   /** `text · project`, the project only when it is known. */
   const withProject = (text, item) => (item.project ? text + ' · ' + item.project : text);
@@ -190,16 +193,22 @@
     return node;
   }
 
-  /** What needs the owner, on top in every view. */
+  /** What needs the owner, on top in every view: what they must answer or do, then the reports they only have to see. */
   function ownerStrip(bots, faces) {
-    const asks = everyCard(bots).filter(({ item }) => item.status === 'needs_you').sort(byDate);
-    if (asks.length === 0) {
+    const asks = everyCard(bots).filter(({ item }) => kindOf(item) === 'needs_you').sort(byDate);
+    const reports = everyCard(bots).filter(({ item }) => kindOf(item) === 'report').sort(byChange);
+    const none = el('p', 'owner none', 'Không có việc nào cần bạn.');
+    return [
       // Before any bot was read there is nothing to say about it.
-      return bots.some((bot) => bot.readAt !== null) ? [el('p', 'owner none', 'Không có việc nào cần bạn.')] : [];
-    }
-    const box = el('section', 'owner');
+      ...(asks.length > 0 ? [ownerGroup('needs_you', asks, faces)] : bots.some((bot) => bot.readAt !== null) ? [none] : []),
+      ...(reports.length > 0 ? [ownerGroup('report', reports, faces)] : []),
+    ];
+  }
+
+  function ownerGroup(kind, asks, faces) {
+    const box = el('section', kind === 'report' ? 'owner reports' : 'owner');
     const head = el('h2');
-    head.append(dot('needs_you'), LABELS.needs_you + ' ', el('span', 'count', String(asks.length)));
+    head.append(dot(kind), LABELS[kind] + ' ', el('span', 'count', String(asks.length)));
     const list = el('div', asks.length === 1 ? 'asks one' : 'asks');
     asks.forEach(({ item, bot }) => {
       const { node, title, number, old } = shell(item, bot, '', 'owner');
@@ -208,12 +217,12 @@
       const who = el('span', 'who');
       who.append(avatar(faces[bot.key]), cut('span', '', faces[bot.key].label));
       const side = el('div', 'side');
-      side.append(...labelOf(item), who, ...number, ...old);
+      side.append(...labelOf(item), who, ...number, ...old, ...(item.report ? [markButton({ bot: bot.key, id: item.id }, item.title, true, 'seen')] : []));
       node.append(words, side);
       list.appendChild(node);
     });
     box.append(head, list);
-    return [box];
+    return box;
   }
 
   const everyCard = (bots) => bots.flatMap((bot) => bot.items.map((item) => ({ item, bot })));
@@ -392,6 +401,12 @@
       name.lastChild.title = group.title;
       const next = el('span', 'next');
       next.append(...(group.note ? [el('span', group.note.warn ? 'note warn' : 'note', group.note.text)] : nearest(left)));
+      const reports = cards.filter(({ item }) => item.report).length;
+      if (reports > 0 && !group.unread) {
+        const said = el('span', 'n-reports');
+        said.append(dot('report'), reports + ' báo cáo');
+        next.append(said);
+      }
       const counts = COUNTS.map(([kind, label]) => {
         const n = cards.filter(({ item }) => kindOf(item) === kind).length;
         const cell = el('span', 'n');
@@ -474,12 +489,15 @@
     const table = view !== 'project' || !snapshot.projects.unread ? ''
       : snapshot.projects.unread === 'last' ? ' Không đọc được bảng project, đang dùng bản trước.'
         : ' Không đọc được bảng project, chưa có bản nào dùng được.';
+    const marks = snapshot.seenProblem === null ? ''
+      : snapshot.seenProblem === 'unreadable' ? ' Không đọc được tệp ghi các báo cáo đã xem: chưa lưu được “Đã xem” cho tới khi tệp dùng lại được.'
+        : ' Không ghi được tệp các báo cáo đã xem.';
     const every = Math.round(snapshot.pollMs / 1000) + ' giây';
     if (snapshot.state === 'never') {
-      return 'Chưa đọc được Orca; có thể Orca chưa chạy. Bảng tự thử lại sau mỗi ' + every + '.' + table;
+      return 'Chưa đọc được Orca; có thể Orca chưa chạy. Bảng tự thử lại sau mỗi ' + every + '.' + table + marks;
     }
     if (snapshot.state === 'old') {
-      return 'Không đọc được Orca. Dữ liệu dưới đây là của lần đọc cuối và đã cũ. Bảng tự thử lại sau mỗi ' + every + '.' + table;
+      return 'Không đọc được Orca. Dữ liệu dưới đây là của lần đọc cuối và đã cũ. Bảng tự thử lại sau mỗi ' + every + '.' + table + marks;
     }
     const parts = [];
     const faces = botFaces(snapshot.bots);
@@ -494,10 +512,12 @@
       parts.push(snapshot.unknownStatus + ' việc có trạng thái bảng chưa biết nên không hiện.');
     }
     if (table) parts.push(table.trim());
+    if (marks) parts.push(marks.trim());
     return parts.join(' ');
   }
 
   function draw() {
+    syncToast();
     const today = new Date();
     $('today').textContent = WEEKDAYS[today.getDay()] + ' ' + two(today.getDate()) + '/' + two(today.getMonth() + 1);
     VIEWS.forEach((name) => $('view-' + name).setAttribute('aria-pressed', String(view === name)));
@@ -511,7 +531,7 @@
     // Rebuild the board only when what it shows has changed. The time of a
     // read is shown for a bot that was not read; for the others only whether
     // they were read at all matters. 'Hôm nay' and 'Mai' change with the day.
-    const next = JSON.stringify([today.toDateString(), view, snapshot.projects.names, snapshot.bots.map((bot) =>
+    const next = JSON.stringify([today.toDateString(), view, [...saving], snapshot.projects.names, snapshot.bots.map((bot) =>
       [bot.key, bot.name, bot.machine, bot.mark, bot.error, bot.stale ? bot.readAt : bot.readAt !== null, bot.items])]);
     if (next !== drawn) {
       drawn = next;
@@ -520,14 +540,20 @@
       const nodes = [...ownerStrip(snapshot.bots, faces), show(snapshot.bots, faces)];
       // The card the keyboard is on is built again with the others: the focus goes to its new one.
       const focused = document.activeElement && document.activeElement.closest('#board .card');
+      const onMark = document.activeElement && document.activeElement.matches('.seen');
       const fold = document.activeElement && document.activeElement.dataset.fold; // or a button that opens and closes
       const picked = pickedNumber(); // and a number that is selected is selected again in its new card
-      // One step, with no layout in between: the page stays where it was scrolled to.
+      // One step, with no layout in between: the page stays where it was scrolled to. WebKit
+      // can go to the top all the same when this happens twice in a row, so it is told the place again.
+      const top = scrollY;
       $('board').replaceChildren(...nodes);
+      if (scrollY !== top) scrollTo(0, top);
       const again = focused && cardOf({ bot: focused.dataset.bot, id: focused.dataset.item, zone: focused.dataset.zone });
-      if (again) reachable(again.querySelector('.open')).focus({ preventScroll: true });
-      const button = fold && [...document.querySelectorAll('#board [data-fold]')].find((node) => node.dataset.fold === fold);
-      if (button) reachable(button).focus({ preventScroll: true });
+      const button = onMark && again && again.querySelector('.seen');
+      if (button) button.focus({ preventScroll: true });
+      else if (again) reachable(again.querySelector('.open')).focus({ preventScroll: true });
+      const folder = fold && [...document.querySelectorAll('#board [data-fold]')].find((node) => node.dataset.fold === fold);
+      if (folder) reachable(folder).focus({ preventScroll: true });
       const numbered = picked && cardOf(picked);
       const number = numbered && numbered.querySelector('.num');
       if (number && number.textContent === picked.text) getSelection().selectAllChildren(number);
@@ -555,6 +581,149 @@
     showView(next);
   }
   VIEWS.forEach((name) => $('view-' + name).addEventListener('click', () => setView(name)));
+
+  // ---- a report: "Đã xem", and the way back ----
+  //
+  // A press asks the server, and the card moves only when the server has it on
+  // its disk: the answer is the board as it is then. The presses go one after
+  // the other, and an answer of GET /api/board that was asked for before a
+  // press ended is thrown away (`marks`), so that nothing goes back in time.
+
+  const MARK_WAIT_MS = 8000;
+  const UNDO_MS = 10000;     // how long 'Hoàn tác' is there
+  const QUIET_MS = 500;      // so long after a card has moved, another press on the same place is the second half of a double one
+
+  const saving = new Set();  // the cards that are being saved, as refKey gives them
+  let marks = 0;             // how many presses have ended
+  let queue = Promise.resolve();
+  let toast = null;          // { ref, title, want, failed } of the last press that ended
+  let toastTimer = null;
+  let press = null;          // where the last press was, and until when a second one there counts as the same
+
+  const refKey = (ref) => JSON.stringify([ref.bot, ref.id]);
+
+  function itemOf(ref) {
+    const bot = snapshot && snapshot.bots.find((one) => one.key === ref.bot);
+    return (bot && bot.items.find((one) => one.id === ref.id)) || null;
+  }
+
+  /** The button of a report. `want`: true for "Đã xem", false for the way back. */
+  function markButton(ref, title, want, className) {
+    const busy = saving.has(refKey(ref));
+    const words = busy ? 'Đang lưu…' : want ? 'Đã xem' : 'Đánh dấu chưa xem';
+    const button = el('button', className, words);
+    button.type = 'button';
+    button.setAttribute('aria-label', words + ': ' + title);
+    if (busy) button.setAttribute('aria-disabled', 'true'); // not `disabled`: the keyboard would lose its place
+    button.addEventListener('click', () => mark(ref, title, want));
+    return button;
+  }
+
+  function mark(ref, title, want) {
+    if (saving.has(refKey(ref))) return;
+    saving.add(refKey(ref));
+    draw();
+    queue = queue.then(() => save(ref, title, want));
+  }
+
+  async function save(ref, title, want) {
+    let failed = null;
+    let answer = null;
+    try {
+      const res = await fetch('/api/mark', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bot: ref.bot, id: ref.id, seen: want }),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(MARK_WAIT_MS),
+      });
+      if (res.ok) answer = await res.json();
+      else failed = res.status === 503 ? 'máy Mac không ghi được vào tệp của bảng' : res.status < 500 ? 'việc này vừa đổi trên bảng' : 'bảng báo lỗi';
+    } catch (_) {
+      failed = 'mất kết nối với bảng trên máy Mac';
+    }
+    marks += 1;
+    saving.delete(refKey(ref));
+    if (answer) {
+      snapshot = answer;
+      lost = false;
+    }
+    toast = { ref, title, want, failed };
+    clearTimeout(toastTimer);
+    if (!failed) toastTimer = setTimeout(endToast, UNDO_MS); // a failure stays until it is closed, or until the card is as it was meant to be
+    // The keyboard was on the button of a card that leaves: it goes to 'Hoàn tác', and from there to the next report.
+    const from = document.activeElement;
+    const place = reportPlace(from);
+    const wasOnToast = from === $('toast-button');
+    if (press) press.until = performance.now() + QUIET_MS;
+    draw();
+    if (place !== null && !document.activeElement.matches('.seen')) {
+      toast.place = place;
+      $('toast-button').focus({ preventScroll: true });
+    } else if (wasOnToast && !failed) leaveToast();
+    if (failed) poll();
+  }
+
+  /** Which of the reports the button `node` belongs to; null when it is no such button. */
+  function reportPlace(node) {
+    const at = [...document.querySelectorAll('.reports .seen')].indexOf(node);
+    return at === -1 ? null : at;
+  }
+
+  /** From the message to the card it was about when that is back, else to the report that took its place, else to the board. */
+  function leaveToast() {
+    if ($('board').inert) return $('detail-close').focus();
+    const cards = [...document.querySelectorAll('.reports .card')];
+    const back = toast && cards.find((node) => node.dataset.bot === toast.ref.bot && node.dataset.item === toast.ref.id);
+    const next = back || cards[Math.min((toast && toast.place) || 0, cards.length - 1)];
+    return (next ? next.querySelector('.open') : $('board')).focus({ preventScroll: true });
+  }
+
+  function endToast() {
+    clearTimeout(toastTimer);
+    const focused = document.activeElement === $('toast-button');
+    if (focused) leaveToast();
+    toast = null;
+    syncToast();
+  }
+
+  /** Show what the last press led to. A press that failed is forgotten once the card is as it was meant to be. */
+  function syncToast() {
+    const item = toast && itemOf(toast.ref);
+    const undo = !!item && !!item.seen && item.seen.undo;
+    if (toast && toast.failed && item && (toast.want ? !!item.seen : item.report)) return endToast();
+    if (toast && !toast.failed && toast.want && !undo) return endToast(); // taken back on another device, or closed in Orca
+    const name = toast && '“' + toast.title + '”';
+    const words = !toast ? ''
+      : toast.failed ? 'Chưa lưu được ' + (toast.want ? '“Đã xem” cho ' : 'việc đánh dấu chưa xem cho ') + name + ': ' + toast.failed + '.'
+        : toast.want ? 'Đã xem ' + name + '.' : 'Đã đánh dấu chưa xem ' + name + '.';
+    if ($('toast-text').textContent !== words) $('toast-text').textContent = words; // announced only when it changes
+    $('toast').classList.toggle('on', !!toast);
+    $('toast').classList.toggle('failed', !!toast && !!toast.failed);
+    const button = $('toast-button');
+    button.hidden = !toast || (!toast.failed && !toast.want);
+    button.textContent = toast && toast.failed ? 'Đóng' : 'Hoàn tác';
+    return undefined;
+  }
+
+  $('toast-button').addEventListener('click', () => {
+    if (!toast) return;
+    if (toast.failed) endToast();
+    else mark(toast.ref, toast.title, false);
+  });
+  // From the message Tab goes on where the keyboard was.
+  $('toast-button').addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab' || event.shiftKey || !toast || toast.place === undefined) return;
+    event.preventDefault();
+    leaveToast();
+  });
+  // The second half of a double press: the card has gone by then, and what came into its place was not meant.
+  document.addEventListener('click', (event) => {
+    if (press && performance.now() < press.until && (event.detail === 0 || Math.hypot(event.clientX - press.x, event.clientY - press.y) < 24)) {
+      event.preventDefault();
+      event.stopPropagation();
+    } else if (event.target.closest('.seen, .unsee, #toast-button')) press = { x: event.clientX, y: event.clientY, until: 0 };
+  }, true);
 
   // ---- what is inside one item: the card that is open ----
 
@@ -812,6 +981,13 @@
     return box;
   }
 
+  /** A text that is shown whole, however long it is. */
+  function wholeText(text) {
+    const box = el('div', 'text');
+    showPieces(box.appendChild(el('p', 'body')), pieces(text), true);
+    return box;
+  }
+
   /** A status with its coloured square, as on the cards. */
   function statusWord(kind) {
     const node = el('span', 'st');
@@ -864,6 +1040,8 @@
   function factRows(detail, now, waiting) {
     const rows = [];
     const row = (label, nodes) => { if (nodes.length > 0) rows.push([label, nodes]); };
+    // A report is what the card is about: whole, and before everything else.
+    if (detail.report) row('Báo cáo', [wholeText(detail.report)]);
     if (detail.doneMeans) row('Xong khi', [textBlock(detail.doneMeans, 'doneMeans')]);
     if (detail.description) row('Mô tả', [textBlock(detail.description, 'description')]);
     if (detail.question) row('Cần bạn trả lời', questionNodes(detail.question));
@@ -921,7 +1099,7 @@
       line.appendChild(document.createTextNode(who + (event.from === event.to ? ' vẫn để ' : ' chuyển sang ')));
       line.appendChild(statusWord(event.to));
     } else if (event.kind === 'commented') {
-      line.textContent = who + (event.asks ? ' hỏi bạn' : event.answers ? ' trả lời' : ' ghi chú');
+      line.textContent = who + (event.isReport ? ' gửi báo cáo (nội dung ở trên)' : event.asks ? ' hỏi bạn' : event.answers ? ' trả lời' : ' ghi chú');
     } else if (event.kind === 'linked' && linked.length > 0) {
       line.textContent = who + ' ' + linked.join(', ');
     } else if (event.kind === 'wait_ended' && event.wait) {
@@ -1283,11 +1461,19 @@
       meta.appendChild(statusWord(kindOf(mine.seen.item)));
       meta.appendChild(el('span', '', withProject(mine.seen.label, mine.seen.item)));
     });
+    // The one thing that can be pressed in here: a report was seen, or not after all.
+    const now = item && (item.report || (item.seen && item.seen.undo)) ? item : null;
+    part('mark', [now && [now.title, now.report, now.at], item && !!item.seen, saving.has(refKey(mine))], () => {
+      const seen = item && item.seen ? [el('span', 'sub', seenWords(item))] : [];
+      const button = now ? [markButton({ bot: mine.bot, id: mine.id }, now.title, now.report, now.report ? 'seen' : 'unsee')] : [];
+      button.forEach((node) => { node.dataset.focus = 'mark'; });
+      $('detail-mark').replaceChildren(...seen, ...button);
+    });
     const problem = detailProblem(mine);
     if ($('detail-problem').textContent !== problem) $('detail-problem').textContent = problem; // announced only when it changes
     // 'bước gần nhất 2 phút trước' changes with the clock: the rows are drawn again when their words do.
     const waiting = LABELS[mine.seen && mine.seen.item.status === 'waiting' ? kindOf(mine.seen.item) : 'waiting'];
-    const facts = detail && [waiting, detail.doneMeans, detail.description, detail.question, detail.wait, detail.wakesAt, detail.prs,
+    const facts = detail && [waiting, detail.report, detail.doneMeans, detail.description, detail.question, detail.wait, detail.wakesAt, detail.prs,
       detail.urls, detail.runsNeverRead, detail.workers.map((worker) => workerLine(worker, mine.answer.now))];
     part('facts', facts, () => {
       const rows = detail ? factRows(detail, mine.answer.now, waiting) : [];
@@ -1508,10 +1694,12 @@
     if (busy || document.hidden) return;
     busy = true;
     clearTimeout(timer);
+    const before = marks;
     try {
       const res = await fetch('/api/board', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error('HTTP ' + res.status);
-      snapshot = await res.json();
+      const got = await res.json();
+      if (marks === before) snapshot = got; // else it may be from before a press that is saved by now
       lost = false;
     } catch (_) {
       lost = true;

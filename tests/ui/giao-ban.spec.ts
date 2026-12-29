@@ -162,7 +162,7 @@ function item(status: BoardItem['status'], title: string, over: Partial<BoardIte
   const waitsFor = status === 'waiting' ? 'somebody' : null;
   return {
     id: `item-${serial}`, number: null, title, status, line: null, project: null, belongsTo: null,
-    waitsFor, next: null, due: null, at: NOW - serial * MINUTE, ...over,
+    waitsFor, next: null, due: null, report: false, seen: null, at: NOW - serial * MINUTE, ...over,
   };
 }
 
@@ -198,6 +198,7 @@ function snapshotOf(bots: BoardBot[], over: Partial<BoardSnapshot> = {}): BoardS
     unknownStatus: 0,
     projects: { names: sectionsOf(bots), unread: null },
     waiting: { somebody: waitingFor(bots, 'somebody'), day: waitingFor(bots, 'day') },
+    seenProblem: null,
     bots,
     ...over,
   };
@@ -257,6 +258,7 @@ function insideOf(over: Partial<SourceDetail> = {}): SourceDetail {
     description: null,
     asks: false,
     questionLine: null,
+    report: null,
     wait: null,
     wakes: [],
     prs: [],
@@ -484,12 +486,17 @@ const LONG_TITLES = [
   'Kiểm kê lại toàn bộ sách trên hai mươi tư kệ của phòng đọc lớn, ghi riêng từng quyển mất bìa, rách gáy hoặc nằm sai chỗ so với sổ cũ',
 ] as const;
 
-/** A full board with 0, 1 or 3 cards that need the owner: a bot with a long name, one that was not read, dates near and far, long texts. */
+/** A full board with 0, 1 or 3 cards that need the owner (with 3 also reports, one of them seen): a bot with a long name, one that was not read, dates near and far, long texts. */
 function fullBoard(asks: 0 | 1 | 3): BoardSnapshot {
   const garden = { project: 'vuon-rau-san-thuong', belongsTo: 'Vườn rau sân thượng và nhà kính nhỏ phía sau' };
   const board = eightBots(asks > 0);
   board.bots[0]!.items.push(item('in_progress', LONG_TITLES[0], { number: 98, line: 'Đã xong quyển thứ nhất', project: 'so-tay-nau-an', belongsTo: 'Sổ tay nấu ăn' }));
   board.bots[1]!.items.push(item('planned', LONG_TITLES[1], { number: 99, project: 'thu-vien-sach', belongsTo: 'Thư viện sách' }));
+  if (asks === 3) {
+    board.bots[1]!.items.push(item('needs_you', 'Đã nhập xong 200 đầu sách thiếu nhi', { number: 73, report: true }));
+    board.bots[0]!.items.push(item('needs_you', LONG_TITLES[1].replace('Kiểm kê', 'Kết quả kiểm kê'), { number: 74, report: true, line: 'Mất mười hai quyển, sai chỗ ba mươi quyển.' }));
+    board.bots[0]!.items.push(item('done', 'Đã dọn xong kho ảnh cũ', { number: 75, seen: { undo: true } }));
+  }
   if (asks === 1) board.bots.forEach((b) => { b.items = b.items.filter((i) => i.title !== 'Duyệt bản nháp thư mời'); });
   board.bots.splice(3, 0, bot('Người chăm vườn rau và nhà kính trên sân thượng', [
     ...(asks === 3 ? [item('needs_you', 'Chọn giống cà chua cho vụ xuân', { number: 88, line: 'Giống quả nhỏ chín sớm hay giống quả to? Hạt đặt trước ngày 5/1 mới kịp gieo.', next: at(30), due: at(36), ...garden })] : []),
@@ -1078,7 +1085,7 @@ test.describe('Giao ban board', () => {
         if (Math.abs(lower) > 0.5) wrong.push(`the number stands ${lower} px above the middle of the date`);
       });
       // The parts of a card and of a row, by their boxes: none over another, none out of its card.
-      const parts = '.when, .num, .avatar, h3, .line, .who > .cut, .old-word, .name > .cut, .next > .cut, .next > .note, .n, .k';
+      const parts = '.when, .num, .avatar, h3, .line, .who > .cut, .old-word, .seen, .name > .cut, .next > .cut, .next > .note, .n-reports, .n, .k';
       document.querySelectorAll('.card, .row, .head').forEach((whole) => {
         if (!inSight(whole)) return;
         const outer = whole.getBoundingClientRect();
@@ -1110,7 +1117,7 @@ test.describe('Giao ban board', () => {
           for (const opened of [false, true]) {
             if (opened) await openAll(page);
             expect([view, opened, await wrongPlaces(page)]).toEqual([view, opened, []]);
-            if (touch) for (const px of await heights(page, '.views button, .more:visible, .row:visible')) expect(px).toBeGreaterThanOrEqual(44);
+            if (touch) for (const px of await heights(page, '.views button, .more:visible, .row:visible, .seen:visible')) expect(px).toBeGreaterThanOrEqual(44);
           }
           // The whole width is used: on the board as on the page.
           const [board, last] = [(await page.locator('#board').boundingBox())!, (await page.locator('.cols, .list').boundingBox())!];

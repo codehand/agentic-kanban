@@ -50,6 +50,7 @@ function detailOf(over: Partial<SourceDetail> = {}): SourceDetail {
     doneMeans: 'Xong khi có kết quả',
     description: null,
     asks: false,
+    report: null,
     questionLine: null,
     wait: null,
     wakes: [],
@@ -280,6 +281,32 @@ describe('what the page gets', () => {
     src.items.set('item-a', detailOf({ asks: false, events: [second] }))
     clock += 10_000
     expect((await detail.item(KEY.mai, 'item-a'))!.detail!.question).toBeNull()
+  })
+
+  it('the text of a report is given once: not again as the entry that brought it, nor beside a description that says the same', async () => {
+    const report = 'Đã đo xong sáu luống.\n\nLuống 4 còn khô.'
+    const of = async (over: Partial<SourceDetail>) => {
+      src.items.set('item-a', detailOf({ report, events: [event('commented', { text: 'Đã đo xong sáu luống.' }), event('commented', { text: report })], ...over }))
+      clock += 10_000
+      return (await detail.item(KEY.mai, 'item-a'))!.detail!
+    }
+    const alone = await of({})
+    expect([alone.report, alone.description, alone.question]).toEqual([report, null, null])
+    // Another comment stays as it is, also one that says a part of it.
+    expect(alone.events.map((e) => [e.text, e.isReport, e.asks])).toEqual([[null, true, false], ['Đã đo xong sáu luống.', false, false]])
+    const both = await of({ description: 'Đo độ ẩm mỗi tuần.' })
+    expect([both.report, both.description]).toEqual([report, 'Đo độ ẩm mỗi tuần.'])
+    // The one that says more is shown, whichever it is, however the lines are broken.
+    for (const same of ['Đã đo xong sáu luống. Luống 4 còn khô.', 'Luống 4 còn khô.']) {
+      const got = await of({ description: same })
+      expect([same, got.report, got.description]).toEqual([same, report, null])
+    }
+    const longer = `Kết quả tuần này.\n${report}\nHết.`
+    const more = await of({ description: longer })
+    expect([more.report, more.description, more.events[0]!.isReport]).toEqual([null, longer, true])
+    // Without a report nothing of this happens.
+    const none = await of({ report: null, description: report })
+    expect([none.description, none.events[0]!.text, none.events[0]!.isReport]).toEqual([report, report, false])
   })
 
   it('each pull request once: those of the item and those its workers opened', async () => {

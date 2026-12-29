@@ -118,7 +118,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 [data-status='planned'] { --hue: var(--st_todo); }
 [data-status='in_progress'] { --hue: var(--st_prog); }
 [data-status='waiting'], [data-status='somebody'], [data-status='day'] { --hue: var(--st_human); }
-[data-status='needs_you'] { --hue: var(--ev_warn); }
+[data-status='needs_you'], [data-status='report'] { --hue: var(--ev_warn); }
 [data-status='done'] { --hue: var(--st_done); }
 .dot { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--hue); }
 .dot.ring { border: 2.5px solid var(--hue); background: none; }
@@ -208,6 +208,43 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .side .num { margin-left: auto; }
 .asks.one .card { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(50%); gap: 4px 18px; align-items: center; } /* a single one: its foot beside the words */
 .asks.one .who { flex: 0 1 auto; }
+
+/* The reports: the same grid in a quieter box, so that they never look as urgent as what stands above them. */
+.owner.reports { border: 1px solid var(--border); background: var(--panel2); }
+.owner.reports h2 .count { color: var(--muted); }
+.seen, .unsee, .toast button {
+  flex: none;
+  min-height: 34px;
+  padding: 5px 14px;
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.seen:hover, .unsee:hover, .toast button:hover { border-color: var(--text); }
+.seen[aria-disabled], .unsee[aria-disabled] { color: var(--muted); cursor: default; }
+.card .seen { position: relative; } /* above the place that opens the card (.open::after) */
+
+/* ---- after a press on "Đã xem" ---- */
+.toast { position: fixed; bottom: 16px; left: 16px; right: 16px; display: flex; justify-content: center; align-items: center; pointer-events: none; }
+.toast.on {
+  width: fit-content;
+  max-width: min(640px, 100vw - 32px);
+  margin: 0 auto;
+  gap: 14px;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid var(--muted);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 25%);
+  pointer-events: auto;
+}
+.toast.failed { border: 2px solid var(--ev_warn); }
+.toast p { margin: 0; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
 
 /* ---- cards ---- */
 .cards { display: grid; gap: 8px; }
@@ -321,6 +358,10 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .row .name { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; }
 .row .next { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: 13px; }
 .row .next .note { padding: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
+/* In a narrow table the reports go to a second line; the title beside the date gives way first. */
+.row .next:has(.n-reports) { flex-wrap: wrap; gap: 0 8px; }
+.next:has(.n-reports) > .cut { flex: 1 1 0; }
+.n-reports { flex: none; display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--text); white-space: nowrap; }
 .row .n { position: relative; text-align: center; font-variant-numeric: tabular-nums; }
 .row .n.zero { color: color-mix(in srgb, var(--muted) 45%, transparent); }
 .row .n[data-status='needs_you']:not(.zero) { color: var(--ev_warn); font-weight: 700; }
@@ -431,6 +472,8 @@ body.with-detail { padding-right: var(--detail); }
 .detail a { color: var(--accent); text-underline-offset: 3px; }
 .detail-problem { margin: 0 0 12px; color: var(--ev_warn); font-size: 14px; font-weight: 600; }
 .detail-problem:empty { display: none; }
+.detail-mark { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 14px; }
+.detail-mark:empty { display: none; }
 .sub { display: block; color: var(--muted); font-size: 13px; }
 .body { white-space: pre-wrap; }
 .body code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
@@ -516,5 +559,6 @@ body.with-detail { padding-right: var(--detail); }
 @media (max-width: 640px), (pointer: coarse) {
   .views button, .more, .close, .tabs button, .fold, .earlier { min-height: 44px; }
   .close, .fold, .earlier { min-width: 44px; }
+  .seen, .unsee, .toast button { min-height: 44px; }
   .all { width: 44px; height: 44px; margin: -8px -18px -8px -12px; padding-left: 12px; }
 }

@@ -254,10 +254,39 @@ function waitLine(wait: unknown): string | null {
   return isObject(wait) ? firstLine(wait.text) : null
 }
 
-/** The whole text for the dates of an item: its question when it needs its owner, else what it waits for. */
+/**
+ * The whole text for the dates of an item: its question when it needs its
+ * owner, else what it waits for. The dates in the text of a report are what it
+ * tells of, not when something has to be done.
+ */
 function itemNote(row: Json): string | null {
-  const asked = row.status === 'needs_you' && isObject(row.question) ? text(row.question.text) : null
+  const asked = row.status === 'needs_you' && !isReport(row) && isObject(row.question) ? text(row.question.text) : null
   return asked ?? (isObject(row.wait) ? text(row.wait.text) : null)
+}
+
+/** What a bot writes as `doneMeans` of a report, compared as the bots' own script does it. */
+const SEEN_MEANS_DONE = 'chủ bấm đã xem'
+
+/**
+ * Whether an item asks its owner something. The comment that came with "needs
+ * you" is always in `question`; what is asked in it is in `decisions`, which
+ * Orca leaves out when there is nothing. Anything in another shape counts as
+ * a question: better a card too many that asks than a question that is hidden.
+ */
+function asksSomething(question: unknown): boolean {
+  if (question === null) return false
+  if (!isObject(question) || (question.partiallyAnswered !== undefined && question.partiallyAnswered !== false)) return true
+  return question.decisions !== undefined && !(Array.isArray(question.decisions) && question.decisions.length === 0)
+}
+
+/** A report: the owner has nothing to answer, only to say that they have seen it. */
+function isReport(row: Json): boolean {
+  return (
+    row.status === 'needs_you' &&
+    !asksSomething(row.question) &&
+    typeof row.doneMeans === 'string' &&
+    row.doneMeans.trim().replace(/\.$/, '').toLowerCase() === SEEN_MEANS_DONE
+  )
 }
 
 function parseItem(row: unknown): SourceItem & { changedAt: number } {
@@ -284,6 +313,7 @@ function parseItem(row: unknown): SourceItem & { changedAt: number } {
     workers: itemWorkers(row.links),
     note: itemNote(row),
     wakes: itemWakes(row.links),
+    report: isReport(row),
     updatedAt: row.updatedAt,
     closedAt: row.closedAt,
     // The list is ordered by one of these two; the newer one is a safe bound for both.
@@ -488,8 +518,9 @@ function parseDetail(item: unknown, events: SourceEvent[], eventsCut: boolean): 
   return {
     doneMeans: text(item.doneMeans),
     description: text(item.description),
-    asks: isObject(item.question),
+    asks: isObject(item.question) && !isReport(item),
     questionLine: text(questionLine(item.question)),
+    report: isReport(item) && isObject(item.question) ? text(item.question.text) : null,
     wait: wait === null ? null : { text: wait, at: time((item.wait as Json).at) },
     ...parseLinks(item.links),
     events,

@@ -1,5 +1,5 @@
 /**
- * http.ts — the Giao ban board over HTTP: one page, its two assets, three JSON reads.
+ * http.ts — the Giao ban board over HTTP: one page, its two assets, four JSON reads, one write.
  *
  *   GET /            the page (giao-ban/index.html)
  *   GET /board.css   GET /board.js
@@ -8,11 +8,22 @@
  *                    what is inside one item of the board (ItemAnswer)
  *   GET /api/worker?bot=<bot key>&id=<item id>&worker=<key>[&last=<step key>][&more=1]
  *                    the steps of one worker of that item (WorkerAnswer)
+ *   GET /api/seen    the reports the owner has seen and Orca has not closed, for the bots
+ *   POST /api/mark   the owner has seen a report, or takes that back
  *   GET /healthz     {"status":"ok"}
  *
- * Read only: every method but GET and HEAD is refused. The two reads of an
- * item answer 404 for anything that is not on the board now; what they are
- * given is only ever compared with what the board holds (detail.ts).
+ * Every other method is refused: the board only reads, with the one exception
+ * of /api/mark. The two reads of an item answer 404 for anything that is not
+ * on the board now; what they are given is only ever compared with what the
+ * board holds (detail.ts).
+ *
+ * The one door that writes, /api/mark, takes {"bot","id","seen"} and changes
+ * only the board's own list of seen reports (seen.ts). Any web page the owner
+ * has open could send a request to this address, so it must come from the
+ * board's own page: its Origin is this very address, and its body is JSON,
+ * which a browser sends to another origin only after asking, and the answer
+ * to that question (OPTIONS) is no. Browsers often send no Sec-Fetch-Site
+ * over plain http; one that is there must agree.
  *
  * The board has no login, so it must only ever answer the Mac it runs on:
  *   - the server binds 127.0.0.1 only;
@@ -33,7 +44,7 @@ import { join } from 'node:path'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { guardRequests, type RequestHandler } from '../http/guard.js'
-import type { BoardSnapshot } from './board.js'
+import type { BoardSnapshot, MarkResult, SeenCard } from './board.js'
 import type { DetailService } from './detail.js'
 
 /** The only files served, by URL path. */
@@ -106,11 +117,67 @@ export interface BoardServerOptions {
   snapshot: () => BoardSnapshot
   /** What is inside an item. Without it the two reads of an item answer 404. */
   detail?: DetailService
+  /** The reports the owner has seen. Without it /api/seen answers 404, and nothing here writes. */
+  seen?: { cards(): SeenCard[]; mark(botKey: string, itemId: string, seen: boolean): MarkResult }
+}
+
+/** A body larger than this is refused. The largest the page sends is a key and an id. */
+const MARK_MAX_BYTES = 1024
+
+/** The body of a request; null when it is too large or was cut off. */
+async function bodyOf(req: IncomingMessage): Promise<Buffer | null> {
+  const chunks: Buffer[] = []
+  let size = 0
+  try {
+    for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+      size += chunk.length
+      if (size > MARK_MAX_BYTES) return null
+      chunks.push(chunk)
+    }
+  } catch {
+    return null
+  }
+  return Buffer.concat(chunks)
+}
+
+/** Exactly {"bot": string, "id": string, "seen": boolean}, or null. */
+function parseMark(body: Buffer): { bot: string; id: string; seen: boolean } | null {
+  let value: unknown
+  try {
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body))
+  } catch {
+    return null
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { bot, id, seen, ...more } = value as Record<string, unknown>
+  if (typeof bot !== 'string' || typeof id !== 'string' || typeof seen !== 'boolean' || Object.keys(more).length > 0) return null
+  return { bot, id, seen }
 }
 
 export function createBoardHandler(opts: BoardServerOptions): RequestHandler {
   const own = [`127.0.0.1:${opts.port}`, `localhost:${opts.port}`]
   const hosts = new Set([...own, ...(opts.extraHosts ?? [])])
+
+  /** The one door that writes. The Host of the request has been checked. */
+  async function mark(req: IncomingMessage, res: ServerResponse, seen: NonNullable<BoardServerOptions['seen']>): Promise<void> {
+    const site = req.headers['sec-fetch-site']
+    if (req.headers.origin !== `http://${req.headers.host!.toLowerCase()}` || (site !== undefined && site !== 'same-origin')) {
+      return sendJson(res, 403, { error: 'Forbidden origin' })
+    }
+    if (!/^application\/json(\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) {
+      return sendJson(res, 415, { error: 'application/json only' })
+    }
+    const body = await bodyOf(req)
+    if (body === null) return sendJson(res, 413, { error: 'Too large' }, { Connection: 'close' })
+    const wanted = parseMark(body)
+    if (wanted === null) return sendJson(res, 400, { error: 'Bad request' })
+    const result = seen.mark(wanted.bot, wanted.id, wanted.seen)
+    if (result === 'unknown') return sendJson(res, 404, { error: 'not found' })
+    if (result === 'refused') return sendJson(res, 409, { error: 'not a report to mark' })
+    if (result === 'not-saved') return sendJson(res, 503, { error: 'not saved' })
+    // The board as it is after the press: the page needs no second request for it.
+    return sendJson(res, 200, opts.snapshot())
+  }
 
   return (req: IncomingMessage, res: ServerResponse) => {
     // `tailscale serve` sets this header on a request that came through Funnel,
@@ -121,11 +188,16 @@ export function createBoardHandler(opts: BoardServerOptions): RequestHandler {
     if (!hosts.has((req.headers.host ?? '').toLowerCase())) {
       return sendJson(res, 403, { error: 'Forbidden host' })
     }
+    const [path, search = ''] = (req.url ?? '/').split(/\?(.*)/s) as [string, string?]
+    if (opts.seen && path === '/api/mark') {
+      if (req.method === 'POST') return mark(req, res, opts.seen)
+      return sendJson(res, 405, { error: 'Method not allowed' }, { Allow: 'POST' })
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return sendJson(res, 405, { error: 'Method not allowed' }, { Allow: 'GET, HEAD' })
     }
-    const [path, search = ''] = (req.url ?? '/').split(/\?(.*)/s) as [string, string?]
     if (path === '/api/board') return sendJson(res, 200, opts.snapshot())
+    if (opts.seen && path === '/api/seen') return sendJson(res, 200, { version: 1, seen: opts.seen.cards() })
     if (opts.detail && (path === '/api/item' || path === '/api/worker')) {
       const query = new URLSearchParams(search)
       const [bot, id, worker] = [query.get('bot'), query.get('id'), query.get('worker')]

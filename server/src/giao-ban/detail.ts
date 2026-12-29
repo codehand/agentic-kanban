@@ -74,6 +74,8 @@ export interface DetailEvent {
   from: string | null
   to: string | null
   text: string | null
+  /** Its text is the report, which stands above the history already: it is not given again. */
+  isReport: boolean
   asks: boolean
   answers: boolean
   images: number
@@ -85,6 +87,8 @@ export interface DetailEvent {
 export interface ItemDetail {
   doneMeans: string | null
   description: string | null
+  /** What a report says, when it stands in the bot's comment. Not given when the description says it already. */
+  report: string | null
   /** What the item asks its owner now; null when it asks nothing. */
   question: { context: string | null; questions: SourceAsk[] } | null
   wait: { text: string; at: number | null } | null
@@ -153,6 +157,12 @@ interface Slot<T> {
 /** A key for the page that stands for one of Orca's handles and says nothing about it. */
 function keyOf(handle: string): string {
   return createHash('sha256').update(handle).digest('hex').slice(0, 16)
+}
+
+/** Whether `whole` says all of `text`, however its lines are broken. */
+function says(whole: string | null, text: string): boolean {
+  const flat = (words: string) => words.replace(/\s+/g, ' ').trim()
+  return whole !== null && flat(whole).includes(flat(text))
 }
 
 /** The question an item asks now: the newest entry that asks and has no answer yet. */
@@ -300,13 +310,17 @@ export function createDetail(opts: {
       for (const pr of [...detail.prs, ...detail.workers.flatMap((worker) => (worker.pr ? [worker.pr] : []))]) {
         if (!prs.some((seen) => seen.repo === pr.repo && seen.number === pr.number && seen.url === pr.url)) prs.push(pr)
       }
+      // A report and a description that say the same are shown once: the one that says more.
+      const { report } = detail
+      const description = report !== null && detail.description !== null && says(report, detail.description) ? null : detail.description
       return {
         now: now(),
         readAt: slot.readAt,
         error: slot.error,
         detail: {
           doneMeans: detail.doneMeans,
-          description: detail.description,
+          description,
+          report: report === null || says(description, report) ? null : report,
           question: openQuestion(detail),
           wait: detail.wait,
           wakesAt: ahead.length > 0 ? Math.min(...ahead) : null,
@@ -315,6 +329,7 @@ export function createDetail(opts: {
           workers,
           events: [...detail.events].reverse().flatMap((event): DetailEvent[] => {
             const links = event.links.filter((linkOf) => linkOf.kind !== 'url' || isLink(linkOf.text))
+            const isReport = report !== null && event.text !== null && says(event.text, report) && says(report, event.text)
             // An entry that linked runs and nothing else has nothing left to say.
             if (event.kind === 'linked' && event.links.length > 0 && links.length === 0) return []
             return [
@@ -325,7 +340,8 @@ export function createDetail(opts: {
                 who: { kind: event.actor.kind, name: event.actor.botId === null ? null : (found.names.get(event.actor.botId) ?? null) },
                 from: event.from,
                 to: event.to,
-                text: event.text,
+                text: isReport ? null : event.text,
+                isReport,
                 asks: event.ask !== null,
                 answers: event.answers !== null,
                 images: event.images,

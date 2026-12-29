@@ -512,7 +512,7 @@ describe('the runs of a tool on another machine', () => {
     expect(mac.board()!.runsUrl).toBe(whole)
   })
 
-  it('a board that is off takes the address with the next install; off keeps address and numbers, remove deletes the numbers', async ({ mac }) => {
+  it('a board that is off takes the address with the next install; off keeps address and numbers, remove deletes the numbers and leaves the list of seen reports', async ({ mac }) => {
     await mac.ok('install')
     await mac.ok('off')
     await mac.ok(`runs-on ${ADDRESS}`)
@@ -525,7 +525,11 @@ describe('the runs of a tool on another machine', () => {
     expect(existsSync(kept)).toBe(true)
     await mac.ok('install')
     expect(mac.board()!.runsUrl).toBe(ADDRESS)
-    await mac.ok('remove')
+    const seen = mac.keptRuns(mac.port).replace('runs-', 'seen-')
+    writeFileSync(seen, '{"version":1,"seen":[]}')
+    expect(await mac.ok('remove')).toContain(`The list of the reports you have seen stays: ${seen}`)
+    expect(readFileSync(seen, 'utf8')).toBe('{"version":1,"seen":[]}')
+    rmSync(seen)
     expect([existsSync(kept), existsSync(otherBoard), mac.plist()]).toEqual([false, true, null])
     // With no board left on this Mac, the folder goes too.
     rmSync(otherBoard)

@@ -50,6 +50,8 @@ export interface SourceItem {
   note: string | null
   /** The automations that are on and will wake the item's bot, in the order of its links: for what it waits for. */
   wakes: ItemWake[]
+  /** True for a report: it needs its owner only to be seen, and asks nothing. */
+  report: boolean
   /** Milliseconds since the epoch. */
   updatedAt: number
   closedAt: number | null
@@ -208,6 +210,8 @@ export interface SourceDetail {
   description: string | null
   /** True while the item asks its owner something. */
   asks: boolean
+  /** The whole text of a report that stands in its comment; null when there is none, or when the item is no report. */
+  report: string | null
   /** That question in one line, for when the history holds no entry with its options. */
   questionLine: string | null
   wait: { text: string; at: number | null } | null

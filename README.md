@@ -161,7 +161,7 @@ and the end-to-end proof (`scripts/e2e-thin-client.sh`) are documented in
 
 ## Giao ban board (macOS)
 
-"Giao ban" (the daily stand-up) is a read-only page that shows the work items
+"Giao ban" (the daily stand-up) is a page that shows the work items
 of every Orca bot of one Mac, in Vietnamese. What needs you (`Cần bạn`) is on
 top of every tab. Below it are five columns by status
 ([below](#the-columns-by-status)), or a table with a row per bot or per project
@@ -172,13 +172,15 @@ apart from the Task Hub above: no database, no token, and none of the hub's
 routes. It never loads `better-sqlite3`, so it also runs on a Node that cannot
 build that module.
 
-- **Read only.** It runs two Orca commands, `orca bot list` and
+- **Read only, with one exception.** It changes nothing in Orca. The one thing
+  you can press is `Đã xem` on a report ([below](#reports-and-đã-xem)): the
+  board writes that into a file of its own. It runs two Orca commands, `orca bot list` and
   `orca bot item list`, every 30 seconds, and three more only while a card is
   open ([below](#what-is-inside-a-card)). One of those three,
   `orca orchestration worker-show`, is also run a few times after a round, to
   learn in which repository a worker runs ([below](#the-view-by-project)), and
   `orca automations list` once per machine, to learn what a waiting card waits
-  for ([below](#what-a-waiting-card-waits-for)). It creates, changes, answers and closes nothing. If you say so, it also reads
+  for ([below](#what-a-waiting-card-waits-for)). None of them creates, changes, answers or closes anything. If you say so, it also reads
   the runs of a tool from one
   address of another machine ([below](#the-runs-of-a-tool-on-another-machine)).
 - **This Mac only**, unless you open it to your own tailnet for your phone
@@ -205,7 +207,8 @@ Those named `status-…`, `bot-…` and `project-…` show the three tabs, with 
 width of the window and its colours in the name: three cards that need you by
 status, one by bot, none by project. `panel-…` is the board beside an open
 card. They are all of the same made-up morning, with one bot that could not be
-read.
+read. `reports-…` show the reports: with cards that need an answer, alone, just
+after a press, in an open card, and a press that could not be saved.
 
 ### The number on a card
 `#54` is item 54 of this Mac. An item of another machine has a mark in place
@@ -239,7 +242,9 @@ card takes a part of it: columns without room go to the next row, and nothing
 scrolls sideways.
 
 - **`Cần bạn`** is no column. Those cards stand above the tabs' content, all of
-  them, in every tab. Without any, one line says so.
+  them, in every tab. Without any, one line says so. Reports you only have to
+  see stand below them, in a group and with a number of their own
+  ([below](#reports-and-đã-xem)).
 - **The two columns of waiting cards** show five cards each, the others three.
   `+N việc nữa` shows the rest. What a card waits for decides its column
   ([below](#what-a-waiting-card-waits-for)).
@@ -252,7 +257,8 @@ scrolls sideways.
 project is a row that a press opens and closes. The row says its name, which
 work has the nearest date (`Việc gần hạn nhất`: the earliest of the next dates
 and due dates of what is not done), and how many cards have which status, in
-six columns. A faint `–` is none.
+six columns. A faint `–` is none. `Cần bạn` counts what needs an answer;
+reports are named beside the nearest date (`2 báo cáo`).
 
 - **Open**, a row shows its cards, one line each: what needs you first, then
   what is at work, waiting and planned. What was done in the last 24 hours is
@@ -274,6 +280,53 @@ six columns. A faint `–` is none.
 first one. Another one put into the address of the open page switches the tab.
 A click on a tab is a step for the browser's Back, which goes to the tab
 before. With a card open Back closes the card first and the tab stays.
+
+### Reports and `Đã xem`
+A bot that only wants to tell you something makes a **report**: a card that
+needs you, whose `Xong khi` is `Chủ bấm Đã xem`, and that asks nothing. Reports
+stand under what needs an answer, as `Báo cáo chưa xem`, the newest first. They
+are the only cards with a button.
+
+- **What counts as a report.** The words are compared without spaces around
+  them, one full stop at the end, and upper or lower case; nothing looser. The
+  card asks nothing when Orca gives no question for it, or a comment without a
+  decision to take in it. Anything else, also something the board does not
+  understand, is a card that asks. A report whose text stands in the bot's
+  comment shows all of it when the card is opened.
+- **One press on `Đã xem`** and the card is done for the board: in every tab
+  and number, for 24 hours in `Xong 24 giờ` with `Đã xem 10:05`, then gone.
+  `Hoàn tác` is there for 10 seconds, `Đánh dấu chưa xem` inside the card for
+  the 24 hours, as long as Orca has not closed it.
+- **Orca is not told by the board.** Only the bot that owns a card can write to
+  it, and the board borrows no bot's name. The bots read what you have seen at
+  `GET /api/seen` and close their cards themselves:
+  `{"version":1,"seen":[{"uid":"…","number":141,"machine":null,"at":<ms>}]}`.
+  `machine` is `null` for this Mac, else the machine's name. The list holds the
+  cards Orca still has open, also those older than 24 hours. After a restart a
+  card is in it again once its machine was read.
+- **What is written, and where.** `~/Library/Application Support/giao-ban/seen-<port>.json`,
+  for you alone (`0600`): of each card its id, its machine, when you pressed,
+  and whether Orca has closed it. No title and no text. The file is written
+  whole and then put in place, and nothing is shown as seen before it is
+  there. A file that cannot be read is never written over: the board goes on,
+  says so, and saves nothing until the file is usable again or gone. No
+  command of the script deletes it.
+- **When it ends.** The card goes back to where Orca has it as soon as its bot
+  asks something or it is no report any more, and stands in `Báo cáo chưa xem`
+  again when it is opened again after Orca closed it. An entry is removed only
+  when its card was really read; while a machine is away its entries stay.
+- **Who can press.** Everybody who can open the board: this Mac, and with the
+  [phone](#on-your-phone-tailscale) on, the machines of your own tailnet. There
+  is no password.
+- **Who cannot.** Another web page that is open in your browser. The one
+  address that writes, `POST /api/mark`, takes only a small JSON request whose
+  `Origin` is the very address it was sent to, under a `Host` the board answers
+  to, and only for a report that is on the board (or, for the way back, one
+  that is seen and not closed). Everything else is refused, no answer allows
+  another origin, and no `GET` or `HEAD` changes the file.
+- **What it cannot tell.** A card that Orca closed and a bot opened again
+  between two reads (30 seconds), or while the board was not running, looks as
+  if nothing had happened: it stays seen.
 
 ### What a waiting card waits for
 The board's server tells of every card which date is next and until when it has
@@ -406,7 +459,8 @@ A click on a card (or Enter while it has the focus) opens the item: beside the
 board on a computer, over the whole screen on a phone. `Đóng`, Esc and the
 browser's Back close it.
 
-- **On top**: the number, status, bot, project and title; `Xong khi`, the description, a
+- **On top**: the number, status, bot, project and title; the text of a report,
+  `Xong khi`, the description, a
   question to the owner with its options (to read: it is answered in Orca),
   what the item waits for, its workers, its pull requests with their checks.
 - **`Lịch sử`**: the item's history, newest first: who did what and when, with
@@ -507,7 +561,7 @@ board asks no other machine anything and looks as it did before.
   (`0600`), written whole and then put in place. It holds only what the check
   let through and goes through the check again when it is read. `runs-off` and
   `remove` delete it.
-- **What does not change.** `GET` and `HEAD` only, `127.0.0.1` only, the same
+- **What does not change.** Nothing new that writes, `127.0.0.1` only, the same
   content security policy (the page can still call only its own server), the
   phone, the allow-list, and the Orca commands. The address stands in the
   LaunchAgent only: it is in no answer and in no log.
@@ -578,6 +632,8 @@ scripts/giao-ban/launchagent.sh install   # start now, and again at every login
 scripts/giao-ban/launchagent.sh off       # switch it off; it stays off after a restart
 scripts/giao-ban/launchagent.sh remove    # remove it: LaunchAgent, log and kept numbers of runs deleted
 ```
+The [list of the reports you have seen](#reports-and-đã-xem) stays: without it
+all of them would come back.
 `install` writes `~/Library/LaunchAgents/<label>.plist`, which runs the board
 from this checkout and starts it again when it stops; the log is
 `~/Library/Logs/<label>.log`. The script puts a new plist in the place of
@@ -602,13 +658,13 @@ in the tailnet from `tailscale status --json` (a short and a full one, say
 
 - **Who can see the board then.** The machines of your own tailnet, while
   Tailscale is on, and nobody else. There is still no password: every machine
-  in the tailnet can read it.
+  in the tailnet can read it, and can press `Đã xem` on a report.
 - **What stays closed.** The board itself keeps listening on `127.0.0.1` only,
   so nothing is open to the local network. Nothing is open to the internet:
   the script never runs `tailscale funnel`, and the board refuses every
   request that came in through Funnel (header `Tailscale-Funnel-Request`),
-  should somebody switch Funnel on later. It stays read only (`GET` and
-  `HEAD`). Besides `127.0.0.1` and `localhost` it answers to exactly the two
+  should somebody switch Funnel on later. From the phone too, the only thing
+  that can be changed is [`Đã xem`](#reports-and-đã-xem). Besides `127.0.0.1` and `localhost` it answers to exactly the two
   names: another name, an IP address, or one of the names with a port gets
   `403`.
 - **What is open.** Plain `http` inside the tailnet. Tailscale encrypts what
