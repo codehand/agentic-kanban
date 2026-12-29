@@ -88,7 +88,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 700; }
   cursor: pointer;
 }
 .views button[aria-pressed='true'] { background: var(--text); color: var(--bg); }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+button:focus-visible, a:focus-visible, .to-card:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .board:focus { outline: none; } /* the focus is put here by the page only, never by the Tab key */
 
 /* ---- when the data was read, and what is wrong with it ---- */
@@ -487,7 +487,7 @@ body.with-detail { padding-right: var(--detail); }
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
-.detail-bar ~ * :is(a, button, .frame) { scroll-margin-top: 64px; } /* what the keyboard goes to does not end under it */
+.detail-bar ~ * :is(a, button, .to-card, .frame) { scroll-margin-top: 64px; } /* what the keyboard goes to does not end under it */
 .sub { display: block; color: var(--muted); font-size: 13px; }
 .body { white-space: pre-wrap; }
 /* Headings, lists and tables of a text. */
@@ -511,6 +511,7 @@ body.with-detail { padding-right: var(--detail); }
 .frame tr > :last-child { border-right: 0; }
 .frame tbody tr:last-child > td { border-bottom: 0; }
 .frame thead :is(th, td) { background: var(--panel2); font-weight: 600; }
+.to-card { display: inline; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .body code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
 
 .facts { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px 12px; margin: 0 0 18px; }

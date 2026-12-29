@@ -481,21 +481,25 @@ describe('the page', () => {
       "el('button', 'earlier', 'Xem các bước trước')",
       "el('button', 'fold')",
     ])
+    // The one other thing to press is no <button>: a card that a text names, which opens it.
+    expect(js.match(/'role', 'button'/g)).toHaveLength(1)
     // A question to the owner is only shown; it is answered in Orca.
     expect(html + js).not.toMatch(/Giao việc|Làm đi|Để sau|Đã bật|Gửi trả lời|Chọn câu này/)
     // A run of a tool on another machine is only shown too: nothing approves, rejects, runs or stops one.
     expect(html + js).not.toMatch(/Duyệt lượt|Trả lại lượt|Chạy lại|Dừng lượt|Huỷ lượt/)
   })
 
-  it('makes a link in one place only: for an http or https address, and one that tells the other site nothing', () => {
-    expect(js.match(/el\('a'/g)).toHaveLength(1)
+  it('makes a link in two places only: for an http or https address, and for a file of the card, and none tells the other site anything', () => {
+    expect(js.match(/el\('a'/g)).toHaveLength(2)
+    const file = js.slice(js.indexOf("to.href = '/api/file?' + new URLSearchParams("))
+    expect(file.slice(0, 200)).toContain("to.rel = 'noopener noreferrer'")
     // `link` makes it, and only from what `webUrl` gives: the URL of an http or https address, or nothing.
     const [webUrl, link] = [js.indexOf('function webUrl('), js.indexOf('function link(')].map((at) => js.slice(at, js.indexOf('\n  }\n', at)))
     expect(webUrl).toContain("return url && (url.protocol === 'http:' || url.protocol === 'https:') ? url : null")
     expect(link).toContain("const url = webUrl(address);\n    if (!url) return el('span', '', text);")
     expect(link).toContain("el('a'")
     expect(link).toContain("node.rel = 'noopener noreferrer'")
-    expect(js).not.toMatch(/\.href\s*=(?!\s*url\.href)/) // no other address is ever put into a link
+    expect(js).not.toMatch(/\.href\s*=(?!\s*(url\.href|'\/api\/file\?' \+ new URLSearchParams\())/) // no other address is ever put into a link
     expect(js).not.toMatch(/location\.(href|assign|replace)|window\.open/)
   })
 

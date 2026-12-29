@@ -229,6 +229,8 @@ describe('what an item says', () => {
           waits('a pipe', 'Chọn a | b\nrồi báo'),
           asks('text', { text: `${table}\n\nChọn luống nào?` }),
           asks('gist', { text: `${table}\n\nChọn luống nào?`, gist: '| Luống | Độ ẩm | |---|---:| | 1 | 62% | Chọn luống nào?' }),
+          waits('a file', '@"~/kho rieng/agent-session-attachments/x/bao cao.html"\nĐợi đo lại'),
+          asks('a cut path', { gist: 'Xem @"~/Library/kho rieng/agent-sess…' }),
           asks('gist of words', { text: `Đo xong.\n${table}`, gist: 'Đo xong. Luống | Độ ẩm --- | ---: 1 | 62%' }),
         ],
       },
@@ -237,6 +239,7 @@ describe('what an item says', () => {
     expect(lines).toEqual({
       after: 'Đợi đo lại', 'no edges': 'Đợi đo lại', before: 'Đợi đo lại', only: null, 'a pipe': 'Chọn a | b',
       text: 'Chọn luống nào?', gist: 'Chọn luống nào?', 'gist of words': 'Đo xong.',
+      'a file': 'bao cao.html', 'a cut path': 'Xem tệp đính kèm',
     })
   })
 

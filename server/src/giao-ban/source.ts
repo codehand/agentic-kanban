@@ -205,6 +205,15 @@ export interface SourceEvent {
   fields: { name: string; to: string | null }[]
 }
 
+/** A file attached to an item. */
+export interface SourceFile {
+  name: string
+  /** Where it is on the item's machine. Never leaves the server. */
+  path: string
+  /** When it was attached; null when the source does not say. */
+  at: number | null
+}
+
 export interface SourceDetail {
   doneMeans: string | null
   description: string | null
@@ -224,6 +233,10 @@ export interface SourceDetail {
   prs: SourcePr[]
   /** Other addresses the item links to: http and https only. */
   urls: string[]
+  /** In the order they were attached, so that the place of one does not change when another comes. */
+  files: SourceFile[]
+  /** The numbers of other cards of the same machine that the item links to. */
+  cards: number[]
   workers: SourceWorker[]
   /** The whole history, oldest first. */
   events: SourceEvent[]
@@ -262,9 +275,22 @@ export interface SourceWorkerLog {
   live: boolean | null
 }
 
+/** An item that was read by its number. */
+export interface SourceNumbered {
+  id: string
+  title: string
+  status: string
+  closedAt: number | null
+  /** Name of its bot. */
+  bot: string | null
+  detail: SourceDetail
+}
+
 /** Reads of one item, for the detail of a card. A source only reads. */
 export interface DetailSource {
   showItem(bot: SourceBot, itemId: string): Promise<SourceDetail>
+  /** The item with a number, which counts per machine; null when there is none. */
+  showNumbered(machine: SourceMachine | null, number: number): Promise<SourceNumbered | null>
   showWorker(machine: SourceMachine | null, ctx: string): Promise<SourceWorkerState>
   readWorker(machine: SourceMachine | null, ctx: string): Promise<SourceWorkerLog>
 }

@@ -13,7 +13,7 @@
  *   bot list --json
  *   bot item list --bot <name> --all --limit <n> --json [--environment <m>] [--cursor <c>]
  *   automations list --json [--environment <m>]
- *   bot item show <uid> --json [--after <entry>] [--environment <m>]
+ *   bot item show <uid or number> --json [--after <entry>] [--environment <m>]
  *   orchestration worker-show --dispatch <ctx> --json [--environment <m>]
  *   orchestration worker-read --dispatch <ctx> --source transcript --limit <n> --json [--environment <m>]
  *
@@ -132,12 +132,13 @@ function detailRead(read) {
 
 const PAGE_OF_HISTORY = 50
 
-function showItem(uid) {
+function showItem(which) {
   const machine = flag('--environment') ?? ''
+  const mine = Object.entries(scenario.items ?? {}).flatMap(([owner, items]) => (owner.startsWith(`${machine}|`) ? items : []))
+  const uid = mine.find((candidate) => String(candidate.number) === which)?.uid ?? which
   const key = `${machine}|${uid}`
   const mode = scenario.shows?.[key]
   if (behave(scenario.machines?.[machine]) || behave(mode)) return
-  const mine = Object.entries(scenario.items ?? {}).flatMap(([owner, items]) => (owner.startsWith(`${machine}|`) ? items : []))
   const item = mine.find((candidate) => candidate.uid === uid)
   if (!item || mode === 'gone') return refuse(`No item ${uid}`, process.stdout, 'not_found')
 

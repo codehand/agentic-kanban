@@ -13,11 +13,10 @@
 /** What stands in the text where something was hidden (Vietnamese: "hidden"). */
 export const MASK = '[đã che]'
 
+/** A private key block; without its end line (a text that was cut), everything after the first line. */
+const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g
+
 const SHAPES: RegExp[] = [
-  // A private key block; without its end line (a text that was cut), everything after the first line.
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
-  // A JSON Web Token: three base64url parts, the first two being JSON objects.
-  /\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/g,
   // GitHub: personal, OAuth, user, server and refresh tokens; fine-grained tokens.
   /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
@@ -58,8 +57,19 @@ const BEARER = /\b(Bearer)\s+(?:[A-Za-z0-9._~+/=-]{20,}|(?=[A-Za-z._~+/=-]*\d)[A
 /** '/Users/<name>' and '/home/<name>': the name of the account is not for the page. */
 const HOME = /(^|[^A-Za-z0-9_.-])\/(Users|home)\/[^/\s"'`<>()]+/g
 
+/**
+ * A JSON Web Token: three base64url parts, the first two being JSON objects. A run of letters
+ * that begins like one and does not go on like one is passed over whole: a long text of such
+ * beginnings is read once, and not once for each of them.
+ */
+const JWT = /\beyJ[A-Za-z0-9_-]{5,}(\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*)?/g
+
+/** Every rule, for the test that none of them reads a long text again and again. */
+export const RULES = [PRIVATE_KEY, JWT, ...SHAPES, BEARER, HOME]
+
 export function mask(text: string): string {
-  let out = text
+  // The key block first: a token right before it would take the dashes it begins with.
+  let out = text.replace(PRIVATE_KEY, MASK).replace(JWT, (run: string, rest?: string) => (rest === undefined ? run : MASK))
   for (const shape of SHAPES) out = out.replace(shape, MASK)
   return out.replace(BEARER, `$1 ${MASK}`).replace(HOME, '$1~')
 }

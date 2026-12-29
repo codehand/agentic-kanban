@@ -263,6 +263,8 @@ function insideOf(over: Partial<SourceDetail> = {}): SourceDetail {
     wakes: [],
     prs: [],
     urls: [],
+    files: [],
+    cards: [],
     workers: [],
     events: [],
     eventsCut: false,
@@ -310,6 +312,7 @@ function stepsOf(from: number, to: number): SourceStep[] {
 const titleOf = (itemId: string) => current.bots.flatMap((b) => b.items).find((i) => i.id === itemId)?.title ?? '';
 
 const source: DetailSource = {
+  showNumbered: async () => null,
   async showItem(_bot, itemId) {
     reads.push(`item ${titleOf(itemId)}`);
     const made = inside.get(titleOf(itemId)) ?? insideOf({ events: [happened('made', { to: 'planned' })] });
@@ -338,8 +341,9 @@ function makeDetail(): DetailService {
       find(botKey, itemId) {
         const found = current.bots.find((b) => b.key === botKey);
         if (!found || !found.items.some((i) => i.id === itemId)) return null;
-        return { bot: { id: found.name, name: found.name, machine: null }, names: new Map(current.bots.map((b) => [b.name, b.name])) };
+        return { bot: { id: found.name, name: found.name, machine: null }, names: new Map(current.bots.map((b) => [b.name, b.name])), open: true };
       },
+      lookup: () => null,
     },
     source,
     runs: runs ?? undefined,
@@ -388,7 +392,7 @@ async function startServer(port = 0): Promise<void> {
     port,
     webDir: WEB_DIR,
     snapshot: () => current,
-    detail: { item: (...args) => detail.item(...args), worker: (...args) => detail.worker(...args) },
+    detail: { item: (...args) => detail.item(...args), worker: (...args) => detail.worker(...args), file: (...args) => detail.file(...args) },
   });
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
@@ -1422,7 +1426,7 @@ test.describe('Giao ban board: what is inside a card', () => {
     await expect(historyRows(page).nth(3).locator('.body')).toHaveText('Đợi bản dựng đêm nay');
     // Pictures: how many, never the pictures.
     await expect(historyRows(page).nth(4)).toContainText('Đã thêm nút lọc; còn thiếu ảnh cho nút.');
-    await expect(historyRows(page).nth(4).locator('.sub')).toHaveText('Kèm 2 ảnh (xem trong Orca)');
+    await expect(historyRows(page).nth(4).locator('.sub')).toHaveText('Kèm 2 ảnh (ở phần Tệp đính kèm)');
     expect(await panel(page).locator('img').count()).toBe(0);
     // Each row has its time; the rows go back in time.
     const times = await historyRows(page).locator('time').evaluateAll((nodes) => nodes.map((node) => Date.parse((node as HTMLTimeElement).dateTime)));
@@ -1566,7 +1570,7 @@ test.describe('Giao ban board: what is inside a card', () => {
     withFilterWork();
     // The read of the item takes a second.
     const slow = makeDetail();
-    detail = { item: async (...args) => { await new Promise((done) => setTimeout(done, 1000)); return slow.item(...args); }, worker: (...args) => slow.worker(...args) };
+    detail = { item: async (...args) => { await new Promise((done) => setTimeout(done, 1000)); return slow.item(...args); }, worker: (...args) => slow.worker(...args), file: (...args) => slow.file(...args) };
     await page.goto(baseUrl);
     await cardOf(page, FILTER).getByRole('button').click();
     await expect(page.locator('#detail-problem')).toHaveText('Đang đọc chi tiết…');
@@ -2973,7 +2977,7 @@ test.describe('Giao ban board: the runs of a tool on another machine', () => {
   test('a reader who picks a tab before the card is read keeps it', async ({ page }) => {
     await withRunsOfSearch();
     const slow = makeDetail();
-    detail = { item: async (...args) => { await new Promise((done) => setTimeout(done, 800)); return slow.item(...args); }, worker: (...args) => slow.worker(...args) };
+    detail = { item: async (...args) => { await new Promise((done) => setTimeout(done, 800)); return slow.item(...args); }, worker: (...args) => slow.worker(...args), file: (...args) => slow.file(...args) };
     await page.goto(baseUrl);
     await cardOf(page, SEARCH).getByRole('button').click();
     await expect(page.locator('#detail-problem')).toHaveText('Đang đọc chi tiết…');

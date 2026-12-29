@@ -210,6 +210,7 @@ card. They are all of the same made-up morning, with one bot that could not be
 read. `reports-…` show the reports: with cards that need an answer, alone, just
 after a press, in an open card, and a press that could not be saved.
 `table-…` show an open card with a table in it: a report and a question.
+`read-…` show the end of a report with its files, and a card opened from it.
 
 ### The number on a card
 `#54` is item 54 of this Mac. An item of another machine has a mark in place
@@ -465,9 +466,11 @@ takes half of a wide window, and the text of a question or a report is whole.
 - **On top**: the number, status, bot, project and title; the text of a report,
   `Xong khi`, the description (above it for a report), a
   question to the owner with its options (to read: it is answered in Orca),
-  what the item waits for, its workers, its pull requests with their checks.
+  what the item waits for, its workers, its pull requests with their checks,
+  its links and its files ([below](#the-files-of-a-card)).
 - **`Lịch sử`**: the item's history, newest first: who did what and when, with
-  notes and answers. Long text is folded; pictures are only counted.
+  notes and answers. Long text is folded; pictures are counted here and named
+  under `Tệp đính kèm`.
 - **`Công cụ`**: one part per worker the item was handed to. A step is the
   time, the name of the tool and its short description, and between the steps
   what the worker said. Orca gives only the newest 50 entries of a worker's
@@ -486,8 +489,9 @@ tab, the place and what was opened.
   reads do not wait for them. A read that fails is told inside the detail,
   with the last good data marked as old.
 - **Only what is on the board.** A detail is given for an item the board shows
-  now, and steps only for a worker in that item's own links; anything else is
-  `404`, and no command runs for it. The page names a worker and a step by
+  now, or for one that an open card of the board names
+  ([below](#cards-named-in-a-text)), and steps only for a worker in that item's
+  own links; anything else is `404`, and no command runs for it. The page names a worker and a step by
   keys the board makes up; Orca's own handles never leave the Mac and are
   never taken from a request.
 - **What never leaves the Mac.** The board has no password, so what it sends
@@ -510,17 +514,52 @@ tab, the place and what was opened.
 - **Markdown is shown** in every text of an open card, as elements the page
   makes itself: headings, lists, tables, `**bold**`, code between backticks (as
   it is written: no mark is read inside it), and `[words](https://…)` as a link
-  with its words. `[words](item:45)`, Orca's name for another item, is its words
-  alone. When the words of a link name another address than the one it goes to,
+  with its words. When the words of a link name another address than the one it goes to,
   that address is shown beside them. Everything else stays as it is written: a
-  mark that is not closed, a table without its line of dashes, `#45`, `2026. `
-  at the start of a line, and `[words](…)` to anything that is not a web address.
+  mark that is not closed, a table without its line of dashes, `2026. ` at the
+  start of a line, and `[words](…)` to anything that is not a web address or a card.
 - **A table that is too wide** scrolls sideways in a frame of its own, by touch
   or with the arrow keys, and says so above it. The page never does. `Xem thêm`
   never cuts a row in two. A row with more or fewer cells than the head keeps
   all it has.
 - **On the board itself** a card shows the first line of words of such a text,
   never a line of a table.
+
+#### Cards named in a text
+`#45`, `M170` and `[words](item:45)` in a text open that card; `Quay lại`, Esc
+and the browser's Back return to the one before. `#45` and `item:45` are counted
+on the machine of the card that names them; `M170` is on the machine with that
+mark. Not inside code, a link or a longer word, and not after `PR`, `issue` or
+the name of a repository. A bare name has two digits or more: `Script #2` counts
+scripts, `[words](item:2)` is a card. A number without a card stays text. A card
+that the item itself links to stands under `Liên kết`, with its title.
+
+- **A card that is no longer on the board** is read with
+  `orca bot item show <number>`, and only when a card of the board that is not
+  closed names it. The server looks that up in the text itself, so the address
+  cannot be used to read any item by its number.
+- **Limits.** At most 12 such cards per open card, read one after the other and
+  kept for 10 minutes. The first answer waits for them at most a second; the
+  others can be pressed after the next one.
+- **Such a card is to read.** It leads only to cards that are on the board, its
+  files are only named, and the steps of its workers are not shown.
+
+#### The files of a card
+`Tệp đính kèm` names the pictures and files its bot attached. Where a file is
+on the Mac is never sent: a text that holds the path shows the name instead.
+
+- **What opens**, in a new tab: `png`, `jpg`, `gif`, `webp`, `svg`, `html`,
+  `txt`, `md`, `csv` and `log`, up to 20 MB, of a card on the board and of this
+  Mac. Everything else is named, with `mở trong Orca`.
+- **Which file** is asked for by the card and the place in its list, never by a
+  path. The real file, after symbolic links, must be an ordinary file inside
+  `~/Library/Application Support/orca/agent-session-attachments`. This is the
+  only folder of Orca the board reads itself.
+- **A page that is attached can do nothing.** It is sent with a content security
+  policy of `sandbox` and `default-src 'none'`: no script, nothing loaded, no
+  form, no way to `/api/mark`. Only its own styles and pictures inside it show.
+  A link in it opens when you press it, and never by itself.
+- **Files of text are masked** like every other text. A picture is sent as it is.
 
 ### The runs of a tool on another machine
 A bot may hand work to a tool on another machine of yours that does it in
