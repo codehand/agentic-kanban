@@ -212,7 +212,7 @@ button:focus-visible, a:focus-visible, .to-card:focus-visible { outline: 2px sol
 /* The reports: the same grid in a quieter box, so that they never look as urgent as what stands above them. */
 .owner.reports { border: 1px solid var(--border); background: var(--panel2); }
 .owner.reports h2 .count { color: var(--muted); }
-.seen, .unsee, .toast button {
+.seen, .unsee, .toast button, .choice, .send, .to-answer {
   flex: none;
   min-height: 34px;
   padding: 5px 14px;
@@ -225,11 +225,23 @@ button:focus-visible, a:focus-visible, .to-card:focus-visible { outline: 2px sol
   font-weight: 600;
   cursor: pointer;
 }
-.seen:hover, .unsee:hover, .toast button:hover { border-color: var(--text); }
-.seen[aria-disabled], .unsee[aria-disabled] { color: var(--muted); cursor: default; }
-.card .seen { position: relative; } /* above the place that opens the card (.open::after) */
+:is(.seen, .unsee, .choice, .send, .to-answer):hover, .toast button:hover { border-color: var(--text); }
+:is(.seen, .unsee, .choice, .send)[aria-disabled] { color: var(--muted); cursor: default; }
+.card :is(.seen, .choices, .to-answer) { position: relative; } /* above the place that opens the card (.open::after) */
 
-/* ---- after a press on "Đã xem" ---- */
+/* A question that is answered here. Its choices stand beside each other where there is room, each whole. */
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 6px; }
+.choice { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; min-height: 38px; padding: 7px 12px; text-align: left; overflow-wrap: anywhere; }
+.choice-words { flex: 1; min-width: 0; }
+.choice :is(.pick, .sub) { font-size: 13px; font-weight: 400; }
+.choice input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.choice:has(:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.choice input:focus-visible { outline: none; }
+.card :is(.choices, .to-answer) { margin-top: 9px; }
+.missed { margin: 6px 0 0; color: var(--ev_warn); font-size: 14px; font-weight: 600; }
+
+/* ---- after a press that was saved, or could not be ---- */
 .toast { position: fixed; bottom: 16px; left: 16px; right: 16px; display: flex; justify-content: center; align-items: center; pointer-events: none; }
 .toast.on {
   width: fit-content;
@@ -243,6 +255,7 @@ button:focus-visible, a:focus-visible, .to-card:focus-visible { outline: 2px sol
   box-shadow: 0 6px 24px rgb(0 0 0 / 25%);
   pointer-events: auto;
 }
+body.with-detail .toast { right: calc(var(--detail) + 16px); } /* beside the open card, never over it */
 .toast.failed { border: 2px solid var(--ev_warn); }
 .toast p { margin: 0; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
 
@@ -438,6 +451,7 @@ body { --detail: clamp(360px, 38vw, 560px); }
 @media (min-width: 1100px) { body.with-reading { --detail: min(50vw, 860px); } }
 body.with-detail { padding-right: var(--detail); }
 .detail {
+  --bar: 46px;
   position: fixed;
   top: 0;
   right: 0;
@@ -483,15 +497,36 @@ body.with-detail { padding-right: var(--detail); }
   justify-content: space-between;
   gap: 12px;
   margin: 0 -20px 12px;
+  min-height: var(--bar);
   padding: 8px 20px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
+/* The buttons of a question stay in view too: at the lower edge until the text has gone by, then under the bar. */
+.answer {
+  position: sticky;
+  top: calc(var(--bar) - 1px);
+  bottom: -20px; /* the padding of the panel */
+  z-index: 1;
+  max-height: 55vh;
+  margin: 0 -20px 18px;
+  padding: 10px 20px;
+  border: solid var(--border);
+  border-width: 1px 0;
+  background: var(--panel);
+  overflow-y: auto;
+}
+.answer:has(.send) { display: flex; align-items: center; gap: 12px; }
+.send { min-width: 96px; }
+.send:not([aria-disabled]) { border-color: var(--text); background: var(--text); color: var(--bg); }
+.chosen { font-weight: 600; }
 .detail-bar ~ * :is(a, button, .to-card, .frame) { scroll-margin-top: 64px; } /* what the keyboard goes to does not end under it */
+.facts:has(+ .answer) :is(a, button, input, .to-card, .frame) { scroll-margin-bottom: calc(var(--answer, 0px) + 8px); }
+.answer:not([hidden]) ~ * :is(a, button, .to-card, .frame) { scroll-margin-top: calc(var(--answer, 0px) + 64px); }
 .sub { display: block; color: var(--muted); font-size: 13px; }
 .body { white-space: pre-wrap; }
 /* An attached file that is read in the panel: nothing of its card stands beside it. */
-.detail.with-file :is(.facts, .tabs, [role='tabpanel']) { display: none; }
+.detail.with-file :is(.facts, .answer, .tabs, [role='tabpanel']) { display: none; }
 #detail-file > p { margin: 0 0 12px; }
 #detail-file > .rich + p { margin-top: 12px; }
 /* Headings, lists and tables of a text. */
@@ -525,6 +560,7 @@ body.with-detail { padding-right: var(--detail); }
 .facts dt.wide { margin-bottom: -6px; }
 .ask { font-weight: 600; }
 .text + .ask { margin-top: 6px; }
+.ask ~ .ask { margin-top: 16px; } /* clearly further from the choices before it than from its own */
 .options { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
 .options .name, .options .name > .body { display: inline; font-weight: 600; }
 .pick { color: var(--muted); }
@@ -595,7 +631,13 @@ body.with-detail { padding-right: var(--detail); }
 @media (max-width: 640px) {
   body.with-detail { padding-right: 0; overflow: hidden; }
   .detail { left: 0; width: auto; padding: 0 12px 24px; border-left: 0; }
-  .detail-bar { margin-inline: -12px; padding-inline: 12px; }
+  .detail-bar, .answer { margin-inline: -12px; padding-inline: 12px; }
+  .answer { bottom: -24px; }
+  /* The open card fills the screen: the message has a strip of its own under it, and covers nothing. */
+  .detail { bottom: var(--toast, 0px); }
+  body.with-detail .toast { right: 0; bottom: 0; left: 0; }
+  body.with-detail .toast.on { justify-content: space-between; width: auto; max-width: none; padding-inline: 12px; border-width: 1px 0 0; border-radius: 0; box-shadow: none; }
+  body.with-detail .toast.on.failed { border-top-width: 2px; }
   .facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .facts dd { margin-bottom: 10px; }
   .facts dt.wide { margin-bottom: 0; }
@@ -605,6 +647,7 @@ body.with-detail { padding-right: var(--detail); }
 @media (max-width: 640px), (pointer: coarse) {
   .views button, .more, .close, .tabs button, .fold, .earlier { min-height: 44px; }
   .close, .fold, .earlier { min-width: 44px; }
-  .seen, .unsee, .toast button { min-height: 44px; }
+  .seen, .unsee, .toast button, .choice, .send, .to-answer { min-height: 44px; }
+  .detail { --bar: 61px; }
   .all { width: 44px; height: 44px; margin: -8px -18px -8px -12px; padding-left: 12px; }
 }

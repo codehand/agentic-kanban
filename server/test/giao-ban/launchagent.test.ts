@@ -512,7 +512,7 @@ describe('the runs of a tool on another machine', () => {
     expect(mac.board()!.runsUrl).toBe(whole)
   })
 
-  it('a board that is off takes the address with the next install; off keeps address and numbers, remove deletes the numbers and leaves the list of seen reports', async ({ mac }) => {
+  it('a board that is off takes the address with the next install; off keeps address and numbers, remove deletes the numbers and leaves what the owner has pressed', async ({ mac }) => {
     await mac.ok('install')
     await mac.ok('off')
     await mac.ok(`runs-on ${ADDRESS}`)
@@ -527,7 +527,13 @@ describe('the runs of a tool on another machine', () => {
     expect(mac.board()!.runsUrl).toBe(ADDRESS)
     const seen = mac.keptRuns(mac.port).replace('runs-', 'seen-')
     writeFileSync(seen, '{"version":1,"seen":[]}')
-    expect(await mac.ok('remove')).toContain(`The list of the reports you have seen stays: ${seen}`)
+    const answers = mac.keptRuns(mac.port).replace('runs-', 'answers-')
+    writeFileSync(answers, '{"version":1,"answers":[]}')
+    const said = await mac.ok('remove')
+    expect(said).toContain(`The list of the reports you have seen stays: ${seen}`)
+    expect(said).toContain(`The answers you gave on the board stay: ${answers}`)
+    expect(readFileSync(answers, 'utf8')).toBe('{"version":1,"answers":[]}')
+    rmSync(answers)
     expect(readFileSync(seen, 'utf8')).toBe('{"version":1,"seen":[]}')
     rmSync(seen)
     expect([existsSync(kept), existsSync(otherBoard), mac.plist()]).toEqual([false, true, null])

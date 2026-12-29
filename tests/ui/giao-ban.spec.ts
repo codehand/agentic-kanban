@@ -162,7 +162,7 @@ function item(status: BoardItem['status'], title: string, over: Partial<BoardIte
   const waitsFor = status === 'waiting' ? 'somebody' : null;
   return {
     id: `item-${serial}`, number: null, title, status, line: null, project: null, belongsTo: null,
-    waitsFor, next: null, due: null, report: false, seen: null, at: NOW - serial * MINUTE, ...over,
+    waitsFor, next: null, due: null, report: false, seen: null, ask: null, answered: null, at: NOW - serial * MINUTE, ...over,
   };
 }
 
@@ -198,7 +198,7 @@ function snapshotOf(bots: BoardBot[], over: Partial<BoardSnapshot> = {}): BoardS
     unknownStatus: 0,
     projects: { names: sectionsOf(bots), unread: null },
     waiting: { somebody: waitingFor(bots, 'somebody'), day: waitingFor(bots, 'day') },
-    seenProblem: null,
+    seenProblem: null, answersProblem: null,
     bots,
     ...over,
   };

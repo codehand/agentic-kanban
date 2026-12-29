@@ -124,6 +124,7 @@ describe('a board at work next to a running hub', () => {
         note: `Đợi ${SENTINEL} 3/1`,
         wakes: [],
         report: false,
+        ask: null,
         updatedAt: Date.now(),
         closedAt: null,
       },

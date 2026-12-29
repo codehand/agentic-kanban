@@ -172,9 +172,10 @@ apart from the Task Hub above: no database, no token, and none of the hub's
 routes. It never loads `better-sqlite3`, so it also runs on a Node that cannot
 build that module.
 
-- **Read only, with one exception.** It changes nothing in Orca. The one thing
-  you can press is `Đã xem` on a report ([below](#reports-and-đã-xem)): the
-  board writes that into a file of its own. It runs two Orca commands, `orca bot list` and
+- **It changes nothing in Orca.** Two things can be pressed: `Đã xem` on a
+  report ([below](#reports-and-đã-xem)), and an answer to a question that its
+  bot has opened for that ([below](#answers-with-a-button)). The board writes
+  both into files of its own, and the bots fetch them. It runs two Orca commands, `orca bot list` and
   `orca bot item list`, every 30 seconds, and three more only while a card is
   open ([below](#what-is-inside-a-card)). One of those three,
   `orca orchestration worker-show`, is also run a few times after a round, to
@@ -209,6 +210,8 @@ status, one by bot, none by project. `panel-…` is the board beside an open
 card. They are all of the same made-up morning, with one bot that could not be
 read. `reports-…` show the reports: with cards that need an answer, alone, just
 after a press, in an open card, and a press that could not be saved.
+`answer-…` show the questions with buttons: the cards, one question and several
+in an open card, just after a press, and an answer no bot has fetched.
 `table-…` show an open card with a table in it: a report and a question.
 `read-…` show the end of a report with its files, a card opened from it, and an
 attached `md` file.
@@ -287,8 +290,8 @@ before. With a card open Back closes the card first and the tab stays.
 ### Reports and `Đã xem`
 A bot that only wants to tell you something makes a **report**: a card that
 needs you, whose `Xong khi` is `Chủ bấm Đã xem`, and that asks nothing. Reports
-stand under what needs an answer, as `Báo cáo chưa xem`, the newest first. They
-are the only cards with a button.
+stand under what needs an answer, as `Báo cáo chưa xem`, the newest first. Each
+has the button `Đã xem`.
 
 - **What counts as a report.** The words are compared without spaces around
   them, one full stop at the end, and upper or lower case; nothing looser. The
@@ -322,8 +325,8 @@ are the only cards with a button.
 - **Who can press.** Everybody who can open the board: this Mac, and with the
   [phone](#on-your-phone-tailscale) on, the machines of your own tailnet. There
   is no password.
-- **Who cannot.** Another web page that is open in your browser. The one
-  address that writes, `POST /api/mark`, takes only a small JSON request whose
+- **Who cannot.** Another web page that is open in your browser. The address
+  this button writes to, `POST /api/mark`, takes only a small JSON request whose
   `Origin` is the very address it was sent to, under a `Host` the board answers
   to, and only for a report that is on the board (or, for the way back, one
   that is seen and not closed). Everything else is refused, no answer allows
@@ -331,6 +334,61 @@ are the only cards with a button.
 - **What it cannot tell.** A card that Orca closed and a bot opened again
   between two reads (30 seconds), or while the board was not running, looks as
   if nothing had happened: it stays seen.
+
+### Answers with a button
+A question whose bot allows it can be answered on the board: its choices are
+buttons on the card and in the open card. Every other question is read here and
+answered in Orca.
+
+- **Which questions.** Those whose text has the line `Bấm được trên board.`
+  before the first question. The line stands alone, without a sign or an indent
+  before it; the full stop may be missing. The board never shows it. There are
+  no buttons when the question has no choices, when more than one choice may be
+  taken, or when Orca has a part of the answer already. The open card then says
+  `Trả lời trong Orca.`
+- **What stays in Orca.** Whatever is hard to take back: deleting data,
+  releases, money, permissions. And every answer in words. A bot does not put
+  the line into such a question. The board cannot tell what a question is
+  about: it goes by the line alone.
+- **One question** has its choices on the card, with the hint of the bot and
+  `bot đề xuất` on the one it recommends. **Several questions** open the card:
+  there you choose for each, and `Gửi` works once all are chosen.
+- **After a press** the card stands in `Đang làm`, in every tab and number, with
+  `Bạn chọn: <choice>, lúc 13:40. Bot nhận trong khoảng 5 phút.` `Hoàn tác` is
+  there for 10 seconds. Nothing is shown as answered before it is on the disk.
+- **When no bot fetches it.** If the question is still open 20 minutes later,
+  the card is back in `Cần bạn`, says `Bot chưa nhận câu trả lời lúc 13:40.`,
+  and can be pressed again. The board says so only after it has read the bot's
+  cards again: while a machine is away, its card stays in `Đang làm`.
+- **Which press counts.** Of two devices that answer the same question, the
+  first; the other one is told that it was not taken. After the 20 minutes a
+  new press takes the place of the old one. A press that was taken back leaves
+  no answer at all, also not an earlier one. An answer belongs to one question:
+  when the bot asks anew, the card has none.
+- **How the bots get it.** `GET /api/answers` gives
+  `{"version":1,"answers":[{"uid":"…","number":141,"machine":null,"ask":"e2289","choices":[[0]],"at":<ms>}]}`.
+  `ask` is Orca's id of the question, and `choices` has for each question of it
+  the place of the choice in Orca's list, counted from 0. An answer is in it
+  from 15 seconds after the press, when it can no longer be taken back, for as
+  long as Orca has the question open. That includes one no bot has fetched in
+  time, until you press again. The bot writes it into Orca and goes on; the
+  board does not.
+- **What is written, and where.** `~/Library/Application Support/giao-ban/answers-<port>.json`,
+  treated like [the file of the reports](#reports-and-đã-xem): for you alone
+  (`0600`), written whole, never written over while it cannot be read. It keeps
+  every press for 90 days, also one that was taken back: the card, its machine,
+  the question, the choices, when, and the address in the tailnet the press came
+  from. No title and no text. That address is for you to look up in the file:
+  the board never shows it, gives it to nobody, and decides nothing by it.
+  A program on this Mac could write another one there.
+- **Who can press.** Everybody who can open the board, as with `Đã xem`: this
+  Mac, and with the [phone](#on-your-phone-tailscale) on, every machine of your
+  own tailnet. There is no password and no sign-in, so the board does not know
+  who pressed. That is why hard matters stay in Orca.
+- **Who cannot.** Another web page that is open in your browser.
+  `POST /api/answer` has every check of `POST /api/mark`. It takes the ids of a
+  card and of its question, and numbers, never words; and only for the question
+  the card has now, with one choice that exists for each part of it.
 
 ### What a waiting card waits for
 The board's server tells of every card which date is next and until when it has
@@ -466,7 +524,8 @@ takes half of a wide window, and the text of a question or a report is whole.
 
 - **On top**: the number, status, bot, project and title; the text of a report,
   `Xong khi`, the description (above it for a report), a
-  question to the owner with its options (to read: it is answered in Orca),
+  question to the owner with its options, as buttons when its bot allows it
+  ([above](#answers-with-a-button)),
   what the item waits for, its workers, its pull requests with their checks,
   its links and its files ([below](#the-files-of-a-card)).
 - **`Lịch sử`**: the item's history, newest first: who did what and when, with
@@ -494,7 +553,7 @@ tab, the place and what was opened.
   ([below](#cards-named-in-a-text)), and steps only for a worker in that item's
   own links; anything else is `404`, and no command runs for it. The page names a worker and a step by
   keys the board makes up; Orca's own handles never leave the Mac and are
-  never taken from a request.
+  never taken from a request. A card and its question go by Orca's own ids.
 - **What never leaves the Mac.** The board has no password, so what it sends
   is built from an allow-list, field by field. Of a worker's log that is the
   name of each tool with its own short description (for `Read`, `Edit` and
@@ -567,7 +626,7 @@ on the Mac is never sent: a text that holds the path shows the name instead.
   only folder of Orca the board reads itself.
 - **A page that is attached can do nothing.** It is sent with a content security
   policy of `sandbox` and `default-src 'none'`: no script, nothing loaded, no
-  form, no way to `/api/mark`. Only its own styles and pictures inside it show.
+  form, no way to `/api/mark` or `/api/answer`. Only its own styles and pictures inside it show.
   A link in it opens when you press it, and never by itself.
 - **Files of text are masked** like every other text. A picture is sent as it is.
 
@@ -691,7 +750,8 @@ scripts/giao-ban/launchagent.sh off       # switch it off; it stays off after a 
 scripts/giao-ban/launchagent.sh remove    # remove it: LaunchAgent, log and kept numbers of runs deleted
 ```
 The [list of the reports you have seen](#reports-and-đã-xem) stays: without it
-all of them would come back.
+all of them would come back. So does the
+[list of your answers](#answers-with-a-button).
 `install` writes `~/Library/LaunchAgents/<label>.plist`, which runs the board
 from this checkout and starts it again when it stops; the log is
 `~/Library/Logs/<label>.log`. The script puts a new plist in the place of
@@ -716,13 +776,15 @@ in the tailnet from `tailscale status --json` (a short and a full one, say
 
 - **Who can see the board then.** The machines of your own tailnet, while
   Tailscale is on, and nobody else. There is still no password: every machine
-  in the tailnet can read it, and can press `Đã xem` on a report.
+  in the tailnet can read it, can press `Đã xem` on a report, and can answer
+  a [question with buttons](#answers-with-a-button).
 - **What stays closed.** The board itself keeps listening on `127.0.0.1` only,
   so nothing is open to the local network. Nothing is open to the internet:
   the script never runs `tailscale funnel`, and the board refuses every
   request that came in through Funnel (header `Tailscale-Funnel-Request`),
-  should somebody switch Funnel on later. From the phone too, the only thing
-  that can be changed is [`Đã xem`](#reports-and-đã-xem). Besides `127.0.0.1` and `localhost` it answers to exactly the two
+  should somebody switch Funnel on later. From the phone too, only
+  [`Đã xem`](#reports-and-đã-xem) and the
+  [answers](#answers-with-a-button) can be pressed. Besides `127.0.0.1` and `localhost` it answers to exactly the two
   names: another name, an IP address, or one of the names with a port gets
   `403`.
 - **What is open.** Plain `http` inside the tailnet. Tailscale encrypts what

@@ -35,8 +35,9 @@
 </div>
 
 <!-- What is inside one item: board.js fills it when a card is opened. Beside the board on a
-     computer, over the whole screen on a phone. Nothing is answered or changed here; the one
-     button is that of a report: "Đã xem". -->
+     computer, over the whole screen on a phone. The buttons that
+     change something are "Đã xem" on a report, and the choices of a question that its bot lets
+     be answered here. -->
 <div id="detail" class="detail" role="dialog" aria-labelledby="detail-title" hidden>
   <!-- Stays at the top edge while the text goes by under it. -->
   <div class="detail-bar">
@@ -49,6 +50,9 @@
   <!-- An attached file that is read here, in place of all that follows. -->
   <div id="detail-file"></div>
   <dl id="detail-facts" class="facts"></dl>
+  <!-- The buttons of a question: right after it, and in view while the text goes by. What the list goes on with comes after them. -->
+  <div id="detail-answer" class="answer" hidden></div>
+  <dl id="detail-rest" class="facts" hidden></dl>
   <!-- The first tab is there only for a card that has runs of a tool on another machine; board.js gives it that tool's name. -->
   <div class="tabs" role="tablist" aria-label="Phần chi tiết">
     <button type="button" role="tab" id="tab-runs" aria-controls="panel-runs" aria-selected="false" tabindex="-1" hidden></button>
@@ -63,7 +67,7 @@
   <div id="panel-tools" role="tabpanel" aria-labelledby="tab-tools" hidden></div>
 </div>
 
-<!-- After a press on "Đã xem": what became of it, with the way back for a moment. Always there, so that it is announced. -->
+<!-- After a press that is kept on the Mac: what became of it, with the way back for a moment. Always there, so that it is announced. -->
 <div id="toast" class="toast">
   <p id="toast-text" role="status"></p>
   <button type="button" id="toast-button" hidden></button>

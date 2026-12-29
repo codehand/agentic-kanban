@@ -272,14 +272,14 @@ describe('what the page gets', () => {
 
     src.items.set('item-a', detailOf({ asks: true, questionLine: 'Tóm tắt', events: [...answered, second] }))
     let got = (await detail.item(KEY.mai, 'item-a'))!.detail!
-    expect(got.question).toEqual(ask('Câu hỏi mới?'))
+    expect(got.question).toEqual({ id: 'e7', ...ask('Câu hỏi mới?') })
     expect(got.events.map((e) => [e.asks, e.answers])).toEqual([[true, false], [false, true], [true, false]])
 
     // Every question in the history has its answer: what the item says it asks, without options.
     src.items.set('item-a', detailOf({ asks: true, questionLine: 'Tóm tắt', events: answered }))
     clock += 10_000
     got = (await detail.item(KEY.mai, 'item-a'))!.detail!
-    expect(got.question).toEqual({ context: 'Tóm tắt', questions: [] })
+    expect(got.question).toEqual({ id: null, context: 'Tóm tắt', questions: [] })
 
     // An item that asks nothing has no question, whatever its history holds.
     src.items.set('item-a', detailOf({ asks: false, events: [second] }))

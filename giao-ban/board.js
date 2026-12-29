@@ -2,9 +2,10 @@
  * is open, what GET /api/item, GET /api/worker and, for an attached .md file,
  * GET /api/file return.
  *
- * Those four GETs and one POST, to its own server, are the only requests this
- * page ever makes. The POST says that the owner has seen a report, or takes
- * that back; nothing else can be changed here. Text that comes from an item, a bot, a machine or a
+ * Those four GETs and two POSTs, to its own server, are the only requests this
+ * page ever makes. One POST says that the owner has seen a report, the other
+ * what they choose for a question, and both can take that back; nothing else
+ * can be changed here. Text that comes from an item, a bot, a machine or a
  * worker's log is always put in the page as text, never as HTML; an http or
  * https address in it becomes a link, the number of another card a button that
  * opens it, and nothing else can be pressed. Markdown is shown in such a text
@@ -180,7 +181,12 @@
     return { node, title, opener, number: number ? [el('span', 'num', number)] : [], old: bot.stale ? [el('span', 'old-word', 'dữ liệu cũ')] : [] };
   }
 
-  const twoLines = (item) => (item.line ? [el('p', 'line two', item.line)] : []);
+  /** What was answered here, while the bot is about to fetch it. */
+  const underWay = (item) => (item.answered && !item.answered.missed ? item.answered : null);
+  const answeredWords = ({ labels, at }) =>
+    'Bạn chọn: ' + labels.map(plainWords).join('; ') + ', lúc ' + when(at) + '. Bot nhận trong khoảng 5 phút.';
+  const lineOf = (item) => (underWay(item) ? answeredWords(item.answered) : item.line);
+  const twoLines = (item) => (lineOf(item) ? [el('p', underWay(item) ? 'line' : 'line two', lineOf(item))] : []);
   const seenWords = (item) => 'Đã xem ' + when(item.at);
   const labelOf = (item) => { if (item.seen) return [el('span', 'when', seenWords(item))]; const label = dateLabel(item.next, item.due); return label ? [label] : []; };
 
@@ -216,7 +222,7 @@
     asks.forEach(({ item, bot }) => {
       const { node, title, number, old } = shell(item, bot, '', 'owner');
       const words = el('div');
-      words.append(title, ...twoLines(item));
+      words.append(title, ...(item.ask ? askNodes({ bot: bot.key, id: item.id }, item) : twoLines(item)));
       const who = el('span', 'who');
       who.append(avatar(faces[bot.key]), cut('span', '', faces[bot.key].label));
       const side = el('div', 'side');
@@ -345,7 +351,7 @@
     words.append(title, ...old);
     const who = el('span', 'who');
     who.append(...side);
-    node.append(dot(kindOf(item)), words, el('span', 'line cut', item.line || ''), labelOf(item)[0] || el('span', 'when-none'), who,
+    node.append(dot(kindOf(item)), words, cut('span', 'line', lineOf(item) || ''), labelOf(item)[0] || el('span', 'when-none'), who,
       number[0] || el('span', 'num-none'));
     return node;
   }
@@ -495,12 +501,15 @@
     const marks = snapshot.seenProblem === null ? ''
       : snapshot.seenProblem === 'unreadable' ? ' Không đọc được tệp ghi các báo cáo đã xem: chưa lưu được “Đã xem” cho tới khi tệp dùng lại được.'
         : ' Không ghi được tệp các báo cáo đã xem.';
+    const answers = snapshot.answersProblem === null ? ''
+      : snapshot.answersProblem === 'unreadable' ? ' Không đọc được tệp ghi các câu trả lời: chưa trả lời được trên bảng cho tới khi tệp dùng lại được.'
+        : ' Không ghi được tệp các câu trả lời.';
     const every = Math.round(snapshot.pollMs / 1000) + ' giây';
     if (snapshot.state === 'never') {
-      return 'Chưa đọc được Orca; có thể Orca chưa chạy. Bảng tự thử lại sau mỗi ' + every + '.' + table + marks;
+      return 'Chưa đọc được Orca; có thể Orca chưa chạy. Bảng tự thử lại sau mỗi ' + every + '.' + table + marks + answers;
     }
     if (snapshot.state === 'old') {
-      return 'Không đọc được Orca. Dữ liệu dưới đây là của lần đọc cuối và đã cũ. Bảng tự thử lại sau mỗi ' + every + '.' + table + marks;
+      return 'Không đọc được Orca. Dữ liệu dưới đây là của lần đọc cuối và đã cũ. Bảng tự thử lại sau mỗi ' + every + '.' + table + marks + answers;
     }
     const parts = [];
     const faces = botFaces(snapshot.bots);
@@ -516,6 +525,7 @@
     }
     if (table) parts.push(table.trim());
     if (marks) parts.push(marks.trim());
+    if (answers) parts.push(answers.trim());
     return parts.join(' ');
   }
 
@@ -543,7 +553,7 @@
       const nodes = [...ownerStrip(snapshot.bots, faces), show(snapshot.bots, faces)];
       // The card the keyboard is on is built again with the others: the focus goes to its new one.
       const focused = document.activeElement && document.activeElement.closest('#board .card');
-      const onMark = document.activeElement && document.activeElement.matches('.seen');
+      const pressed = focused && document.activeElement.dataset.press; // on one of its buttons
       const fold = document.activeElement && document.activeElement.dataset.fold; // or a button that opens and closes
       const picked = pickedNumber(); // and a number that is selected is selected again in its new card
       // One step, with no layout in between: the page stays where it was scrolled to. WebKit
@@ -552,7 +562,7 @@
       $('board').replaceChildren(...nodes);
       if (scrollY !== top) scrollTo(0, top);
       const again = focused && cardOf({ bot: focused.dataset.bot, id: focused.dataset.item, zone: focused.dataset.zone });
-      const button = onMark && again && again.querySelector('.seen');
+      const button = pressed && again && again.querySelector('[data-press="' + pressed + '"]');
       if (button) button.focus({ preventScroll: true });
       else if (again) reachable(again.querySelector('.open')).focus({ preventScroll: true });
       const folder = fold && [...document.querySelectorAll('#board [data-fold]')].find((node) => node.dataset.fold === fold);
@@ -585,7 +595,7 @@
   }
   VIEWS.forEach((name) => $('view-' + name).addEventListener('click', () => setView(name)));
 
-  // ---- a report: "Đã xem", and the way back ----
+  // ---- what can be pressed: "Đã xem" on a report, an answer to a question, and the way back ----
   //
   // A press asks the server, and the card moves only when the server has it on
   // its disk: the answer is the board as it is then. The presses go one after
@@ -596,18 +606,50 @@
   const UNDO_MS = 10000;     // how long 'Hoàn tác' is there
   const QUIET_MS = 500;      // so long after a card has moved, another press on the same place is the second half of a double one
 
-  const saving = new Set();  // the cards that are being saved, as refKey gives them
+  const saving = new Map();  // the cards that are being saved, as refKey gives them, and what was pressed
   let marks = 0;             // how many presses have ended
   let queue = Promise.resolve();
-  let toast = null;          // { ref, title, want, failed } of the last press that ended
+  let toast = null;          // { act, failed, place } of the last press that ended
   let toastTimer = null;
   let press = null;          // where the last press was, and until when a second one there counts as the same
+  let movedUntil = 0;        // on a phone the buttons of the open card move when the message goes: until when a press on one may be meant for another
 
   const refKey = (ref) => JSON.stringify([ref.bot, ref.id]);
 
   function itemOf(ref) {
     const bot = snapshot && snapshot.bots.find((one) => one.key === ref.bot);
     return (bot && bot.items.find((one) => one.id === ref.id)) || null;
+  }
+
+  const quoted = (title) => '“' + title + '”';
+
+  /**
+   * What a press does. `door` and `body` go to the server, `key` tells it from
+   * other presses on the same card. `holds`: the card is as this press wants
+   * it; `lasts`: what it did is still so, and `back` can undo it. `said` and
+   * `unsaid` are the words for it, `group` is where its card stands.
+   */
+  const seeing = (ref, title, want) => ({
+    ref, door: '/api/mark', body: { seen: want }, key: 'seen', group: '.owner.reports',
+    holds: (item) => (want ? !!item.seen : item.report),
+    lasts: (item) => !!item.seen && item.seen.undo,
+    said: (want ? 'Đã xem ' : 'Đã đánh dấu chưa xem ') + quoted(title) + '.',
+    unsaid: (want ? '“Đã xem” cho ' : 'việc đánh dấu chưa xem cho ') + quoted(title),
+    back: want ? () => seeing(ref, title, false) : null,
+  });
+
+  /** One choice for each question of `ask`; null takes the answer back. */
+  function answering(ref, title, ask, choices) {
+    const lasts = (item) => !!underWay(item) && item.answered.ask === ask.id;
+    const labels = choices && choices.map(([n], place) => plainWords(ask.questions[place].options[n].label)).join('; ');
+    return {
+      ref, door: '/api/answer', body: { ask: ask.id, choices }, key: JSON.stringify(choices), group: '.owner:not(.reports)',
+      holds: (item) => (choices ? lasts(item) && JSON.stringify(item.answered.choices) === JSON.stringify(choices) : !!item.ask && item.ask.id === ask.id),
+      lasts,
+      said: choices ? 'Bạn chọn: ' + labels + ', cho ' + quoted(title) + '.' : 'Đã hoàn tác câu trả lời cho ' + quoted(title) + '.',
+      unsaid: (choices ? 'câu trả lời cho ' : 'việc hoàn tác câu trả lời cho ') + quoted(title),
+      back: choices ? () => answering(ref, title, ask, null) : null,
+    };
   }
 
   /** The button of a report. `want`: true for "Đã xem", false for the way back. */
@@ -617,26 +659,85 @@
     const button = el('button', className, words);
     button.type = 'button';
     button.setAttribute('aria-label', words + ': ' + title);
+    button.dataset.press = 'seen';
     if (busy) button.setAttribute('aria-disabled', 'true'); // not `disabled`: the keyboard would lose its place
-    button.addEventListener('click', () => mark(ref, title, want));
+    button.addEventListener('click', () => start(seeing(ref, title, want)));
     return button;
   }
 
-  function mark(ref, title, want) {
-    if (saving.has(refKey(ref))) return;
-    saving.add(refKey(ref));
-    draw();
-    queue = queue.then(() => save(ref, title, want));
+  // ---- a question that can be answered here: only one for which the server gives `ask` ----
+
+  /** A text without its marks: bold and code are only shown where a text is read. */
+  const plainWords = (text) => seenIn(pieces(text));
+
+  /** A choice: its words, whether the bot would take it, its hint. No link in it: it is pressed as a whole. */
+  function choiceWords(option, recommended) {
+    const node = el('span', 'choice-words');
+    const name = node.appendChild(el('span', 'name'));
+    showPieces(name, pieces(option.label), false);
+    if (recommended) node.append(' ', el('span', 'pick', '(bot đề xuất)'));
+    if (option.detail) showPieces(node.appendChild(el('span', 'sub')), pieces(option.detail), false);
+    return node;
   }
 
-  async function save(ref, title, want) {
+  /** The buttons of the one question of a card. */
+  function choiceButtons(ref, item) {
+    const [question] = item.ask.questions;
+    const box = el('div', 'choices');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', plainWords(question.prompt));
+    const busy = saving.get(refKey(ref));
+    question.options.forEach((option, n) => {
+      const act = answering(ref, item.title, item.ask, [[n]]);
+      const button = el('button', 'choice');
+      button.type = 'button';
+      button.dataset.press = button.dataset.focus = 'choice:' + n;
+      button.append(choiceWords(option, n === question.recommended));
+      if (busy) button.setAttribute('aria-disabled', 'true');
+      if (busy === act.key) button.append(el('span', 'sub', 'Đang lưu…'));
+      button.addEventListener('click', () => start(act));
+      box.appendChild(button);
+    });
+    return box;
+  }
+
+  /** The bot did not fetch the last answer. */
+  const missedNote = ({ answered }) => (answered && answered.missed
+    ? [el('p', 'missed', 'Bot chưa nhận câu trả lời lúc ' + when(answered.at) + '. Bấm lại, hoặc trả lời trong Orca.')] : []);
+
+  /** On the card: a single question whole with its buttons; several are answered in the open card. */
+  function askNodes(ref, item) {
+    const { questions } = item.ask;
+    if (questions.length === 1) {
+      const line = el('p', 'line');
+      showPieces(line, pieces(questions[0].prompt), false);
+      return [line, ...missedNote(item), choiceButtons(ref, item)];
+    }
+    const opener = el('button', 'to-answer', 'Trả lời ' + questions.length + ' câu hỏi');
+    opener.type = 'button';
+    opener.dataset.press = 'answer';
+    opener.setAttribute('aria-haspopup', 'dialog');
+    opener.setAttribute('aria-label', opener.textContent + ': ' + item.title);
+    return [...twoLines(item), ...missedNote(item), opener];
+  }
+
+  function start(act) {
+    const key = refKey(act.ref);
+    if (saving.has(key)) return;
+    saving.set(key, act.key);
+    draw();
+    queue = queue.then(() => save(act));
+  }
+
+  async function save(act) {
+    const { ref } = act;
     let failed = null;
     let answer = null;
     try {
-      const res = await fetch('/api/mark', {
+      const res = await fetch(act.door, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bot: ref.bot, id: ref.id, seen: want }),
+        body: JSON.stringify({ bot: ref.bot, id: ref.id, ...act.body }),
         cache: 'no-store',
         signal: AbortSignal.timeout(MARK_WAIT_MS),
       });
@@ -651,33 +752,38 @@
       snapshot = answer;
       lost = false;
     }
-    toast = { ref, title, want, failed };
+    const last = toast;
+    toast = { act, failed };
     clearTimeout(toastTimer);
     if (!failed) toastTimer = setTimeout(endToast, UNDO_MS); // a failure stays until it is closed, or until the card is as it was meant to be
-    // The keyboard was on the button of a card that leaves: it goes to 'Hoàn tác', and from there to the next report.
+    // The keyboard was on the button of a card that leaves: it goes to 'Hoàn tác', and from there to the next one.
     const from = document.activeElement;
-    const place = reportPlace(from);
+    const place = pressPlace(from);
     const wasOnToast = from === $('toast-button');
     if (press) press.until = performance.now() + QUIET_MS;
     draw();
-    if (place !== null && !document.activeElement.matches('.seen')) {
+    if (place !== null && !document.activeElement.matches('.seen, .choice, .send')) {
       toast.place = place;
       $('toast-button').focus({ preventScroll: true });
-    } else if (wasOnToast && !failed) leaveToast();
+    } else if (wasOnToast && !failed) {
+      toast.place = last.place;
+      leaveToast();
+    }
     if (failed) poll();
   }
 
-  /** Which of the reports the button `node` belongs to; null when it is no such button. */
-  function reportPlace(node) {
-    const at = [...document.querySelectorAll('.reports .seen')].indexOf(node);
-    return at === -1 ? null : at;
+  /** Where the button `node` of a card on top stands: the place of its card in the group, or 'panel' for one that answers in the open card; null when it is no such button. */
+  function pressPlace(node) {
+    if (node.matches('#detail-answer *')) return 'panel';
+    const card = node.matches('.seen, .choice') && node.closest('.owner .card');
+    return card ? [...card.parentNode.children].indexOf(card) : null;
   }
 
-  /** From the message to the card it was about when that is back, else to the report that took its place, else to the board. */
+  /** From the message to the card it was about when that is back, else to the one that took its place, else to the board. */
   function leaveToast() {
-    if ($('board').inert) return $('detail-close').focus();
-    const cards = [...document.querySelectorAll('.reports .card')];
-    const back = toast && cards.find((node) => node.dataset.bot === toast.ref.bot && node.dataset.item === toast.ref.id);
+    if ($('board').inert || (open && toast && toast.place === 'panel')) return (document.querySelector('#detail-answer button') || $('detail-close')).focus();
+    const cards = toast ? [...document.querySelectorAll(toast.act.group + ' .card')] : [];
+    const back = toast && cards.find((node) => node.dataset.bot === toast.act.ref.bot && node.dataset.item === toast.act.ref.id);
     const next = back || cards[Math.min((toast && toast.place) || 0, cards.length - 1)];
     return (next ? next.querySelector('.open') : $('board')).focus({ preventScroll: true });
   }
@@ -692,19 +798,16 @@
 
   /** Show what the last press led to. A press that failed is forgotten once the card is as it was meant to be. */
   function syncToast() {
-    const item = toast && itemOf(toast.ref);
-    const undo = !!item && !!item.seen && item.seen.undo;
-    if (toast && toast.failed && item && (toast.want ? !!item.seen : item.report)) return endToast();
-    if (toast && !toast.failed && toast.want && !undo) return endToast(); // taken back on another device, or closed in Orca
-    const name = toast && '“' + toast.title + '”';
-    const words = !toast ? ''
-      : toast.failed ? 'Chưa lưu được ' + (toast.want ? '“Đã xem” cho ' : 'việc đánh dấu chưa xem cho ') + name + ': ' + toast.failed + '.'
-        : toast.want ? 'Đã xem ' + name + '.' : 'Đã đánh dấu chưa xem ' + name + '.';
+    const item = toast && itemOf(toast.act.ref);
+    const back = toast && toast.act.back;
+    if (toast && toast.failed && item && toast.act.holds(item)) return endToast();
+    if (back && !toast.failed && !(item && toast.act.lasts(item))) return endToast(); // taken back on another device, or Orca says something else of the card by now
+    const words = !toast ? '' : toast.failed ? 'Chưa lưu được ' + toast.act.unsaid + ': ' + toast.failed + '.' : toast.act.said;
     if ($('toast-text').textContent !== words) $('toast-text').textContent = words; // announced only when it changes
     $('toast').classList.toggle('on', !!toast);
     $('toast').classList.toggle('failed', !!toast && !!toast.failed);
     const button = $('toast-button');
-    button.hidden = !toast || (!toast.failed && !toast.want);
+    button.hidden = !toast || (!toast.failed && !back);
     button.textContent = toast && toast.failed ? 'Đóng' : 'Hoàn tác';
     return undefined;
   }
@@ -712,7 +815,7 @@
   $('toast-button').addEventListener('click', () => {
     if (!toast) return;
     if (toast.failed) endToast();
-    else mark(toast.ref, toast.title, false);
+    else start(toast.act.back());
   });
   // From the message Tab goes on where the keyboard was.
   $('toast-button').addEventListener('keydown', (event) => {
@@ -722,10 +825,11 @@
   });
   // The second half of a double press: the card has gone by then, and what came into its place was not meant.
   document.addEventListener('click', (event) => {
-    if (press && performance.now() < press.until && (event.detail === 0 || Math.hypot(event.clientX - press.x, event.clientY - press.y) < 24)) {
+    const twice = press && performance.now() < press.until && (event.detail === 0 || Math.hypot(event.clientX - press.x, event.clientY - press.y) < 24);
+    if (twice || (event.detail > 0 && performance.now() < movedUntil && event.target.closest('#detail :is(.choice, .send)'))) {
       event.preventDefault();
       event.stopPropagation();
-    } else if (event.target.closest('.seen, .unsee, #toast-button')) press = { x: event.clientX, y: event.clientY, until: 0 };
+    } else if (event.target.closest('.seen, .unsee, .choice, .send, #toast-button')) press = { x: event.clientX, y: event.clientY, until: 0 };
   }, true);
 
   // ---- what is inside one item: the card that is open ----
@@ -740,6 +844,7 @@
   };
   const PR_REVIEWS = { approved: 'đã được duyệt', changes_requested: 'bị yêu cầu sửa' };
   const READING = 'Đang đọc chi tiết…';
+  const ASKED = 'Cần bạn trả lời';
   const TABS = ['runs', 'history', 'tools']; // as they stand in the page; the first only on a card that has runs
 
   let open = null;     // the card that is open: { bot, id, … } (see showDetail)
@@ -1397,12 +1502,17 @@
     return node;
   }
 
-  function questionNodes(question) {
+  /** `here`: what can be answered here (`ask`), or was (`answered`), of the question that is shown; see drawDetail. */
+  function questionNodes(question, here) {
     const nodes = [];
     if (question.context) nodes.push(wholeText(question.context, 'question')); // whole: the owner has to read it to answer
-    question.questions.forEach((ask, place) => {
+    (here.ask || question).questions.forEach((ask, place) => {
       const key = 'ask:' + place;
       nodes.push(wholeText(ask.prompt, key, 'ask'));
+      if (here.ask) {
+        if (here.ask.questions.length > 1) nodes.push(picks(here.ask, place)); // the choices of a single one are buttons below
+        return;
+      }
       if (ask.options.length === 0) return;
       const list = el('ul', 'options');
       ask.options.forEach((option, index) => {
@@ -1414,8 +1524,49 @@
       });
       nodes.push(list);
     });
-    nodes.push(el('p', 'sub', 'Trả lời trong Orca.'));
+    if (here.ask) nodes.push(...missedNote(here));
+    else nodes.push(here.answered ? el('p', 'chosen', answeredWords(here.answered)) : el('p', 'sub', 'Trả lời trong Orca.'));
     return nodes;
+  }
+
+  /** The choices of one question of several, of which one is picked. What is picked is sent with 'Gửi'. */
+  function picks(ask, place) {
+    const { prompt, options, recommended } = ask.questions[place];
+    const box = el('div', 'choices');
+    box.setAttribute('role', 'radiogroup');
+    box.setAttribute('aria-label', plainWords(prompt));
+    options.forEach((option, n) => {
+      const row = box.appendChild(el('label', 'choice'));
+      const input = row.appendChild(el('input'));
+      input.type = 'radio';
+      input.name = 'pick:' + place;
+      input.checked = open.picks[ask.id + ':' + place] === n;
+      input.dataset.focus = 'pick:' + place + ':' + n;
+      input.addEventListener('change', () => {
+        open.picks[ask.id + ':' + place] = n;
+        drawDetail();
+      });
+      row.append(choiceWords(option, n === recommended));
+    });
+    return box;
+  }
+
+  /** What stays in view under the question: its buttons, or 'Gửi' for several questions. */
+  function answerNodes(ref, item) {
+    const { ask, title } = item;
+    if (ask.questions.length === 1) return [choiceButtons(ref, item)];
+    const picked = ask.questions.map((_question, place) => open.picks[ask.id + ':' + place]);
+    const left = picked.filter((n) => n === undefined).length;
+    const busy = saving.has(refKey(ref));
+    const send = el('button', 'send', busy ? 'Đang lưu…' : 'Gửi');
+    send.type = 'button';
+    send.dataset.focus = 'send';
+    send.setAttribute('aria-describedby', 'send-note');
+    if (busy || left > 0) send.setAttribute('aria-disabled', 'true');
+    send.addEventListener('click', () => { if (left === 0) start(answering(ref, title, ask, picked.map((n) => [n]))); });
+    const note = el('p', 'sub', left > 0 ? 'Còn ' + left + ' câu chưa chọn.' : 'Đã chọn đủ ' + picked.length + ' câu.');
+    note.id = 'send-note';
+    return [send, note];
   }
 
   /**
@@ -1423,7 +1574,7 @@
    * workers, the links. Each is [label, what it shows, a function that makes
    * its nodes, whether it takes the whole width].
    */
-  function factRows(detail, now, waiting, isReport) {
+  function factRows(detail, now, waiting, isReport, here) {
     const rows = [];
     const row = (label, data, make, wide) => { if (data && data.length !== 0) rows.push([label, data, make, wide]); };
     // A report is what the card is about: whole, and before everything else.
@@ -1432,7 +1583,7 @@
     if (isReport) row('Mô tả', detail.description, () => [wholeText(detail.description, 'description')], true);
     row('Xong khi', detail.doneMeans, () => [textBlock(detail.doneMeans, 'doneMeans')]);
     if (!isReport) row('Mô tả', detail.description, () => [textBlock(detail.description, 'description')]);
-    row('Cần bạn trả lời', detail.question, () => questionNodes(detail.question), true);
+    row(ASKED, detail.question && [detail.question, here], () => questionNodes(detail.question, here), true);
     row(waiting, [detail.wait, detail.wakesAt].filter((one) => one !== null), () => {
       const waits = [];
       if (detail.wait) {
@@ -1887,7 +2038,7 @@
       if (mine.seen.item.seen) meta.appendChild(el('span', '', seenWords(mine.seen.item)));
     });
     drawClose(mine);
-    // The one thing that can be pressed in here: a report was seen, or not after all.
+    // A report was seen, or not after all.
     const now = item && (item.report || (item.seen && item.seen.undo)) ? item : null;
     part('mark', [now && [now.title, now.report, now.at], item && !!item.seen, saving.has(refKey(mine))], () => {
       const button = now ? [markButton({ bot: mine.bot, id: mine.id }, now.title, now.report, now.report ? 'seen' : 'unsee')] : [];
@@ -1901,9 +2052,15 @@
     // Also after the press, and after Orca has closed the card.
     // A card that is only read because another names it is there to be read, like a report.
     const isReport = !!mine.named || (!!mine.seen && (mine.seen.item.report || !!mine.seen.item.seen));
-    document.body.classList.toggle('with-reading', isReport || (!!mine.seen && mine.seen.item.status === 'needs_you'));
+    document.body.classList.toggle('with-reading', isReport || (!!mine.seen && (mine.seen.item.status === 'needs_you' || !!mine.seen.item.answered)));
     // A row that says the same stays the nodes it is: with what is selected in it, and its table where it was scrolled to.
-    const rows = detail ? factRows(detail, mine.answer.now, waiting, isReport) : [];
+    // The buttons stand beside the very question they answer: the card and the board are read at different times.
+    const asked = detail && detail.question && detail.question.id;
+    const here = {
+      ask: item && item.ask && item.ask.id === asked ? item.ask : null,
+      answered: item && item.answered && item.answered.ask === asked ? item.answered : null,
+    };
+    const rows = detail ? factRows(detail, mine.answer.now, waiting, isReport, here) : [];
     const drawn = rows.map(([label, data, , wide]) => { const says = JSON.stringify(data); return [label, says, wide, namedIn(detail, says)]; });
     part('facts', drawn, () => {
       const before = mine.rows;
@@ -1914,9 +2071,19 @@
         value.append(...make());
         return [says, [el('dt', wide ? 'wide' : '', label), value]];
       }));
-      const [old, next] = [$('detail-facts'), [...mine.rows.values()].flat()];
-      [...old.children].forEach((node) => { if (!next.includes(node)) node.remove(); });
-      next.forEach((node, index) => { if (old.children[index] !== node) old.insertBefore(node, old.children[index] || null); });
+      // The buttons come right after the question: what follows it in the list then stands after them.
+      const made = [...mine.rows.values()];
+      const until = here.ask ? rows.findIndex(([label]) => label === ASKED) + 1 : made.length;
+      [['detail-facts', made.slice(0, until)], ['detail-rest', made.slice(until)]].forEach(([id, some]) => {
+        const [old, next] = [$(id), some.flat()];
+        [...old.children].forEach((node) => { if (!next.includes(node)) node.remove(); });
+        next.forEach((node, index) => { if (old.children[index] !== node) old.insertBefore(node, old.children[index] || null); });
+      });
+      $('detail-rest').hidden = until === made.length;
+    });
+    part('answer', here.ask && [item.title, here.ask, mine.picks, saving.get(refKey(mine)) || null], () => {
+      $('detail-answer').replaceChildren(...(here.ask ? answerNodes({ bot: mine.bot, id: mine.id }, item) : []));
+      $('detail-answer').hidden = !here.ask;
     });
     // Not read, and nothing from before: the tabs say so rather than stand empty.
     const nothing = !detail && problem && problem !== READING ? [el('p', 'note', 'Chưa có gì để hiện.')] : [];
@@ -2154,8 +2321,9 @@
     open = {
       bot: ref.bot, id: ref.id, zone: ref.zone, named: ref.named, title: ref.title, file: ref.file, text: null, back: (history.state && history.state.back) || null, at: at || null,
       tab: (at && at.tab) || 'history', answer: null, workers: {}, seen: null,
-      gone: false, missed: false, reading: false, again: false, read: false, picked: !!at, rows: new Map(),
+      gone: false, missed: false, reading: false, again: false, read: false, picked: !!at, rows: new Map(), picks: {},
     };
+    movedUntil = 0; // nothing in a card just opened has moved
     unfolded.clear();
     if (at) at.unfolded.forEach((key) => unfolded.add(key));
     parts = {};
@@ -2163,6 +2331,7 @@
     $('detail').classList.toggle('with-file', !!open.file);
     $('detail-file').replaceChildren();
     $('detail-mark').replaceChildren();
+    $('detail-answer').hidden = true;
     $('detail').scrollTop = 0;
     document.body.classList.add('with-detail');
     syncCover();
@@ -2230,7 +2399,7 @@
     // nothing. One that did not opens the card like a press beside it: a screen reader or a
     // voice command that presses the number, and in some browsers a finger's tap.
     const number = event.target.closest('.num');
-    const opens = number ? !getSelection().containsNode(number, true) : event.target.closest('.open, .cut');
+    const opens = number ? !getSelection().containsNode(number, true) : event.target.closest('.open, .cut, .to-answer');
     if (card && opens) openCard({ bot: card.dataset.bot, id: card.dataset.item, zone: card.dataset.zone });
   });
   $('detail-close').addEventListener('click', closeDetail);
@@ -2250,6 +2419,18 @@
     });
   });
   phone.addEventListener('change', syncCover);
+  // What the keyboard goes to keeps clear of the buttons that stay in view.
+  new ResizeObserver(() => {
+    document.body.style.setProperty('--answer', $('detail-answer').offsetHeight + 'px');
+  }).observe($('detail-answer'), { box: 'border-box' });
+  // On a phone the open card ends where the message begins.
+  let strip = 0;
+  new ResizeObserver(() => {
+    const height = $('toast').offsetHeight;
+    document.body.style.setProperty('--toast', height + 'px');
+    if (strip > 0 && height === 0 && open && phone.matches) movedUntil = performance.now() + QUIET_MS;
+    strip = height;
+  }).observe($('toast'), { box: 'border-box' });
 
   // Ask the server again and again, one request at a time, only while the page is visible.
   let busy = false;

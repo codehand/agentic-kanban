@@ -32,14 +32,22 @@
  * seen is done for the board, from the moment of the press on, whatever Orca
  * says of it. What is marked is kept in seen.ts; what a round learns about
  * those cards is told there, and never a read that failed.
+ *
+ * A question whose bot allows it can be answered here (SourceItem.ask). The
+ * answer is kept in answers.ts, and the bots fetch it (givenAnswers). From the
+ * press on the card stands with what is at work, until Orca says something
+ * else of it; when Orca still asks the same long after, it needs its owner again.
  */
+import { TAKEN_MS, UNDO_MS, type AnswerEntry, type Answers } from './answers.js'
 import type { Moment } from './dates.js'
 import type { Projects } from './projects.js'
-import type { CardFact, Seen, SeenProblem } from './seen.js'
+import type { FileProblem } from './kept-file.js'
+import type { CardFact, Seen } from './seen.js'
 import {
   SourceError,
   type AutomationSource,
   type BoardSource,
+  type ItemAsk,
   type SourceBot,
   type SourceFailure,
   type SourceItem,
@@ -80,7 +88,15 @@ export interface BoardItem {
   report: boolean
   /** Set when the owner has marked it as seen: whether that can still be taken back (Orca has not closed it). */
   seen: { undo: boolean } | null
-  /** When it was closed or seen (done) or last changed (open), ms since the epoch. */
+  /** What can be answered on the board now; null for a question that is answered in Orca, and for anything else. */
+  ask: ItemAsk | null
+  /**
+   * What the owner has answered on the board to the question that is open in
+   * Orca: the words of their choice for each question of it. `missed`: that
+   * was long ago, the bot did not take it, and the card needs them again.
+   */
+  answered: { ask: string; choices: number[][]; labels: string[]; at: number; missed: boolean } | null
+  /** When it was closed or seen (done), answered here, or last changed (open), ms since the epoch. */
   at: number
 }
 
@@ -93,10 +109,16 @@ export interface SeenCard {
   at: number
 }
 
+/** An answer for a question that is still open, for the bots (GET /api/answers). */
+export interface GivenAnswer extends SeenCard {
+  ask: string
+  choices: number[][]
+}
+
 /**
  * How a press ended: saved (or it was so already); no such card here; a card
  * for which it does not hold (no report, or for the way back not seen or
- * closed by Orca); not on the disk.
+ * closed by Orca; another question, or none to answer here); not on the disk.
  */
 export type MarkResult = 'saved' | 'unknown' | 'refused' | 'not-saved'
 
@@ -148,7 +170,9 @@ export interface BoardSnapshot {
    */
   waiting: Record<WaitsFor, ItemRef[]>
   /** Why reports cannot be marked as seen now (seen.ts); null when they can. */
-  seenProblem: SeenProblem | null
+  seenProblem: FileProblem | null
+  /** Why questions cannot be answered here now (answers.ts); null when they can. */
+  answersProblem: FileProblem | null
   bots: BoardBot[]
 }
 
@@ -201,6 +225,14 @@ export interface Board {
   mark(botKey: string, itemId: string, seen: boolean): MarkResult
   /** The cards marked as seen that Orca still has open, also those that have left the board. */
   seenCards(): SeenCard[]
+  /**
+   * The owner answers the question `ask` of a card with one choice for each
+   * question of it, or with null takes that back. `device`: the address they
+   * pressed at, to be kept beside it.
+   */
+  answer(botKey: string, itemId: string, ask: string, choices: number[][] | null, device: string | null): MarkResult
+  /** The answers that can no longer be taken back, to questions Orca still has open. */
+  givenAnswers(): GivenAnswer[]
 }
 
 function reasonOf(err: unknown): SourceFailure {
@@ -284,6 +316,13 @@ function factOf(item: SourceItem, at: number): CardFact {
   return item.report ? 'report' : item.status === 'done' && !closedLongAgo(item, at) ? 'closed' : 'other'
 }
 
+/** The words of a choice for each question; null when they are not exactly one of its choices for each. */
+function labelsOf(ask: ItemAsk, choices: number[][]): string[] | null {
+  if (choices.length !== ask.questions.length) return null
+  const labels = choices.flatMap((of, n) => (of.length === 1 ? (ask.questions[n]!.options[of[0]!]?.label ?? []) : []))
+  return labels.length === choices.length ? labels : null
+}
+
 export function createBoard(opts: {
   source: BoardSource
   /** Which project an item belongs to. Without it no item has one. */
@@ -292,6 +331,8 @@ export function createBoard(opts: {
   automations?: AutomationSource
   /** Which reports the owner has seen. Without it a report is a card like any other that needs the owner. */
   seen?: Seen
+  /** What the owner has answered here. Without it every question is answered in Orca. */
+  answers?: Answers
   pollMs?: number
   /**
    * A bot whose last good read is older than this is shown as old even
@@ -349,20 +390,38 @@ export function createBoard(opts: {
     }
   }
 
+  /** The answer given here to what an item asks now. */
+  function answerOf(state: BotState, item: SourceItem): { entry: AnswerEntry; labels: string[] } | null {
+    const entry = item.ask ? opts.answers?.get(state.bot.machine?.on ?? null, item.id, item.ask.id) : null
+    const labels = entry && labelsOf(item.ask!, entry.choices)
+    return entry && labels ? { entry, labels } : null
+  }
+
   /**
-   * How the board shows an item: its status, since when, and whether it was
-   * marked as seen. null for one it does not show: a status it does not know,
+   * How the board shows an item: its status, since when, whether it was
+   * marked as seen, and what was answered here. null for one it does not show: a status it does not know,
    * or done more than 24 hours ago. A seen report counts from the press on,
    * also after Orca has closed it.
    */
-  function shownAs(bot: SourceBot, item: SourceItem, at: number): Pick<BoardItem, 'status' | 'seen' | 'at'> | null {
+  function shownAs(state: BotState, item: SourceItem, at: number): Pick<BoardItem, 'status' | 'seen' | 'ask' | 'answered' | 'at'> | null {
+    const { bot } = state
+    const none = { seen: null, ask: null, answered: null }
     const status = STATUSES.find((s) => s === item.status)
     const entry = opts.seen?.get(bot.machine?.on ?? null, item.id)
     if (entry && (entry.closed ? status === 'done' : item.report)) {
-      return entry.at <= at - DONE_WINDOW_MS ? null : { status: 'done', seen: { undo: !entry.closed }, at: entry.at }
+      return entry.at <= at - DONE_WINDOW_MS ? null : { ...none, status: 'done', seen: { undo: !entry.closed }, at: entry.at }
     }
     if (!status || closedLongAgo(item, at)) return null
-    return { status, seen: null, at: status === 'done' ? item.closedAt! : item.updatedAt }
+    const answer = answerOf(state, item)
+    if (answer) {
+      const { entry, labels } = answer
+      // Only a read from after that time can say that the question is still open.
+      const missed = state.readAt !== null && state.readAt > entry.at + TAKEN_MS
+      const answered = { ask: entry.ask, choices: entry.choices, labels, at: entry.at, missed }
+      if (!missed) return { ...none, status: 'in_progress', answered, at: entry.at }
+      return { ...none, status, ask: item.ask, answered, at: item.updatedAt }
+    }
+    return { ...none, status, ask: opts.answers ? item.ask ?? null : null, at: status === 'done' ? item.closedAt! : item.updatedAt }
   }
 
   function report(what: string, before: SourceFailure | null, err: unknown): void {
@@ -415,13 +474,14 @@ export function createBoard(opts: {
     }
     if (states.length > 0) {
       opts.seen?.endRound(states[0]!.bot.machine?.on ?? null, whole ? found : null, rosterReads)
+      opts.answers?.tidy(now())
     }
     // Where the workers of the items on the board run, for the view by project. Only started
     // here: the round does not wait for it, and a machine that gave no answer is not asked.
     if (read) {
       opts.projects?.learn(
         states[0]!.bot.machine,
-        states.flatMap((state) => state.items.filter((item) => shownAs(state.bot, item, now()) !== null)),
+        states.flatMap((state) => state.items.filter((item) => shownAs(state, item, now()) !== null)),
       )
       void readAutomations(states[0]!.bot.machine)
     }
@@ -494,7 +554,7 @@ export function createBoard(opts: {
       const { bot } = state
       const items: BoardItem[] = []
       for (const item of state.items) {
-        const as = shownAs(bot, item, at)
+        const as = shownAs(state, item, at)
         if (!as) {
           if (item.status !== 'canceled' && !STATUSES.some((s) => s === item.status)) unknownStatus++
           continue
@@ -510,6 +570,8 @@ export function createBoard(opts: {
           ...waitOf(as.status, item, automations.get(machineOf(bot))?.watching ?? null, at),
           report: opts.seen !== undefined && item.report && as.seen === null,
           seen: as.seen,
+          ask: as.ask,
+          answered: as.answered,
           at: as.at,
         }
         items.push(made)
@@ -560,6 +622,7 @@ export function createBoard(opts: {
       projects: { names: placed.names, unread: placed.unread },
       waiting: { somebody: group('somebody'), day: group('day') },
       seenProblem: opts.seen?.problem() ?? null,
+      answersProblem: opts.answers?.problem() ?? null,
       bots: out,
     }
   }
@@ -580,7 +643,7 @@ export function createBoard(opts: {
     find(botKey, itemId) {
       const state = bots.get(botKey)
       const item = state?.items.find((i) => i.id === itemId)
-      if (!state || !item || !shownAs(state.bot, item, now())) return null
+      if (!state || !item || !shownAs(state, item, now())) return null
       const sameMachine = [...bots.values()].filter((other) => machineOf(other.bot) === machineOf(state.bot))
       return {
         bot: state.bot,
@@ -598,9 +661,10 @@ export function createBoard(opts: {
       if (machine === undefined) return null
       const number = Number(digits)
       const label = (machine ? marks.get(machine.on)! : OWN_MARK) + number
-      for (const [key, { bot, items }] of bots) {
+      for (const [key, state] of bots) {
+        const { bot, items } = state
         const item = (bot.machine?.on ?? null) === (machine?.on ?? null) && items.find((one) => one.number === number)
-        if (item) return { machine, number, label, card: shownAs(bot, item, now()) ? { bot: key, id: item.id, title: item.title } : null }
+        if (item) return { machine, number, label, card: shownAs(state, item, now()) ? { bot: key, id: item.id, title: item.title } : null }
       }
       return { machine, number, label, card: null }
     },
@@ -611,7 +675,7 @@ export function createBoard(opts: {
       const machine = state.bot.machine?.on ?? null
       const entry = opts.seen.get(machine, itemId)
       if (!item.report || (!wanted && !entry)) return 'refused'
-      if (wanted && entry) return shownAs(state.bot, item, now()) ? 'saved' : 'unknown' // seen already: the first time stays
+      if (wanted && entry) return shownAs(state, item, now()) ? 'saved' : 'unknown' // seen already: the first time stays
       return opts.seen.mark(machine, itemId, wanted ? now() : null) ? 'saved' : 'not-saved'
     },
     seenCards() {
@@ -621,6 +685,34 @@ export function createBoard(opts: {
           const item = (bot.machine?.on ?? null) === entry.machine && items.find((i) => i.id === entry.uid)
           if (item && item.report && !entry.closed) {
             return [{ uid: entry.uid, number: item.number, machine: bot.machine?.name ?? null, at: entry.at }]
+          }
+        }
+        return []
+      })
+    },
+    answer(botKey, itemId, ask, choices, device) {
+      const state = bots.get(botKey)
+      const item = state?.items.find((i) => i.id === itemId)
+      if (!opts.answers || !state || !item) return 'unknown'
+      if (item.ask?.id !== ask) return 'refused'
+      const machine = state.bot.machine?.on ?? null
+      if (choices === null) {
+        const given = answerOf(state, item)?.entry
+        if (!given || now() >= given.at + UNDO_MS) return 'refused'
+        return opts.answers.undo(machine, itemId, ask) ? 'saved' : 'not-saved'
+      }
+      if (shownAs(state, item, now())?.status !== 'needs_you' || !labelsOf(item.ask, choices)) return 'refused'
+      return opts.answers.add({ uid: itemId, machine, ask, choices, at: now(), device }) ? 'saved' : 'not-saved'
+    },
+    givenAnswers() {
+      return (opts.answers?.list() ?? []).flatMap((entry): GivenAnswer[] => {
+        if (now() < entry.at + UNDO_MS) return []
+        // As above: only for a card that was read, and that still asks the same.
+        for (const state of bots.values()) {
+          const item = state.items.find((i) => i.id === entry.uid)
+          if (item && answerOf(state, item)?.entry === entry) { // `entry` is of one machine
+            const { uid, ask, choices, at } = entry
+            return [{ uid, number: item.number, machine: state.bot.machine?.name ?? null, ask, choices, at }]
           }
         }
         return []

@@ -50,10 +50,12 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mask } from './mask.js'
 import {
+  ASK_ID,
   SourceError,
   type AutomationSource,
   type BoardSource,
   type DetailSource,
+  type ItemAsk,
   type ItemWake,
   type ItemWorker,
   type PlaceSource,
@@ -65,6 +67,7 @@ import {
   type SourceFile,
   type SourceItem,
   type SourceMachine,
+  type SourceOption,
   type SourcePr,
   type SourceRoster,
   type SourceStep,
@@ -266,7 +269,81 @@ function questionLine(question: unknown): string | null {
   if (!isObject(question)) return null
   const decisions = Array.isArray(question.decisions) ? question.decisions : []
   const asks = decisions.flatMap((decision: unknown) => (isObject(decision) ? [firstLine(decision.question)] : []))
-  return asks.filter((ask) => ask !== null).join(' ') || gistLine(question.gist) || firstLine(question.text)
+  const said = unmarked(question.text)
+  // The summary runs the lines of the text together: of a text with the mark it is not used.
+  return asks.filter((ask) => ask !== null).join(' ') || (said === question.text && gistLine(question.gist)) || firstLine(said)
+}
+
+/**
+ * What a bot writes, as a line of its own, into the context of a question
+ * that may be answered with a button on the board. The line is for the board
+ * alone: it is never shown.
+ */
+const ON_BOARD = 'Bấm được trên board'
+
+const isMark = (line: string): boolean => {
+  const words = line.trimEnd().normalize('NFC')
+  return words === ON_BOARD || words === `${ON_BOARD}.`
+}
+
+/** A text of a bot without that line, and without the empty line that would be left double. */
+function unmarked(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  const lines: string[] = []
+  let afterMark = false
+  for (const line of value.split('\n')) {
+    const before = lines[lines.length - 1]
+    if (isMark(line)) afterMark = true
+    else if (!(afterMark && line.trim() === '' && (before === undefined || before.trim() === ''))) {
+      lines.push(line)
+      afterMark = false
+    }
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Whether the context of a question holds that line. `text` is the context,
+ * then the questions with their choices as Orca writes them ('1. ' before
+ * each of several); only what stands before the first question counts. A
+ * question that is not found there has no context to look in.
+ */
+function isMarked(text: unknown, firstQuestion: string): boolean {
+  if (typeof text !== 'string') return false
+  const at = ['', '1. '].map((number) => `\n${text}`.indexOf(`\n${number}${firstQuestion}`)).filter((place) => place !== -1)
+  return at.length > 0 && text.slice(0, Math.min(...at)).split('\n').some(isMark)
+}
+
+/**
+ * What an item asks, for the buttons of the board. In `decisions` stands each
+ * question with its choices in `replies`, and `multi` when several may be
+ * taken at once. null, and so no button, for a question without the mark, one
+ * that was answered in part, and one in which any part is not as it is known
+ * here: the number of a choice must mean the same to the bot.
+ */
+function parseItemAsk(row: Json): ItemAsk | null {
+  const { question } = row
+  if (row.status !== 'needs_you' || !isObject(question)) return null
+  if (question.partiallyAnswered !== undefined && question.partiallyAnswered !== false) return null
+  if (typeof question.eventId !== 'string' || !ASK_ID.test(question.eventId)) return null
+  if (!Array.isArray(question.decisions) || question.decisions.length === 0) return null
+  const questions: SourceAsk[] = []
+  for (const decision of question.decisions as unknown[]) {
+    if (!isObject(decision) || (decision.multi !== undefined && decision.multi !== false)) return null
+    const prompt = text(decision.question)
+    if (prompt === null || !Array.isArray(decision.replies) || decision.replies.length === 0) return null
+    const options: SourceOption[] = []
+    let recommended: number | null = null
+    for (const [index, reply] of (decision.replies as unknown[]).entries()) {
+      const name = isObject(reply) ? text(reply.label) : null
+      if (!isObject(reply) || name === null) return null
+      if (reply.recommended === true) recommended ??= index
+      options.push({ label: name, detail: text(reply.detail) })
+    }
+    questions.push({ prompt, options, recommended })
+  }
+  const [first] = question.decisions as Json[]
+  return isMarked(question.text, first!.question as string) ? { id: question.eventId, questions } : null
 }
 
 /** What an item waits for: `wait` is `{ text, at }`. */
@@ -334,6 +411,7 @@ function parseItem(row: unknown): SourceItem & { changedAt: number } {
     note: itemNote(row),
     wakes: itemWakes(row.links),
     report: isReport(row),
+    ask: parseItemAsk(row),
     updatedAt: row.updatedAt,
     closedAt: row.closedAt,
     // The list is ordered by one of these two; the newer one is a safe bound for both.
@@ -476,7 +554,7 @@ function parseAsk(ask: unknown): SourceEvent['ask'] {
       },
     ]
   })
-  return { context: text(ask.context), questions }
+  return { context: text(unmarked(ask.context)), questions }
 }
 
 /** What an entry says was linked: 'dispatch:<worker>', 'pr:owner/repo#12', 'url:https://…', 'automation:<id>'. */
@@ -509,7 +587,7 @@ function parseEvent(row: unknown): SourceEvent {
     actor: { kind: word(actor.kind) ?? 'other', botId: typeof actor.botId === 'string' ? actor.botId : null },
     from: word(data.from),
     to: kind === 'made' ? word(data.status) : word(data.to),
-    text: kind === 'commented' ? text(data.text) : kind === 'status' ? text(data.note) : null,
+    text: kind === 'commented' ? text(unmarked(data.text)) : kind === 'status' ? text(data.note) : null,
     ask: kind === 'commented' ? parseAsk(data.ask) : null,
     answers: kind === 'commented' ? handle(data.answers) : null,
     images: Array.isArray(data.images) ? data.images.length : 0, // how many; never the files or where they are
@@ -598,7 +676,7 @@ function parseDetail(item: unknown, rows: unknown[], events: SourceEvent[], even
     description: text(item.description),
     asks: isObject(item.question) && !isReport(item),
     questionLine: text(questionLine(item.question)),
-    report: isReport(item) && isObject(item.question) ? text(item.question.text) : null,
+    report: isReport(item) && isObject(item.question) ? text(unmarked(item.question.text)) : null,
     wait: wait === null ? null : { text: wait, at: time((item.wait as Json).at) },
     ...parseLinks(item.links),
     files: parseFiles(item, rows),

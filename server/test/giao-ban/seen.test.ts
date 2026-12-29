@@ -1,5 +1,6 @@
 /**
- * seen.test.ts — the reports the owner has seen: the one thing the board writes.
+ * seen.test.ts — the reports the owner has seen; and the guards of the two
+ * doors that write, /api/mark and /api/answer (what an answer is, is in answers.test.ts).
  *
  *  - the file: its path, its mode, what is in it and what is not; written whole
  *    and put in place; a broken or unreadable one is left as it is, nothing is
@@ -12,8 +13,9 @@
  *  - entries go only for cards that were really read: never after a failed or
  *    a partial round, never for a machine that is away;
  *  - GET /api/seen, exactly in the form the bots read;
- *  - POST /api/mark: only from the board's own page, only in its shape, only
- *    for a report on the board. Everything else is refused and writes nothing;
+ *  - POST /api/mark and /api/answer: only from the board's own page, only in
+ *    their shape; and /api/mark only for a report on the board. Everything
+ *    else is refused and writes nothing;
  *  - no GET and no HEAD ever changes the file.
  *
  * The board, the list and the server are the real ones; the bots and their
@@ -26,9 +28,11 @@ import { connect, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { answersFileOf, createAnswers } from '../../src/giao-ban/answers.js'
 import { createBoard, type Board, type BoardItem } from '../../src/giao-ban/board.js'
 import { startBoardServer } from '../../src/giao-ban/http.js'
-import { createSeen, seenFileOf, type Seen, type SeenProblem } from '../../src/giao-ban/seen.js'
+import type { FileProblem } from '../../src/giao-ban/kept-file.js'
+import { createSeen, seenFileOf, type Seen } from '../../src/giao-ban/seen.js'
 import { SourceError, type BoardSource, type SourceBot, type SourceItem } from '../../src/giao-ban/source.js'
 
 const WEB_DIR = fileURLToPath(new URL('../../../giao-ban', import.meta.url))
@@ -44,14 +48,18 @@ const KEY = { mai: '["","bot-1"]', sen: '["","bot-2"]', lan: '["may-phu-1","bot-
 function card(id: string, over: Partial<SourceItem> = {}): SourceItem {
   return {
     id, number: 141, title: `Việc ${id}`, status: 'needs_you', line: null, project: null, repos: [], workers: [],
-    note: null, wakes: [], report: true, updatedAt: NOW - HOUR, closedAt: null, ...over,
+    note: null, wakes: [], report: true, ask: null, updatedAt: NOW - HOUR, closedAt: null, ...over,
   }
 }
-const asking = (id: string) => card(id, { report: false, line: 'Làm tiếp chứ?' })
+const asking = (id: string) => card(id, {
+  report: false, line: 'Làm tiếp chứ?',
+  ask: { id: 'e7', questions: [{ prompt: 'Làm tiếp chứ?', options: [{ label: 'Có', detail: null }, { label: 'Không', detail: null }], recommended: 0 }] },
+})
 const closed = (id: string, closedAt: number) => card(id, { status: 'done', report: false, closedAt, updatedAt: closedAt })
 
 let dir: string
 let file: string
+let answersFile: string
 let clock: number
 let bots: SourceBot[]
 /** What Orca holds, by the id of the bot; an error is a read that fails. */
@@ -61,7 +69,7 @@ let reads: number // whole rounds are counted by the reads of the last bot
 let seen: Seen
 let board: Board
 let server: Server | null
-let problems: (SeenProblem | null)[]
+let problems: (FileProblem | null)[]
 
 const source: BoardSource = {
   async listBots() {
@@ -79,7 +87,7 @@ const source: BoardSource = {
 function boot(): void {
   problems = []
   seen = createSeen({ file, onChange: (problem) => problems.push(problem) })
-  board = createBoard({ source, seen, pollMs: 3, staleAfterMs: 60_000, now: () => clock })
+  board = createBoard({ source, seen, answers: createAnswers({ file: answersFile }), pollMs: 3, staleAfterMs: 60_000, now: () => clock })
   board.start()
 }
 
@@ -102,6 +110,7 @@ const inFile = (): Record<string, unknown>[] => JSON.parse(readFileSync(file, 'u
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'giao-ban-seen-'))
   file = seenFileOf(dir, 4999)
+  answersFile = answersFileOf(dir, 4999)
   clock = NOW
   bots = [MAI, LAN]
   cards = { 'bot-1': [card('a'), card('b'), asking('q')], 'bot-3': [card('x', { number: 7 })] }
@@ -414,6 +423,7 @@ async function serve(): Promise<void> {
   await start()
   server = await startBoardServer({
     port: 0, webDir: WEB_DIR, snapshot: board.snapshot, extraHosts: [SHORT, FULL], seen: { cards: board.seenCards, mark: board.mark },
+    answers: { given: board.givenAnswers, answer: board.answer },
   })
   port = (server.address() as AddressInfo).port
 }
@@ -441,7 +451,7 @@ function press(over: { body?: unknown; raw?: string | Buffer; headers?: Record<s
 /** Refused with this status, and nothing written: no file at all. */
 async function refused(status: number, what: string, answer: Promise<Answer>): Promise<void> {
   const { status: got, headers } = await answer
-  expect([what, got, existsSync(file)]).toEqual([what, status, false])
+  expect([what, got, existsSync(file), existsSync(answersFile)]).toEqual([what, status, false, false])
   for (const name of Object.keys(headers)) expect(name).not.toMatch(/^access-control-/)
 }
 
@@ -491,6 +501,73 @@ describe('GET /api/seen', () => {
   })
 })
 
+/** The two doors, each with a press that it takes, and bodies that are not in its shape. */
+const ANSWER = { bot: KEY.mai, id: 'q', ask: 'e7', choices: [[1]] }
+const DOORS: [string, Record<string, unknown>, unknown[]][] = [
+  ['/api/mark', PRESS, [{ bot: KEY.mai, id: 'a' }, { ...PRESS, seen: 'true' }, { ...PRESS, seen: 1 }, { ...PRESS, seen: null }, ANSWER]],
+  ['/api/answer', ANSWER, [
+    { bot: KEY.mai, id: 'q', ask: 'e7' }, { bot: KEY.mai, id: 'q', choices: [[1]] }, PRESS, { ...ANSWER, seen: true }, { ...ANSWER, text: 'Có' }, { ...ANSWER, from: '10.0.0.7' },
+    ...[7, null, '', 'e', '7', 'e7 ', 'e-7', 'E7', 'e7\n', 'Có', `e${'7'.repeat(16)}`, ['e7']].map((ask) => ({ ...ANSWER, ask })),
+    ...['Có', 1, true, {}, [1], ['1'], [['1']], [[1.5]], [[-1]], [[null]], [[[1]]], [{ 0: 1 }], [[1e300]], [['Có']]].map((choices) => ({ ...ANSWER, choices })),
+  ]],
+]
+
+describe.each(DOORS)('POST %s, like the other door', (path, good, wrong) => {
+  it('refuses every Origin but its own, a missing one too, and writes nothing', async () => {
+    await serve()
+    const own = `127.0.0.1:${port}`
+    const origins = [
+      undefined, 'null', '', 'http://evil.example', `http://127.0.0.1:${port + 1}`, 'http://127.0.0.1', `https://${own}`, `http://localhost:${port}`,
+      `http://${own}/`, `http://${own}.evil.example`, `http://evil.example/${own}`, own, `http://${SHORT}`, `http://${own}, http://${own}`, `HTTP://${own}`,
+    ]
+    const sent = (headers: Record<string, string | undefined>) => press({ path, body: good, headers })
+    for (const origin of origins) await refused(403, String(origin), sent({ Origin: origin }))
+    // Another name of the board is not the name this request came under.
+    await refused(403, 'another name', sent({ Host: SHORT, Origin: `http://${FULL}` }))
+    // DNS rebinding: the page's own name as Host, with an Origin that agrees with it.
+    for (const host of ['evil.example', `evil.example:${port}`]) await refused(403, host, sent({ Host: host, Origin: `http://${host}` }))
+    await refused(403, 'through Funnel', sent({ 'Tailscale-Funnel-Request': '?1' }))
+    // A browser that says where the request comes from must say that it is the page itself.
+    for (const site of ['cross-site', 'same-site', 'none', '']) await refused(403, site, sent({ 'Sec-Fetch-Site': site }))
+    expect((await sent({ 'Sec-Fetch-Site': 'same-origin' })).status).toBe(200) // the press itself is a good one
+  })
+
+  it('takes POST only, and answers the question of a browser (OPTIONS) with no', async () => {
+    await serve()
+    for (const method of ['GET', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+      await refused(405, method, press({ path, body: good, method, headers: { 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' } }))
+    }
+    const head = await press({ path, body: good, method: 'HEAD' })
+    expect([head.status, head.headers.allow, existsSync(file), existsSync(answersFile)]).toEqual([405, 'POST', false, false])
+    for (const other of ['/api/seen', '/api/answers', '/api/board', `${path}/`, '/']) await refused(405, other, press({ path: other, body: good }))
+  })
+
+  it('takes JSON of exactly its shape, and little of it', async () => {
+    await serve()
+    for (const type of [undefined, 'text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain;application/json', 'application/json; charset=latin1', 'application/jsonx', 'application/json, text/plain']) {
+      await refused(415, String(type), press({ path, body: good, headers: { 'Content-Type': type } }))
+    }
+    const bodies: unknown[] = [
+      [], [good], 'x', 1, null, {}, { ...good, more: 1 }, { ...good, id: 5 }, { ...good, id: ['a'] }, { ...good, bot: null }, { ...good, at: NOW }, ...wrong,
+    ]
+    for (const body of bodies) await refused(400, JSON.stringify(body), press({ path, raw: JSON.stringify(body) }))
+    const text = JSON.stringify(good)
+    for (const raw of ['', '{', `${text}x`, Buffer.from([0x7b, 0xff, 0x7d])]) await refused(400, String(raw), press({ path, raw }))
+    await refused(413, 'large', press({ path, raw: text + ' '.repeat(1024) }))
+    await refused(413, 'large, without its length', press({ path, raw: text + ' '.repeat(200_000), headers: { 'Transfer-Encoding': 'chunked' } }))
+    // One that is cut off before its end.
+    await new Promise<void>((done) => {
+      const socket = connect({ host: '127.0.0.1', port })
+      socket.on('connect', () => {
+        socket.write(`POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${text.length + 1}\r\n\r\n${text}`)
+        setTimeout(() => socket.destroy(), 30)
+      })
+      socket.on('close', () => setTimeout(done, 30))
+    })
+    expect([existsSync(file), existsSync(answersFile)]).toEqual([false, false])
+  })
+})
+
 describe('POST /api/mark', () => {
   it('saves a press of the board\'s own page, under each of its names, and answers with the board as it is then', async () => {
     await serve()
@@ -505,59 +582,6 @@ describe('POST /api/mark', () => {
       expect(inFile()).toHaveLength(0)
     }
     expect((await press({ headers: { 'Content-Type': 'application/json; charset=UTF-8', 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(200)
-  })
-
-  it('refuses every Origin but its own, a missing one too, and writes nothing', async () => {
-    await serve()
-    const own = `127.0.0.1:${port}`
-    const origins = [
-      undefined, 'null', '', 'http://evil.example', `http://127.0.0.1:${port + 1}`, 'http://127.0.0.1', `https://${own}`, `http://localhost:${port}`,
-      `http://${own}/`, `http://${own}.evil.example`, `http://evil.example/${own}`, own, `http://${SHORT}`, `http://${own}, http://${own}`, `HTTP://${own}`,
-    ]
-    for (const origin of origins) await refused(403, String(origin), press({ headers: { Origin: origin } }))
-    // Another name of the board is not the name this request came under.
-    await refused(403, 'another name', press({ headers: { Host: SHORT, Origin: `http://${FULL}` } }))
-    // DNS rebinding: the page's own name as Host, with an Origin that agrees with it.
-    for (const host of ['evil.example', `evil.example:${port}`]) await refused(403, host, press({ headers: { Host: host, Origin: `http://${host}` } }))
-    await refused(403, 'through Funnel', press({ headers: { 'Tailscale-Funnel-Request': '?1' } }))
-    // A browser that says where the request comes from must say that it is the page itself.
-    for (const site of ['cross-site', 'same-site', 'none', '']) await refused(403, site, press({ headers: { 'Sec-Fetch-Site': site } }))
-  })
-
-  it('takes POST only, and answers the question of a browser (OPTIONS) with no', async () => {
-    await serve()
-    for (const method of ['GET', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
-      await refused(405, method, press({ method, headers: { 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' } }))
-    }
-    const head = await press({ method: 'HEAD' })
-    expect([head.status, head.headers.allow, existsSync(file)]).toEqual([405, 'POST', false])
-    for (const path of ['/api/seen', '/api/board', '/api/mark/', '/']) await refused(405, path, press({ path }))
-  })
-
-  it('takes JSON of exactly its shape, and little of it', async () => {
-    await serve()
-    for (const type of [undefined, 'text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain;application/json', 'application/json; charset=latin1', 'application/jsonx', 'application/json, text/plain']) {
-      await refused(415, String(type), press({ headers: { 'Content-Type': type } }))
-    }
-    const bodies: unknown[] = [
-      [], [PRESS], 'x', 1, null, {}, { bot: KEY.mai, id: 'a' }, { ...PRESS, more: 1 }, { ...PRESS, seen: 'true' }, { ...PRESS, seen: 1 }, { ...PRESS, seen: null },
-      { ...PRESS, id: 5 }, { ...PRESS, id: ['a'] }, { ...PRESS, bot: null }, { ...PRESS, at: NOW },
-    ]
-    for (const body of bodies) await refused(400, JSON.stringify(body), press({ raw: JSON.stringify(body) }))
-    for (const raw of ['', '{', `${JSON.stringify(PRESS)}x`, Buffer.from([0x7b, 0xff, 0x7d])]) await refused(400, String(raw), press({ raw }))
-    await refused(413, 'large', press({ raw: JSON.stringify(PRESS) + ' '.repeat(1024) }))
-    await refused(413, 'large, without its length', press({ raw: JSON.stringify(PRESS) + ' '.repeat(200_000), headers: { 'Transfer-Encoding': 'chunked' } }))
-    // One that is cut off before its end.
-    await new Promise<void>((done) => {
-      const text = JSON.stringify(PRESS)
-      const socket = connect({ host: '127.0.0.1', port })
-      socket.on('connect', () => {
-        socket.write(`POST /api/mark HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${text.length + 1}\r\n\r\n${text}`)
-        setTimeout(() => socket.destroy(), 30)
-      })
-      socket.on('close', () => setTimeout(done, 30))
-    })
-    expect(existsSync(file)).toBe(false)
   })
 
   it('takes only a report that is on the board; for the way back only one that is seen and not closed', async () => {
@@ -597,7 +621,7 @@ describe('nothing else writes', () => {
     const [text, { ino, mtimeMs }] = [readFileSync(file, 'utf8'), statSync(file)]
     const query = new URLSearchParams({ bot: KEY.mai, id: 'a', seen: 'false' })
     for (const method of ['GET', 'HEAD']) {
-      for (const path of ['/', '/board.js', '/api/board', '/api/seen', `/api/seen?${query}`, `/api/mark?${query}`, `/api/item?${query}`, '/healthz']) await send(path, { method })
+      for (const path of ['/', '/board.js', '/api/board', '/api/seen', `/api/seen?${query}`, `/api/mark?${query}`, '/api/answers', `/api/answer?${query}`, `/api/item?${query}`, '/healthz']) await send(path, { method })
     }
     await rounds()
     expect([readFileSync(file, 'utf8'), statSync(file).ino, statSync(file).mtimeMs]).toEqual([text, ino, mtimeMs])
