@@ -442,9 +442,11 @@ describe('the page', () => {
     expect(js).toContain('textContent')
   })
 
-  it('makes four kinds of request to its own server: three reads, and the one that says a report was seen', () => {
+  it('makes five kinds of request to its own server: four reads, and the one that says a report was seen', () => {
     expect(js.match(/fetch\([^,)]*/g)).toEqual([
       "fetch('/api/mark'",
+      "fetch('/api/item?' + new URLSearchParams({ bot: mine.bot", // which file it is by now
+      "fetch('/api/file?' + new URLSearchParams({ bot: mine.bot",
       "fetch('/api/worker?' + query",
       "fetch('/api/item?' + new URLSearchParams({ bot: mine.bot",
       "fetch('/api/board'",

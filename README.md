@@ -210,7 +210,8 @@ card. They are all of the same made-up morning, with one bot that could not be
 read. `reports-…` show the reports: with cards that need an answer, alone, just
 after a press, in an open card, and a press that could not be saved.
 `table-…` show an open card with a table in it: a report and a question.
-`read-…` show the end of a report with its files, and a card opened from it.
+`read-…` show the end of a report with its files, a card opened from it, and an
+attached `md` file.
 
 ### The number on a card
 `#54` is item 54 of this Mac. An item of another machine has a mark in place
@@ -549,8 +550,17 @@ that the item itself links to stands under `Liên kết`, with its title.
 on the Mac is never sent: a text that holds the path shows the name instead.
 
 - **What opens**, in a new tab: `png`, `jpg`, `gif`, `webp`, `svg`, `html`,
-  `txt`, `md`, `csv` and `log`, up to 20 MB, of a card on the board and of this
-  Mac. Everything else is named, with `mở trong Orca`.
+  `txt`, `csv` and `log`, and in the panel: `md`; up to 20 MB, of a card on the
+  board and of this Mac. Everything else is named, with `mở trong Orca`.
+- **An `md` file is read in the panel**, drawn like the texts of a card: with
+  its headings, lists, tables and links, and HTML in it as text. `Quay lại`,
+  Esc and the browser's Back return to the same place in the card. `Mở tệp gốc`
+  opens the file as it is, in a new tab. Of files with one name each keeps its
+  own date, on top of the view as in the list; when the board can no longer tell
+  which one was chosen, it says so and opens none. A number in it opens a card that is on
+  the board now or that the card itself names; any other stays text. Of a long file the
+  beginning is drawn, at most 100,000 characters and fewer when it is all lists
+  and tables, and the page says so.
 - **Which file** is asked for by the card and the place in its list, never by a
   path. The real file, after symbolic links, must be an ordinary file inside
   `~/Library/Application Support/orca/agent-session-attachments`. This is the

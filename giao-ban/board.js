@@ -1,14 +1,16 @@
 /* Giao ban board — draws what GET /api/board returns and, for the card that
- * is open, what GET /api/item and GET /api/worker return.
+ * is open, what GET /api/item, GET /api/worker and, for an attached .md file,
+ * GET /api/file return.
  *
- * Those three GETs and one POST, to its own server, are the only requests this
+ * Those four GETs and one POST, to its own server, are the only requests this
  * page ever makes. The POST says that the owner has seen a report, or takes
  * that back; nothing else can be changed here. Text that comes from an item, a bot, a machine or a
  * worker's log is always put in the page as text, never as HTML; an http or
  * https address in it becomes a link, the number of another card a button that
  * opens it, and nothing else can be pressed. Markdown is shown in such a text
  * (headings, lists, tables, bold, code, a link with its words), as elements
- * made here. An attached file is a link to this server.
+ * made here. An attached file is a link to this server; an .md file is read
+ * through that link and shown like any other text of a card.
  *
  * A card may come with the runs of a tool on another machine. The server
  * reads those; this page never asks that machine anything. */
@@ -747,12 +749,14 @@
 
   /**
    * `{ bot, id, zone }` out of a history entry of the browser; null when it holds no card. `zone`: which card of the item was pressed.
-   * With `named` ('#45') and `title` it is the card that this one names and that is not on the board.
+   * With `named` ('#45') and `title` it is the card that this one names and that is not on the board;
+   * with `file` (as `fileOf` gives it) an attached file of the card, read in the panel.
    */
   function refOf(state) {
     const ref = state && state.detail;
     return ref && typeof ref.bot === 'string' && typeof ref.id === 'string'
-      ? { bot: ref.bot, id: ref.id, zone: ref.zone, ...(typeof ref.named === 'string' ? { named: ref.named, title: String(ref.title) } : {}) } : null;
+      ? { bot: ref.bot, id: ref.id, zone: ref.zone, ...(typeof ref.named === 'string' ? { named: ref.named, title: String(ref.title) } : {}),
+        ...(ref.file && Number.isInteger(ref.file.nth) ? { file: { name: String(ref.file.name), at: ref.file.at, nth: ref.file.nth, of: ref.file.of } } : {}) } : null;
   }
 
   /** The card of an item as it is drawn now, or null. Of two the one in `zone`, else one that is in sight. */
@@ -1059,7 +1063,7 @@
   /** Whether a table begins at this line: its head, and under it a line of dashes with as many cells. */
   function isTable(lines, i) {
     const [head, edge] = [lines[i], lines[i + 1]];
-    if (edge === undefined || !head.includes('|') || !edge.includes('|') || !/^[\s|:-]*-[\s|:-]*$/.test(edge)) return false;
+    if (edge === undefined || !head.includes('|') || !edge.includes('|') || !edge.includes('-') || !/^[\s|:-]+$/.test(edge)) return false;
     const marks = cellsOf(edge);
     return marks.length <= MAX_COLUMNS && marks.every((cell) => /^:?-+:?$/.test(cell)) && marks.length === cellsOf(head).length;
   }
@@ -1307,7 +1311,16 @@
   // ---- another card that a text names ----
 
   /** The card behind '#45' in the texts of the open one, as the server gives it; undefined when there is none. */
-  const cardNamed = (name) => open && open.answer && open.answer.detail && open.answer.detail.mentions.find((one) => one.name === name);
+  const cardNamed = (name) => open && open.answer && open.answer.detail
+    && (open.answer.detail.mentions.find((one) => one.name === name) || (open.file && cardOnBoard(name)));
+  /** A card a file names: the server has not read the names in it, so only one that is on the board now. A file is always one of this Mac, as '#45' is. */
+  function cardOnBoard(name) {
+    for (const bot of snapshot ? snapshot.bots : []) {
+      const item = bot.items.find((one) => numberOf(one, bot) === name);
+      if (item) return bot.key === open.bot && item.id === open.id ? undefined : { name, title: item.title, card: { bot: bot.key, id: item.id } };
+    }
+    return undefined;
+  }
   /** Those of the named cards that may stand in a text: only then does it have to be drawn again when they change. */
   const namedIn = (detail, text) => detail.mentions.filter((one) => text.includes(one.name.replace('#', '')));
 
@@ -1325,16 +1338,28 @@
     });
     return button;
   }
-  const cardButtons = () => [...document.querySelectorAll('#detail .to-card')];
+  /** What leads from here to another card or into a file. */
+  const waysOn = () => [...document.querySelectorAll('#detail .to-card, #detail .to-file')];
 
   /** From the open card to one that it names. The way back leads to the same place in it. */
   function goTo(card, button) {
-    const at = { tab: open.tab, top: $('detail').scrollTop, unfolded: [...unfolded], button: cardButtons().indexOf(button) };
-    const back = (open.seen && open.seen.number) || 'việc trước';
+    goOn(card.card || { bot: open.bot, id: open.id, named: card.name, title: card.title }, button);
+  }
+  function goOn(ref, button) {
+    const at = { tab: open.tab, top: $('detail').scrollTop, unfolded: [...unfolded], button: waysOn().indexOf(button) };
+    const back = open.file ? 'tệp' : (open.seen && open.seen.number) || 'việc trước';
     history.replaceState({ ...history.state, at }, '');
-    const ref = card.card || { bot: open.bot, id: open.id, named: card.name, title: card.title };
     history.pushState({ detail: ref, back }, '');
     showDetail(ref);
+  }
+
+  /** A link to an attached file as it is, in a tab of its own. It is asked for by its place in the list: where it is, the server does not say. */
+  function fileLink(place, words) {
+    const to = el('a', '', words);
+    to.href = '/api/file?' + new URLSearchParams({ bot: open.bot, id: open.id, place });
+    to.rel = 'noopener noreferrer';
+    to.target = '_blank';
+    return to;
   }
 
   /** A sign that is not read out. */
@@ -1431,15 +1456,20 @@
       node.appendChild(link(url, url.replace(/^https?:\/\//, '')));
       return node;
     }), ...(detail.runsNeverRead ? [el('p', 'sub', NO_RUNS_YET)] : [])]);
-    // A file is asked for by its place in this list: where it is, the server does not say.
     row('Tệp đính kèm', detail.files, () => detail.files.map((file, place) => {
       const node = el('p');
       if (file.opens) {
-        const to = node.appendChild(el('a', '', file.name));
-        to.href = '/api/file?' + new URLSearchParams({ bot: open.bot, id: open.id, place });
-        to.rel = 'noopener noreferrer';
-        to.target = '_blank';
+        const to = node.appendChild(fileLink(place, file.name));
         to.dataset.focus = 'file:' + place;
+        if (/\.md$/i.test(file.name)) {
+          // Read in the panel. With a key held down it is a link like any other: the file as it is.
+          to.className = 'to-file';
+          to.addEventListener('click', (event) => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            goOn({ bot: open.bot, id: open.id, file: fileOf(detail.files, place) }, to);
+          });
+        }
       } else node.append(file.name + ' (mở trong Orca)');
       if (file.at !== null) node.append(', ', timeNode(file.at));
       return node;
@@ -1826,6 +1856,7 @@
     if (item) mine.seen = { item, label: botFaces(snapshot.bots)[found.key].label, number: numberOf(item, found) };
     const old = mine.named && mine.answer && mine.answer.card;
     if (old) mine.seen = { item: { title: old.title, status: old.status, project: null }, label: old.bot || '', number: old.number };
+    if (mine.file) return drawFile(mine);
     const detail = mine.answer && mine.answer.detail;
     const runs = detail ? detail.runs : null;
     // A card with runs opens on them. That is chosen once, when the card is first read: after
@@ -1855,9 +1886,7 @@
       meta.appendChild(el('span', '', withProject(mine.seen.label, mine.seen.item)));
       if (mine.seen.item.seen) meta.appendChild(el('span', '', seenWords(mine.seen.item)));
     });
-    part('close', mine.back, () => {
-      $('detail-close').replaceChildren(...(mine.back ? [unsaid('‹'), ' Quay lại ' + mine.back] : ['Đóng ', unsaid('✕')]));
-    });
+    drawClose(mine);
     // The one thing that can be pressed in here: a report was seen, or not after all.
     const now = item && (item.report || (item.seen && item.seen.undo)) ? item : null;
     part('mark', [now && [now.title, now.report, now.at], item && !!item.seen, saving.has(refKey(mine))], () => {
@@ -1939,13 +1968,121 @@
       (again || $('detail-close')).focus({ preventScroll: true });
     }
     // Back from a card that this one names: the same place, and the keyboard on what was pressed.
-    if (detail && mine.at) {
-      const { at } = mine;
-      mine.at = null;
-      box.scrollTop = at.top;
-      const button = cardButtons()[at.button];
-      if (button) button.focus({ preventScroll: true });
+    if (detail) backInPlace(mine);
+  }
+
+  function backInPlace(mine) {
+    const { at } = mine;
+    mine.at = null;
+    if (!at) return;
+    $('detail').scrollTop = at.top;
+    const button = waysOn()[at.button];
+    if (button) button.focus({ preventScroll: true });
+  }
+
+  function drawClose(mine) {
+    part('close', mine.back, () => {
+      $('detail-close').replaceChildren(...(mine.back ? [unsaid('‹'), ' Quay lại ' + mine.back] : ['Đóng ', unsaid('✕')]));
+    });
+  }
+
+  // ---- an attached .md file, read in the panel ----
+  //
+  // Read through the same door as the file itself, again only when its place in
+  // the list of the card has changed (looked at with the board), and drawn by the code
+  // that draws the texts of a card. A long one is drawn up to a limit: all of
+  // it in one go would stop the page, for seconds on a phone.
+
+  const FILE_CHARS = 100000;
+  const FILE_PARTS = 10000; // cells, items, paragraphs
+
+  // The place of a file in the list is not its name: a new comment may move it on,
+  // and a card may hold many versions under one name.
+  const alike = (files, { name, at }) => files.flatMap((file, place) => (file.name === name && file.at === at ? [place] : []));
+  /** Which file stands at this place: its name, its time, and which of those that have both alike. */
+  function fileOf(files, place) {
+    const { name, at } = files[place];
+    const all = alike(files, files[place]);
+    return { name, at, nth: all.indexOf(place), of: all.length };
+  }
+  /** Where that file stands by now; undefined when it is gone or cannot be told from the others. */
+  function placeOf(files, file) {
+    const all = alike(files, file);
+    return all.length === file.of ? all[file.nth] : undefined;
+  }
+
+  /** The beginning of a file that is drawn, in whole lines, items and rows; `cut`: whether there is more. */
+  function fileBlocks(text) {
+    let start = text.slice(0, FILE_CHARS);
+    if (start.length < text.length && start.includes('\n')) start = start.slice(0, start.lastIndexOf('\n'));
+    let [left, cut] = [FILE_PARTS, start.length < text.length];
+    const fits = (parts) => { left -= parts; return left >= 0; };
+    const out = [];
+    for (const block of blocks(start)) {
+      if (!fits(10)) { cut = true; break; }
+      if (block.kind === 'table') {
+        const count = block.rows.findIndex((cells) => !fits(cells.length));
+        out.push(count === -1 ? block : { ...block, rows: block.rows.slice(0, Math.max(1, count)) });
+      } else if (block.kind === 'list') {
+        const count = block.items.findIndex(() => !fits(5));
+        out.push(count === -1 ? block : { ...block, items: block.items.slice(0, Math.max(1, count)) });
+      } else out.push(block);
     }
+    return { list: out, cut: cut || left < 0 };
+  }
+
+  function drawFile(mine) {
+    drawClose(mine);
+    document.body.classList.add('with-reading');
+    part('head', [mine.seen && [mine.seen.number, mine.seen.label]], () => {
+      $('detail-title').textContent = mine.file.name;
+      $('detail-meta').replaceChildren(...(mine.seen && mine.seen.number ? [el('span', 'num', mine.seen.number)] : []), el('span', '', 'Tệp đính kèm'),
+        ...(mine.seen ? [el('span', '', mine.seen.label)] : []), ...(mine.file.at === null ? [] : [timeNode(mine.file.at)]));
+    });
+    const problem = mine.gone && mine.text !== null ? 'Tệp gốc không còn mở được từ đây. Dưới đây là nội dung đã đọc trước đó.'
+      : mine.gone ? 'Không mở được tệp này: tệp không còn ở đó, quá lớn (trên 20 MB), hoặc không được phép mở từ đây. Hãy xem trong Orca.'
+      : mine.text !== null ? '' : mine.missed ? 'Chưa đọc được tệp này: mất kết nối với bảng. Đang thử lại.' : 'Đang đọc tệp…';
+    if ($('detail-problem').textContent !== problem) $('detail-problem').textContent = problem;
+    if (mine.text === null || !snapshot) return; // the board says which cards the file names
+    part('file', [mine.file.place, mine.gone], () => {
+      // Drawn again, as its place has changed: the reader stays where they are.
+      if (!mine.at && $('detail-file').firstChild) mine.at = { top: $('detail').scrollTop, button: waysOn().indexOf(document.activeElement) };
+      const whole = () => (mine.gone ? [] : [fileLink(mine.file.place, 'Mở tệp gốc')]);
+      const { list, cut } = fileBlocks(mine.text);
+      const raw = el('p', 'sub');
+      raw.append(...(cut ? ['Tệp dài, ở đây chỉ hiện phần đầu. '] : []), ...whole());
+      $('detail-file').replaceChildren(raw);
+      const body = $('detail-file').appendChild(el('div', 'rich'));
+      body.append(...blockNodes(list, true, 'file'));
+      if (list.length === 0) body.appendChild(el('p', 'note', 'Tệp này trống.'));
+      if (cut) {
+        const rest = $('detail-file').appendChild(el('p', 'sub', '… Phần còn lại chỉ có trong tệp gốc. '));
+        rest.append(...whole());
+      }
+      backInPlace(mine);
+    });
+  }
+
+  async function readFile(mine) {
+    if (mine.reading) return;
+    mine.reading = true;
+    try {
+      const got = await answerOf(fetch('/api/item?' + new URLSearchParams({ bot: mine.bot, id: mine.id }), patiently()));
+      if (got && !got.detail) throw new Error('not read yet');
+      const place = got ? placeOf(got.detail.files, mine.file) : undefined;
+      if (place === undefined || !got.detail.files[place].opens) mine.gone = true;
+      else if (place !== mine.file.place) {
+        const res = await fetch('/api/file?' + new URLSearchParams({ bot: mine.bot, id: mine.id, place }), patiently());
+        if (!res.ok && res.status !== 404) throw new Error('HTTP ' + res.status);
+        if (res.ok) [mine.answer, mine.text, mine.file.place] = [got, await res.text(), place];
+        else mine.gone = true;
+      }
+      mine.missed = false;
+    } catch (_) {
+      mine.missed = true;
+    }
+    mine.reading = false;
+    if (open === mine) drawDetail();
   }
 
   /** On a phone the detail covers the board: nothing behind it may be reached. */
@@ -1986,6 +2123,7 @@
   async function readDetail() {
     const mine = open;
     if (!mine || mine.gone || document.hidden) return;
+    if (mine.file) return readFile(mine);
     if (mine.reading) {
       mine.again = true; // 'Công cụ' was opened while the item was being read: read once more after it
       return;
@@ -2014,7 +2152,7 @@
   /** `at`: the place it was left at, when the reader comes back to it from a card it names. */
   function showDetail(ref, at) {
     open = {
-      bot: ref.bot, id: ref.id, zone: ref.zone, named: ref.named, title: ref.title, back: (history.state && history.state.back) || null, at: at || null,
+      bot: ref.bot, id: ref.id, zone: ref.zone, named: ref.named, title: ref.title, file: ref.file, text: null, back: (history.state && history.state.back) || null, at: at || null,
       tab: (at && at.tab) || 'history', answer: null, workers: {}, seen: null,
       gone: false, missed: false, reading: false, again: false, read: false, picked: !!at, rows: new Map(),
     };
@@ -2022,6 +2160,9 @@
     if (at) at.unfolded.forEach((key) => unfolded.add(key));
     parts = {};
     $('detail').hidden = false;
+    $('detail').classList.toggle('with-file', !!open.file);
+    $('detail-file').replaceChildren();
+    $('detail-mark').replaceChildren();
     $('detail').scrollTop = 0;
     document.body.classList.add('with-detail');
     syncCover();
@@ -2045,7 +2186,7 @@
 
   /** A card was chosen. The browser's Back closes the detail again, whichever card it shows by then. */
   function openCard(ref) {
-    if (open && !open.named && open.bot === ref.bot && open.id === ref.id) return;
+    if (open && !open.named && !open.file && open.bot === ref.bot && open.id === ref.id) return;
     if (open) history.replaceState({ detail: ref, back: open.back }, '');
     else history.pushState({ detail: ref }, '');
     showDetail(ref);
