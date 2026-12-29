@@ -434,6 +434,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
  * On a computer: a column at the right, with the board still there beside it.
  * It scrolls inside itself. */
 body { --detail: clamp(360px, 38vw, 560px); }
+/* A report is there to be read: on a wide window it gets half of it. */
+@media (min-width: 1100px) { body.with-report { --detail: min(50vw, 860px); } }
 body.with-detail { padding-right: var(--detail); }
 .detail {
   position: fixed;
@@ -441,7 +443,7 @@ body.with-detail { padding-right: var(--detail); }
   right: 0;
   bottom: 0;
   width: var(--detail);
-  padding: 20px;
+  padding: 0 20px 20px;
   border-left: 1px solid var(--border);
   background: var(--panel);
   overflow-y: auto;
@@ -450,7 +452,6 @@ body.with-detail { padding-right: var(--detail); }
   overflow-wrap: anywhere;
 }
 .detail[hidden], .detail [hidden] { display: none; }
-.detail-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 0; color: var(--muted); font-size: 13px; }
 .st { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-weight: 600; white-space: nowrap; }
 .close, .fold, .earlier {
@@ -472,31 +473,51 @@ body.with-detail { padding-right: var(--detail); }
 .detail a { color: var(--accent); text-underline-offset: 3px; }
 .detail-problem { margin: 0 0 12px; color: var(--ev_warn); font-size: 14px; font-weight: 600; }
 .detail-problem:empty { display: none; }
-/* Stays in view while a long report goes by under it. */
-.detail-mark {
+/* What can be pressed for the whole card: it stays in view while a long text goes by under it. */
+.detail-bar {
   position: sticky;
-  top: -20px; /* at the very edge, over the padding of the panel */
+  top: 0;
   z-index: 1;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px 14px;
+  justify-content: space-between;
+  gap: 12px;
   margin: 0 -20px 12px;
   padding: 8px 20px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
-.detail-mark ~ * :is(a, button) { scroll-margin-top: 64px; } /* what the keyboard goes to does not end under it */
-.detail-mark:empty { display: none; }
+.detail-bar ~ * :is(a, button, .frame) { scroll-margin-top: 64px; } /* what the keyboard goes to does not end under it */
 .sub { display: block; color: var(--muted); font-size: 13px; }
 .body { white-space: pre-wrap; }
+/* Headings, lists and tables of a text. */
+.rich { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.rich :is(h3, h4, h5, h6) { margin: 6px 0 -4px; font-size: 15px; font-weight: 700; line-height: 1.35; }
+.rich h3 { font-size: 16px; }
+.rich > :first-child { margin-top: 0; }
+.rich :is(ul, ol) { margin: 0; padding-left: 22px; }
+.rich li + li, .rich li > :is(ul, ol) { margin-top: 4px; }
+.rich pre { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--panel2); }
+.table { position: relative; }
+.hint { margin-bottom: 4px; }
+.frame { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+.frame:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.table.cut-off .frame { border-right: 3px solid var(--muted); } /* it goes on there */
+.frame table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.frame :is(th, td) { padding: 6px 9px; border: solid var(--border); border-width: 0 1px 1px 0; text-align: left; vertical-align: top; }
+.frame tr > :last-child { border-right: 0; }
+.frame tbody tr:last-child > td { border-bottom: 0; }
+.frame thead :is(th, td) { background: var(--panel2); font-weight: 600; }
 .body code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
 
 .facts { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px 12px; margin: 0 0 18px; }
 .facts dt { color: var(--muted); }
-.facts dd { display: grid; gap: 4px; margin: 0; min-width: 0; }
+.facts dd { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; min-width: 0; }
+.facts .wide { grid-column: 1 / -1; } /* a report: its text has the whole width, under its name */
+.facts dt.wide { margin-bottom: -6px; }
 .ask { font-weight: 600; }
 .options { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
+.options .name, .options .name > .body { display: inline; font-weight: 600; }
 .pick { color: var(--muted); }
 
 .tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--border); }
@@ -514,7 +535,7 @@ body.with-detail { padding-right: var(--detail); }
 .tabs button:focus-visible { outline-offset: 2px; }
 
 .log { margin: 0; padding: 0; list-style: none; }
-.log li {
+.log > li {
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr);
   gap: 12px;
@@ -522,9 +543,9 @@ body.with-detail { padding-right: var(--detail); }
   padding: 10px 0;
   border-bottom: 1px solid var(--border);
 }
-.log li:last-child { border-bottom: 0; }
-.log li > div { display: grid; gap: 2px; min-width: 0; }
-.log li > .text { display: block; } /* 'Xem thêm' at the left under its text, as in 'Lịch sử' */
+.log > li:last-child { border-bottom: 0; }
+.log > li > div { display: grid; gap: 2px; min-width: 0; }
+.log > li > .text { display: block; } /* 'Xem thêm' at the left under its text, as in 'Lịch sử' */
 .log time { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .tool { grid-template-columns: 52px minmax(0, 1fr); column-gap: 10px; align-items: baseline; }
 .tool code { font: 600 13px/1.6 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
@@ -557,17 +578,18 @@ body.with-detail { padding-right: var(--detail); }
 .steps .done { border-top-color: var(--st_prog); }
 .steps .now { border-top: 4px dashed var(--st_prog); color: var(--text); font-weight: 600; }
 .runlog { margin-top: 10px; }
-.log.runlog li { padding: 7px 0; border-bottom: 0; }
-.log.runlog li > div { display: block; } /* one sentence: who did it and what, on one line */
+.log.runlog > li { padding: 7px 0; border-bottom: 0; }
+.log.runlog > li > div { display: block; } /* one sentence: who did it and what, on one line */
 .run > .sub { margin-top: 10px; }
 
 /* ---- phone: the detail takes the whole screen; the page behind it does not move ---- */
 @media (max-width: 640px) {
   body.with-detail { padding-right: 0; overflow: hidden; }
-  .detail { left: 0; width: auto; padding: 16px 12px 24px; border-left: 0; }
-  .detail-mark { top: -16px; margin-inline: -12px; padding-inline: 12px; }
+  .detail { left: 0; width: auto; padding: 0 12px 24px; border-left: 0; }
+  .detail-bar { margin-inline: -12px; padding-inline: 12px; }
   .facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .facts dd { margin-bottom: 10px; }
+  .facts dt.wide { margin-bottom: 0; }
   .steps { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 /* Buttons high enough for a finger: on a phone, also when it is turned on its side. */

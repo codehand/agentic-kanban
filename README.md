@@ -209,6 +209,7 @@ status, one by bot, none by project. `panel-…` is the board beside an open
 card. They are all of the same made-up morning, with one bot that could not be
 read. `reports-…` show the reports: with cards that need an answer, alone, just
 after a press, in an open card, and a press that could not be saved.
+`table-…` show an open card with a table in it: a report and a question.
 
 ### The number on a card
 `#54` is item 54 of this Mac. An item of another machine has a mark in place
@@ -457,8 +458,8 @@ and `remove` neither.
 
 ### What is inside a card
 A click on a card (or Enter while it has the focus) opens the item: beside the
-board on a computer, over the whole screen on a phone. `Đóng`, Esc and the
-browser's Back close it.
+board on a computer, over the whole screen on a phone. For a report it takes half of
+a wide window. `Đóng`, which stays in view, Esc and the browser's Back close it.
 
 - **On top**: the number, status, bot, project and title; the text of a report,
   `Xong khi`, the description (above it for a report), a
@@ -505,14 +506,20 @@ tab, the place and what was opened.
 - **Text is text.** Nothing from an item or a log is ever put in the page as
   HTML. Only `http` and `https` addresses become links, opened in a new tab
   with `rel="noopener noreferrer"`.
-- **Three marks of Markdown are shown** in a note, a description and what a
-  worker said, as elements the page makes itself: `**bold**`, code between
-  backticks (as it is written: no mark is read inside it), and
-  `[words](https://…)` as a link with its words. `[words](item:45)`, Orca's
-  name for another item, is its words alone. When the words of a link name
-  another address than the one it goes to, that address is shown beside them.
-  Everything else stays as it is written: lists, headings and tables, a mark
-  that is not closed, and `[words](…)` to anything that is not a web address.
+- **Markdown is shown** in every text of an open card, as elements the page
+  makes itself: headings, lists, tables, `**bold**`, code between backticks (as
+  it is written: no mark is read inside it), and `[words](https://…)` as a link
+  with its words. `[words](item:45)`, Orca's name for another item, is its words
+  alone. When the words of a link name another address than the one it goes to,
+  that address is shown beside them. Everything else stays as it is written: a
+  mark that is not closed, a table without its line of dashes, `#45`, `2026. `
+  at the start of a line, and `[words](…)` to anything that is not a web address.
+- **A table that is too wide** scrolls sideways in a frame of its own, by touch
+  or with the arrow keys, and says so above it. The page never does. `Xem thêm`
+  never cuts a row in two. A row with more or fewer cells than the head keeps
+  all it has.
+- **On the board itself** a card shows the first line of words of such a text,
+  never a line of a table.
 
 ### The runs of a tool on another machine
 A bot may hand work to a tool on another machine of yours that does it in

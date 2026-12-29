@@ -229,11 +229,25 @@ function parseAutomations(result: Json): SourceAutomation[] {
   )
 }
 
-/** The first line of a text, trimmed; null when there is none. */
+/** A line under the head of a table: '|---|:--:|'. */
+const TABLE_EDGE = /^(?=.*\|)(?=.*-)[\s|:-]+$/
+
+/** The first line of words of a text, trimmed: the lines of a table are none. null when there is none. */
 function firstLine(value: unknown): string | null {
   if (typeof value !== 'string') return null
-  const line = value.trim().split('\n')[0]!.trim()
-  return line === '' ? null : line
+  const lines = value.split('\n').map((line) => line.trim())
+  let inTable = false
+  for (const [i, line] of lines.entries()) {
+    inTable = line.includes('|') && (inTable || line.startsWith('|') || TABLE_EDGE.test(lines[i + 1] ?? ''))
+    if (line !== '' && !inTable) return line
+  }
+  return null
+}
+
+/** The summary Orca makes of a comment; null when the lines of a table were run together in it. */
+function gistLine(gist: unknown): string | null {
+  const line = firstLine(gist)
+  return line === null || /-{2,}:?\s*\||\|\s*:?-{2,}/.test(line) ? null : line
 }
 
 /**
@@ -246,7 +260,7 @@ function questionLine(question: unknown): string | null {
   if (!isObject(question)) return null
   const decisions = Array.isArray(question.decisions) ? question.decisions : []
   const asks = decisions.flatMap((decision: unknown) => (isObject(decision) ? [firstLine(decision.question)] : []))
-  return asks.filter((ask) => ask !== null).join(' ') || firstLine(question.gist) || firstLine(question.text)
+  return asks.filter((ask) => ask !== null).join(' ') || gistLine(question.gist) || firstLine(question.text)
 }
 
 /** What an item waits for: `wait` is `{ text, at }`. */

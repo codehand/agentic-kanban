@@ -516,7 +516,7 @@ test.describe('inside the card', () => {
         return document.elementFromPoint(at.x + at.width / 2, at.y + 2) === one;
       })).toBe(true);
       expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-      if (place > 0) expect(await page.evaluate(() => document.elementFromPoint(200, 1)!.id)).toBe('detail-mark'); // no line of the text above it
+      if (place > 0) expect(await page.evaluate(() => document.elementFromPoint(200, 1)!.className)).toBe('detail-bar'); // no line of the text above it
     }
     await expect(page.locator('#detail').getByRole('button', { name: /^Đã xem/ })).toHaveCount(1);
     expect(await page.locator('#detail').evaluate((box) => box.scrollWidth <= box.clientWidth)).toBe(true);
@@ -541,7 +541,8 @@ test.describe('inside the card', () => {
     await openBoard(page);
     await open(page, SOIL);
     await mark(page).getByRole('button', { name: `Đã xem: ${SOIL}` }).press('Enter');
-    await expect(mark(page)).toHaveText('Đã xem 10:05Đánh dấu chưa xem');
+    await expect(mark(page)).toHaveText('Đánh dấu chưa xem');
+    await expect(page.locator('#detail-meta')).toContainText('Đã xem 10:05');
     await expect(mark(page).getByRole('button')).toBeFocused();
     await expect(page.locator('#detail-title')).toHaveText(SOIL); // the card stays open
     await expect(page.locator('#detail-meta')).toContainText('Xong 24 giờ');
@@ -557,12 +558,14 @@ test.describe('inside the card', () => {
     expect(saved()).toEqual([]);
     await calm(page);
     await page.keyboard.press('Enter');
-    await expect(mark(page)).toHaveText('Đã xem 10:05Đánh dấu chưa xem');
+    await expect(mark(page)).toHaveText('Đánh dấu chưa xem');
+    await expect(page.locator('#detail-meta')).toContainText('Đã xem 10:05');
     // The bot closes it in Orca: it was seen, and that is not to be taken back here any more.
     cards.mai = [card(SOIL, { id: idOf(SOIL), status: 'done', closedAt: NOW })];
     await expect.poll(() => board.snapshot().bots[0]!.items[0]!.seen?.undo).toBe(false);
     await readNow(page);
-    await expect(mark(page)).toHaveText('Đã xem 10:05');
+    await expect(mark(page)).toBeEmpty();
+    await expect(page.locator('#detail-meta')).toContainText('Đã xem 10:05');
     await expect(undo(page)).toBeHidden();
     await expect(done(page).locator('.when')).toHaveText('Đã xem 10:05');
   });

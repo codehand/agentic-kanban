@@ -817,7 +817,8 @@
 
   // ---- the Markdown in a note, a description or what a worker said ----
   //
-  // Three of its marks are shown; everything else stays as it is written:
+  // Three marks inside a line are shown (headings, lists and tables: further
+  // down); everything else stays as it is written:
   //
   //   **words**          bold
   //   `words`            code, shown as it is written: no mark is read inside
@@ -939,36 +940,48 @@
     });
   }
 
-  /**
-   * A text of an item or a log. A long one shows its beginning, with 'Xem
-   * thêm' for the rest; `key` remembers that it was opened. What counts as
-   * long is what is seen, and the beginning is cut from that: a mark is never
-   * cut in two.
-   */
-  function textBlock(text, key, className) {
-    const box = el('div', className || 'text');
-    const body = el('p', 'body');
-    box.appendChild(body);
-    const whole = pieces(text);
-    const seen = whole.map((piece) => piece.text).join('');
-    if (seen.length <= LONG_TEXT && seen.split('\n').length <= LONG_LINES) {
-      showPieces(body, whole, true);
-      return box;
-    }
-    let room = seen.split('\n').slice(0, LONG_LINES).join('\n').slice(0, LONG_TEXT).trimEnd().length;
+  /** The beginning of some pieces, cut after `room` characters of what is seen: a mark is never cut in two. */
+  function startOf(list, room) {
     const start = [];
-    whole.forEach((piece) => {
+    list.forEach((piece) => {
       if (room > 0) start.push({ ...piece, text: piece.text.slice(0, room) });
       room -= piece.text.length;
     });
     start.push({ text: '…' });
+    return start;
+  }
+  const seenIn = (list) => list.map((piece) => piece.text).join('');
+  /** How much of a text its folded beginning shows. */
+  const roomIn = (seen, chars, lines) => seen.split('\n').slice(0, lines).join('\n').slice(0, chars).trimEnd().length;
+
+  /**
+   * A text of an item or a log. A long one shows its beginning, with 'Xem
+   * thêm' for the rest; `key` remembers that it was opened. What counts as
+   * long is what is seen, and the beginning is cut from that.
+   */
+  function textBlock(text, key, className) {
+    const box = el('div', className || 'text');
+    const list = richBlocks(text);
+    const body = box.appendChild(list ? el('div', 'rich') : el('p', 'body'));
+    const whole = list || pieces(text);
+    const seen = list ? '' : seenIn(whole);
+    const start = list ? startOfBlocks(list)
+      : seen.length <= LONG_TEXT && seen.split('\n').length <= LONG_LINES ? null
+        : startOf(whole, roomIn(seen, LONG_TEXT, LONG_LINES));
+    const fill = (shown, links) => {
+      body.replaceChildren(...(list ? blockNodes(shown, links, key) : []));
+      if (!list) showPieces(body, shown, links);
+    };
+    if (!start) {
+      fill(whole, true);
+      return box;
+    }
     const more = el('button', 'fold');
     more.type = 'button';
     more.dataset.focus = 'fold:' + key;
     const sync = () => {
       const all = unfolded.has(key);
-      body.replaceChildren();
-      showPieces(body, all ? whole : start, all); // an address may be cut here: no links in the folded text
+      fill(all ? whole : start, all); // an address may be cut here: no links in the folded text
       more.textContent = all ? 'Thu gọn' : 'Xem thêm';
       more.setAttribute('aria-expanded', String(all));
     };
@@ -982,10 +995,292 @@
   }
 
   /** A text that is shown whole, however long it is. */
-  function wholeText(text) {
-    const box = el('div', 'text');
-    showPieces(box.appendChild(el('p', 'body')), pieces(text), true);
+  function wholeText(text, key, className) {
+    const box = el('div', className || 'text');
+    const list = richBlocks(text);
+    if (list) box.appendChild(el('div', 'rich')).append(...blockNodes(list, true, key));
+    else showPieces(box.appendChild(el('p', 'body')), pieces(text), true);
     return box;
+  }
+
+  // ---- headings, lists and tables in such a text ----
+  //
+  // Read line by line. What is none of these is a paragraph, with the line
+  // breaks it has. A text without any of them is shown by `pieces` alone, as
+  // it is written. All of it is built from elements, with the text as text:
+  // HTML in it stays as it is written.
+
+  const HEADING = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/;
+  const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])[ \t]+(\S.*)$/;
+  const FENCE = /^ {0,3}(`{3,})[^`]*$/;
+  const MAX_DEPTH = 6; // a list deeper than this goes on at this depth
+  const MAX_COLUMNS = 50; // what has more is no table to read, and a browser takes seconds to draw it: such a head stays text, and the last cell of such a row holds the rest
+  // Code as `pieces` reads it, and a run of backticks that opens none.
+  const TICKS = /(`{1,2})(?!`)[^`](?:.*?[^`])??\1(?!`)|`+/y;
+
+  /** The cells of a line of a table: '| a | b |'. A '\|' is no edge, nor is a '|' inside code. */
+  function cellsOf(line) {
+    const cells = [''];
+    const put = (text) => { cells[cells.length - 1] += text; };
+    for (let i = 0; i < line.length; i += 1) {
+      if (line[i] === '\\' && line[i + 1] === '|') { put('|'); i += 1; }
+      else if (line[i] === '|') cells.push('');
+      else if (line[i] === '`') {
+        TICKS.lastIndex = i;
+        const [found] = TICKS.exec(line);
+        put(found.replace(/\\\|/g, '|'));
+        i += found.length - 1;
+      } else put(line[i]);
+    }
+    if (cells.length > 1 && cells[0].trim() === '') cells.shift();
+    if (cells.length > 1 && cells[cells.length - 1].trim() === '') cells.pop();
+    return cells.map((cell) => cell.trim());
+  }
+  /** Whether a table begins at this line: its head, and under it a line of dashes with as many cells. */
+  function isTable(lines, i) {
+    const [head, edge] = [lines[i], lines[i + 1]];
+    if (edge === undefined || !head.includes('|') || !edge.includes('|') || !/^[\s|:-]*-[\s|:-]*$/.test(edge)) return false;
+    const marks = cellsOf(edge);
+    return marks.length <= MAX_COLUMNS && marks.every((cell) => /^:?-+:?$/.test(cell)) && marks.length === cellsOf(head).length;
+  }
+
+  /**
+   * Whether a list begins at this line. Right under a line of words that has
+   * not come to an end, one mark alone, with nothing that belongs to it, is a
+   * dash or a number of that sentence; and no list begins with a year.
+   */
+  function isList(lines, i, under) {
+    const item = ITEM.exec(lines[i]);
+    if (!item || /^\d{3}/.test(item[2])) return false;
+    return under === undefined || /[.:;!?…][\s"'”’)*_`]*$/.test(under) || /^\s+\S/.test(lines[i + 1] || '') || ITEM.test(lines[i + 1] || '');
+  }
+
+  /**
+   * The blocks of a text: { kind: 'p' | 'code', text }, { kind: 'h', level, text },
+   * { kind: 'list', items: [{ depth, ordered, number, text }] },
+   * { kind: 'table', rows, sides }: the head is the first row.
+   */
+  function blocks(text) {
+    const lines = text.split(/\r\n?|\n/);
+    const out = [];
+    let words = []; // the lines of the paragraph that is being read
+    const end = () => {
+      if (words.length > 0) out.push({ kind: 'p', text: words.join('\n') });
+      words = [];
+    };
+    let unclosed = Infinity; // so many backticks open code that no line closes: not looked for again
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const [fence, heading] = [FENCE.exec(line), HEADING.exec(line)];
+      if (line.trim() === '') {
+        end();
+        continue;
+      }
+      if (fence && fence[1].length < unclosed) {
+        const closes = (other) => /^ {0,3}`+\s*$/.test(other) && other.trim().length >= fence[1].length;
+        let last = i + 1;
+        while (last < lines.length && !closes(lines[last])) last += 1;
+        if (last < lines.length) {
+          end();
+          out.push({ kind: 'code', text: lines.slice(i + 1, last).join('\n') });
+          i = last;
+          continue;
+        }
+        unclosed = fence[1].length;
+      }
+      if (heading) {
+        end();
+        out.push({ kind: 'h', level: heading[1].length, text: heading[2] });
+      } else if (isTable(lines, i)) {
+        end();
+        const rows = [cellsOf(line)];
+        const sides = cellsOf(lines[i + 1]).map((cell) => (cell.endsWith(':') ? (cell.startsWith(':') ? 'center' : 'right') : ''));
+        for (i += 2; i < lines.length && lines[i].includes('|'); i += 1) {
+          const cells = cellsOf(lines[i]);
+          rows.push(cells.length <= MAX_COLUMNS ? cells : [...cells.slice(0, MAX_COLUMNS - 1), cells.slice(MAX_COLUMNS - 1).join(' | ')]);
+        }
+        i -= 1;
+        out.push({ kind: 'table', rows, sides });
+      } else if (isList(lines, i, words[words.length - 1])) {
+        end();
+        const items = [];
+        const edges = []; // where the marks of the lists that are open stand
+        let inside = 0; // where the words of the last item stand
+        for (; i < lines.length; i += 1) {
+          if (isTable(lines, i)) break;
+          const next = ITEM.exec(lines[i]);
+          if (next) {
+            const at = next[1].replace(/\t/g, '    ').length;
+            while (edges.length > 1 && at < edges[edges.length - 1]) edges.pop();
+            if (edges.length === 0 || (at > edges[edges.length - 1] + 1 && edges.length < MAX_DEPTH)) edges.push(at);
+            inside = next[1].length + next[2].length + 1;
+            items.push({ depth: edges.length, ordered: /\d/.test(next[2]), number: parseInt(next[2], 10), text: next[3] });
+          } else if (/^\s+\S/.test(lines[i])) items[items.length - 1].text += '\n' + lines[i].slice(Math.min(inside, lines[i].search(/\S/)));
+          else if (lines[i].trim() !== '' || !ITEM.test(lines[i + 1] || '')) break; // one empty line between two items is part of the list
+        }
+        i -= 1;
+        out.push({ kind: 'list', items });
+      } else words.push(line);
+    }
+    end();
+    return out;
+  }
+
+  /** The blocks of a text that has more in it than paragraphs and code, which `pieces` shows by itself; else null. */
+  function richBlocks(text) {
+    const list = blocks(text);
+    return list.some((block) => block.kind !== 'p' && block.kind !== 'code') ? list : null;
+  }
+
+  /** The pieces of a block or an item: all of them, or the beginning it was cut to. A block of code has only addresses in it. */
+  const piecesOf = (one) => one.start || pieces(one.kind === 'code' ? '```\n' + one.text + '\n```' : one.text);
+
+  /**
+   * The beginning of a long text of blocks, or null when it is not long. It
+   * ends after a whole block, item or row of a table; of a table the head and
+   * one row at least, or nothing. Only words are cut, and only when they are
+   * all there is.
+   */
+  function startOfBlocks(list) {
+    let [chars, lines] = [LONG_TEXT, LONG_LINES];
+    const take = (seen) => {
+      const need = seen.split('\n').length;
+      if (seen.length > chars || need > lines) return false;
+      chars -= seen.length;
+      lines -= need;
+      return true;
+    };
+    const rowText = (cells) => cells.map((cell) => seenIn(pieces(cell))).join(' ');
+    const out = [];
+    const ends = () => [...out, { kind: 'p', text: '…' }];
+    for (const block of list) {
+      const first = out.length === 0;
+      if (block.kind === 'table') {
+        const least = block.rows.slice(0, 2);
+        if (!take(least.map(rowText).join('\n'))) {
+          if (!first) return ends();
+          lines = 0; // too much already
+        }
+        let count = least.length;
+        while (count < block.rows.length && take(rowText(block.rows[count]))) count += 1;
+        out.push({ ...block, rows: block.rows.slice(0, count) });
+        if (count < block.rows.length) return ends();
+      } else if (block.kind === 'list') {
+        const count = block.items.findIndex((item) => !take(seenIn(pieces(item.text))));
+        if (count === -1) out.push(block);
+        else if (count > 0) return [...out, { ...block, items: block.items.slice(0, count) }, { kind: 'p', text: '…' }];
+        else if (!first) return ends();
+        else return [{ ...block, items: [cutOf(block.items[0])] }];
+      } else {
+        if (take(seenIn(piecesOf(block)))) out.push(block);
+        else if (!first) return ends();
+        else return [cutOf(block)];
+      }
+    }
+    return null;
+  }
+  function cutOf(one) {
+    const whole = piecesOf(one);
+    return { ...one, start: startOf(whole, roomIn(seenIn(whole), LONG_TEXT, LONG_LINES)) };
+  }
+
+  function listNodes(items, links) {
+    const top = el('div');
+    const open = [{ box: top, list: null }]; // where a list of each depth goes, and the list that stands there
+    items.forEach((item) => {
+      open.length = Math.min(open.length, item.depth);
+      const at = open[open.length - 1];
+      const tag = item.ordered ? 'OL' : 'UL';
+      if (!at.list || at.list.tagName !== tag) {
+        at.list = at.box.appendChild(el(tag));
+        at.last = 0;
+      }
+      const row = at.list.appendChild(el('li'));
+      if (item.ordered) {
+        // The numbers are those that are written; only a list of nothing but '1.' counts by itself.
+        const counts = item.number === 1 && at.last > 0 && at.ones;
+        at.ones = item.number === 1 && (at.last === 0 || at.ones);
+        at.last = counts ? at.last + 1 : item.number;
+        if (!counts) row.value = item.number;
+      }
+      showPieces(row.appendChild(el('p', 'body')), piecesOf(item), links);
+      open.push({ box: row, list: null });
+    });
+    return [...top.children];
+  }
+
+  /** Whether each of these frames scrolls, and whether there is more at its right. All are measured before anything is changed: a text may hold thousands. */
+  function syncFrames(frames) {
+    const found = frames.map((frame) => [frame, frame.scrollWidth > frame.clientWidth + 1, frame.scrollLeft + frame.clientWidth < frame.scrollWidth - 1]);
+    found.forEach(([frame, wide, more]) => {
+      frame.previousSibling.hidden = !wide;
+      frame.parentNode.classList.toggle('cut-off', wide && more);
+      if (wide) frame.tabIndex = 0;
+      else frame.removeAttribute('tabindex');
+    });
+  }
+  const frameSizes = new ResizeObserver((entries) => {
+    const frames = entries.map((entry) => entry.target);
+    frames.filter((frame) => !frame.isConnected).forEach((frame) => frameSizes.unobserve(frame));
+    syncFrames(frames.filter((frame) => frame.isConnected));
+  });
+
+  /**
+   * A table. One that is wider than its place scrolls sideways in a frame of
+   * its own: a line above it says so, and the keyboard can go to it. A column
+   * gets the room its words need, up to a width at which they can be read.
+   * `key`: its name among the tables of the open card.
+   */
+  function tableNode({ rows, sides }, links, key) {
+    const box = el('div', 'table');
+    box.appendChild(el('p', 'sub hint', 'Bảng rộng: kéo ngang để xem hết →')).hidden = true;
+    const frame = box.appendChild(el('div', 'frame'));
+    frame.setAttribute('role', 'group');
+    const table = frame.appendChild(el('table'));
+    const [head, body] = [table.appendChild(el('thead')), table.appendChild(el('tbody'))];
+    const width = rows.reduce((most, cells) => Math.max(most, cells.length), 0);
+    const longest = [];
+    rows.forEach((cells, index) => {
+      const row = (index === 0 ? head : body).appendChild(el('tr'));
+      cells.forEach((text, column) => {
+        const cell = row.appendChild(el(index === 0 && text ? 'th' : 'td'));
+        showPieces(cell, pieces(text), links);
+        if (sides[column]) cell.style.textAlign = sides[column];
+        if (index === 0 && text) cell.scope = 'col';
+        longest[column] = Math.max(longest[column] || 0, cell.textContent.length);
+      });
+      // A row with too few cells is empty to its end. In one cell: a row may be a thousand short.
+      if (cells.length < width) row.appendChild(el('td')).colSpan = width - cells.length;
+    });
+    // The row that is the longest has a cell in every column.
+    const full = [...table.rows].find((row) => row.cells.length === width && rows[row.rowIndex].length === width);
+    [...full.cells].forEach((cell, column) => {
+      cell.style.minWidth = (longest[column] > 60 ? 24 : Math.min(longest[column] + 1, 16)) + 'ch';
+    });
+    const name = [...table.rows[0].cells].map((cell) => cell.textContent).filter(Boolean).join(', ');
+    frame.setAttribute('aria-label', ('Bảng ' + name).slice(0, 120).trim());
+    frame.dataset.focus = 'table:' + key;
+    frame.addEventListener('scroll', () => syncFrames([frame]));
+    // Not every browser moves it with the arrow keys.
+    frame.addEventListener('keydown', (event) => {
+      if (event.target !== frame || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+      event.preventDefault();
+      frame.scrollLeft += event.key === 'ArrowRight' ? 80 : -80;
+    });
+frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is in the page; its own border is no change of size
+    return box;
+  }
+
+  /** The blocks of a text as elements. The highest heading in it follows on the title of the card. */
+  function blockNodes(list, links, key) {
+    const levels = [...new Set(list.filter((block) => block.kind === 'h').map((block) => block.level))].sort();
+    return list.flatMap((block, index) => {
+      if (block.kind === 'list') return listNodes(block.items, links);
+      if (block.kind === 'table') return [tableNode(block, links, key + ':' + index)];
+      const node = block.kind === 'h' ? el('h' + Math.min(6, 3 + levels.indexOf(block.level))) : el(block.kind === 'code' ? 'pre' : 'p', 'body');
+      showPieces(node, piecesOf(block), links);
+      return [node];
+    });
   }
 
   /** A status with its coloured square, as on the cards. */
@@ -1019,15 +1314,16 @@
   function questionNodes(question) {
     const nodes = [];
     if (question.context) nodes.push(textBlock(question.context, 'question'));
-    question.questions.forEach((ask) => {
-      nodes.push(el('p', 'ask', ask.prompt));
+    question.questions.forEach((ask, place) => {
+      const key = 'ask:' + place;
+      nodes.push(wholeText(ask.prompt, key, 'ask'));
       if (ask.options.length === 0) return;
       const list = el('ul', 'options');
       ask.options.forEach((option, index) => {
         const row = el('li');
-        row.appendChild(el('b', '', option.label));
+        row.appendChild(wholeText(option.label, key + ':' + index, 'name'));
         if (index === ask.recommended) row.appendChild(el('span', 'pick', ' (bot đề xuất)'));
-        if (option.detail) row.appendChild(el('span', 'sub', option.detail));
+        if (option.detail) row.appendChild(wholeText(option.detail, key + ':' + index + ':detail', 'sub'));
         list.appendChild(row);
       });
       nodes.push(list);
@@ -1036,30 +1332,34 @@
     return nodes;
   }
 
-  /** The rows under the title: what 'done' means, the question, the wait, the workers, the links. */
+  /**
+   * The rows under the title: what 'done' means, the question, the wait, the
+   * workers, the links. Each is [label, what it shows, a function that makes
+   * its nodes, whether it takes the whole width].
+   */
   function factRows(detail, now, waiting, isReport) {
     const rows = [];
-    const row = (label, nodes) => { if (nodes.length > 0) rows.push([label, nodes]); };
+    const row = (label, data, make, wide) => { if (data && data.length !== 0) rows.push([label, data, make, wide]); };
     // A report is what the card is about: whole, and before everything else.
     // Most reports stand in the description: that of a report is not folded either.
-    if (detail.report) row('Báo cáo', [wholeText(detail.report)]);
-    if (detail.description && isReport) row('Mô tả', [wholeText(detail.description)]);
-    if (detail.doneMeans) row('Xong khi', [textBlock(detail.doneMeans, 'doneMeans')]);
-    if (detail.description && !isReport) row('Mô tả', [textBlock(detail.description, 'description')]);
-    if (detail.question) row('Cần bạn trả lời', questionNodes(detail.question));
-    const waits = [];
-    if (detail.wait) {
-      waits.push(textBlock(detail.wait.text, 'wait'));
-      if (detail.wait.at !== null) waits.push(el('p', 'sub', 'Đợi từ ' + when(detail.wait.at)));
-    }
-    if (detail.wakesAt !== null) waits.push(el('p', 'sub', 'Bot tự xem lại lúc ' + when(detail.wakesAt)));
-    row(waiting, waits);
+    row('Báo cáo', detail.report, () => [wholeText(detail.report, 'report')], true);
+    if (isReport) row('Mô tả', detail.description, () => [wholeText(detail.description, 'description')], true);
+    row('Xong khi', detail.doneMeans, () => [textBlock(detail.doneMeans, 'doneMeans')]);
+    if (!isReport) row('Mô tả', detail.description, () => [textBlock(detail.description, 'description')]);
+    row('Cần bạn trả lời', detail.question, () => questionNodes(detail.question));
+    row(waiting, [detail.wait, detail.wakesAt].filter((one) => one !== null), () => {
+      const waits = [];
+      if (detail.wait) {
+        waits.push(textBlock(detail.wait.text, 'wait'));
+        if (detail.wait.at !== null) waits.push(el('p', 'sub', 'Đợi từ ' + when(detail.wait.at)));
+      }
+      if (detail.wakesAt !== null) waits.push(el('p', 'sub', 'Bot tự xem lại lúc ' + when(detail.wakesAt)));
+      return waits;
+    });
     // The newest worker first; the number says in which order they were started.
-    row('Worker', detail.workers.map((worker, index) => {
-      const number = detail.workers.length > 1 ? 'Worker ' + (index + 1) + ': ' : '';
-      return el('p', '', number + workerLine(worker, now));
-    }).reverse());
-    row('Liên kết', [...detail.prs.map(prLine), ...detail.urls.map((url) => {
+    const workers = detail.workers.map((worker, index) => (detail.workers.length > 1 ? 'Worker ' + (index + 1) + ': ' : '') + workerLine(worker, now)).reverse();
+    row('Worker', workers, () => workers.map((line) => el('p', '', line)));
+    row('Liên kết', [...detail.prs, ...detail.urls, ...(detail.runsNeverRead ? [NO_RUNS_YET] : [])], () => [...detail.prs.map(prLine), ...detail.urls.map((url) => {
       const node = el('p');
       node.appendChild(link(url, url.replace(/^https?:\/\//, '')));
       return node;
@@ -1153,7 +1453,7 @@
     row.dataset.key = 'step:' + workerKey + ':' + step.key;
     row.appendChild(timeNode(step.at));
     if (step.kind === 'say') {
-      row.appendChild(textBlock('“' + step.text + '”', 'step:' + workerKey + ':' + step.key, 'text say'));
+      row.appendChild(textBlock(richBlocks(step.text) ? step.text : '“' + step.text + '”', 'step:' + workerKey + ':' + step.key, 'text say'));
       return row;
     }
     const body = el('div', 'tool');
@@ -1459,6 +1759,7 @@
       ? [...box.querySelectorAll('[data-key]')].find((row) => row.getBoundingClientRect().bottom > top)
       : null;
     const anchorY = anchor && anchor.getBoundingClientRect().top;
+    const frames = [...box.querySelectorAll('.frame')].filter((frame) => frame.scrollLeft > 0 || frame === focused).map((frame) => [frame, frame.scrollLeft]);
 
     part('head', mine.seen, () => {
       const meta = $('detail-meta');
@@ -1468,14 +1769,14 @@
       if (mine.seen.number) meta.appendChild(el('span', 'num', mine.seen.number));
       meta.appendChild(statusWord(kindOf(mine.seen.item)));
       meta.appendChild(el('span', '', withProject(mine.seen.label, mine.seen.item)));
+      if (mine.seen.item.seen) meta.appendChild(el('span', '', seenWords(mine.seen.item)));
     });
     // The one thing that can be pressed in here: a report was seen, or not after all.
     const now = item && (item.report || (item.seen && item.seen.undo)) ? item : null;
     part('mark', [now && [now.title, now.report, now.at], item && !!item.seen, saving.has(refKey(mine))], () => {
-      const seen = item && item.seen ? [el('span', 'sub', seenWords(item))] : [];
       const button = now ? [markButton({ bot: mine.bot, id: mine.id }, now.title, now.report, now.report ? 'seen' : 'unsee')] : [];
       button.forEach((node) => { node.dataset.focus = 'mark'; });
-      $('detail-mark').replaceChildren(...seen, ...button);
+      $('detail-mark').replaceChildren(...button);
     });
     const problem = detailProblem(mine);
     if ($('detail-problem').textContent !== problem) $('detail-problem').textContent = problem; // announced only when it changes
@@ -1483,15 +1784,21 @@
     const waiting = LABELS[mine.seen && mine.seen.item.status === 'waiting' ? kindOf(mine.seen.item) : 'waiting'];
     // Also after the press, and after Orca has closed the card.
     const isReport = !!mine.seen && (mine.seen.item.report || !!mine.seen.item.seen);
-    const facts = detail && [waiting, isReport, detail.report, detail.doneMeans, detail.description, detail.question, detail.wait, detail.wakesAt, detail.prs,
-      detail.urls, detail.runsNeverRead, detail.workers.map((worker) => workerLine(worker, mine.answer.now))];
-    part('facts', facts, () => {
-      const rows = detail ? factRows(detail, mine.answer.now, waiting, isReport) : [];
-      $('detail-facts').replaceChildren(...rows.flatMap(([label, nodes]) => {
-        const value = el('dd');
-        nodes.forEach((node) => value.appendChild(node));
-        return [el('dt', '', label), value];
+    document.body.classList.toggle('with-report', isReport);
+    // A row that says the same stays the nodes it is: with what is selected in it, and its table where it was scrolled to.
+    const rows = detail ? factRows(detail, mine.answer.now, waiting, isReport) : [];
+    part('facts', rows.map(([label, data, , wide]) => [label, data, wide]), () => {
+      const before = mine.rows;
+      mine.rows = new Map(rows.map(([label, data, make, wide]) => {
+        const says = JSON.stringify([new Date().toDateString(), label, data, wide]);
+        if (before.has(says)) return [says, before.get(says)];
+        const value = el('dd', wide ? 'wide' : '');
+        value.append(...make());
+        return [says, [el('dt', wide ? 'wide' : '', label), value]];
       }));
+      const [old, next] = [$('detail-facts'), [...mine.rows.values()].flat()];
+      [...old.children].forEach((node) => { if (!next.includes(node)) node.remove(); });
+      next.forEach((node, index) => { if (old.children[index] !== node) old.insertBefore(node, old.children[index] || null); });
     });
     // Not read, and nothing from before: the tabs say so rather than stand empty.
     const nothing = !detail && problem && problem !== READING ? [el('p', 'note', 'Chưa có gì để hiện.')] : [];
@@ -1532,6 +1839,12 @@
       const again = [...box.querySelectorAll('[data-key]')].find((row) => row.dataset.key === anchor.dataset.key);
       if (again) box.scrollTop += again.getBoundingClientRect().top - anchorY;
     }
+    frames.filter(([frame]) => !frame.isConnected).forEach(([frame, left]) => {
+      const again = [...box.querySelectorAll('.frame')].find((node) => node.dataset.focus === frame.dataset.focus);
+      if (!again) return;
+      again.scrollLeft = left;
+      again.tabIndex = 0; // it is looked at whether it still scrolls only after this
+    });
     if (focused && !focused.isConnected) {
       const again = [...box.querySelectorAll('[data-focus]')].find((node) => node.dataset.focus === focused.dataset.focus);
       (again || $('detail-close')).focus({ preventScroll: true });
@@ -1604,7 +1917,7 @@
   function showDetail(ref) {
     open = {
       bot: ref.bot, id: ref.id, zone: ref.zone, tab: 'history', answer: null, workers: {}, seen: null,
-      gone: false, missed: false, reading: false, again: false, read: false, picked: false,
+      gone: false, missed: false, reading: false, again: false, read: false, picked: false, rows: new Map(),
     };
     unfolded.clear();
     parts = {};
@@ -1623,7 +1936,7 @@
     const card = cardOf(open);
     open = null;
     $('detail').hidden = true;
-    document.body.classList.remove('with-detail');
+    document.body.classList.remove('with-detail', 'with-report');
     syncCover();
     markOpenCard();
     // Back to where the reader came from: the card (or the closed row it is in), or the board when the card is gone.
