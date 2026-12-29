@@ -555,7 +555,9 @@ on the Mac is never sent: a text that holds the path shows the name instead.
 - **An `md` file is read in the panel**, drawn like the texts of a card: with
   its headings, lists, tables and links, and HTML in it as text. `Quay lại`,
   Esc and the browser's Back return to the same place in the card. `Mở tệp gốc`
-  opens the file as it is, in a new tab. A number in it opens a card that is on
+  opens the file as it is, in a new tab. Of files with one name each keeps its
+  own date, on top of the view as in the list; when the board can no longer tell
+  which one was chosen, it says so and opens none. A number in it opens a card that is on
   the board now or that the card itself names; any other stays text. Of a long file the
   beginning is drawn, at most 100,000 characters and fewer when it is all lists
   and tables, and the page says so.

@@ -549,6 +549,93 @@ test.describe('an attached .md', () => {
     expect(Math.abs((await top(page)) - at)).toBeLessThan(2);
   });
 
+  test.describe('among several of one name', () => {
+    /** Version `n` of so-tay.md, in a folder of its own as Orca keeps it. A file that is linked has no time. */
+    const version = (n: number, at: number | null) => {
+      const folder = path.join(root, UP.slice(0, -1) + n);
+      mkdirSync(folder, { recursive: true });
+      const where = path.join(folder, 'so-tay.md');
+      writeFileSync(where, `# Bản ${n}\n\n${LONG}Xem #45.`);
+      return { name: 'so-tay.md', path: where, at };
+    };
+    const list = (...files: ReturnType<typeof version>[]) => inside.set('bao-cao', { description: LONG, files: [file('khac.txt', 'x'), ...files] });
+    const heading = (page: Page) => fileRich(page).locator('h3');
+    const raw = (page: Page) => page.locator('#detail-file').getByRole('link', { name: 'Mở tệp gốc' });
+    const rawPlace = async (page: Page) => new URL(await raw(page).evaluate((one: HTMLAnchorElement) => one.href)).searchParams.get('place');
+    const look = (page: Page) => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    const HOUR = 60 * 60_000;
+
+    test('the one that was pressed opens, also when the first answer has no detail yet, and after a reload', async ({ page }) => {
+      list(version(1, NOW - 3 * HOUR), version(2, NOW - 2 * HOUR), version(3, NOW - HOUR), version(4, NOW - HOUR));
+      await openReport(page);
+      for (const [n, time] of [[2, '08:05'], [4, '09:05'], [3, '09:05']] as const) {
+        let empty = 0;
+        await page.route('**/api/item?*', async (route) => {
+          empty += 1;
+          if (empty > 1) return route.continue();
+          return route.fulfill({ json: { now: NOW, readAt: null, error: 'timeout', detail: null } }); // as just after the server started
+        });
+        await toFile(page).nth(n - 1).click();
+        await expect(problem(page)).toContainText('Đang thử lại');
+        await look(page);
+        await expect(heading(page)).toHaveText(`Bản ${n}`);
+        await expect(page.locator('#detail-meta time')).toHaveText(time);
+        expect(await rawPlace(page)).toBe(String(n));
+        await page.reload();
+        await expect(heading(page)).toHaveText(`Bản ${n}`);
+        await expect(page.locator('#detail-meta time')).toHaveText(time);
+        await page.unroute('**/api/item?*');
+        await page.keyboard.press('Escape');
+        await expect(toFile(page).nth(n - 1)).toBeFocused();
+      }
+    });
+
+    test('a new comment moves a linked one on: it is still the one that opens, and the one behind the raw link', async ({ page, context }) => {
+      const [one, two] = [version(1, null), version(2, null)];
+      list(one, two);
+      await openReport(page);
+      // The comment comes after the list was drawn: the place that was pressed now holds another version.
+      list(version(3, NOW - HOUR), one, two);
+      await toFile(page).nth(1).click();
+      await expect(heading(page)).toHaveText('Bản 2');
+      await expect(page.locator('#detail-meta time')).toHaveCount(0);
+      expect(await rawPlace(page)).toBe('3');
+      // Another one, while it is read: the reader stays where they are.
+      const named = fileRich(page).getByRole('button', { name: '#45' });
+      await named.focus();
+      const at = await top(page);
+      expect(at).toBeGreaterThan(300);
+      list(version(3, NOW - HOUR), version(4, NOW), one, two);
+      await look(page);
+      await expect.poll(() => rawPlace(page)).toBe('4');
+      await expect(heading(page)).toHaveText('Bản 2');
+      await expect(named).toBeFocused();
+      expect(Math.abs((await top(page)) - at)).toBeLessThan(2);
+      const [tab] = await Promise.all([context.waitForEvent('page'), raw(page).click()]);
+      await expect(tab.locator('body')).toContainText('# Bản 2');
+    });
+
+    test('when it can no longer be told which one it was, none is opened', async ({ page }) => {
+      const [one, two] = [version(1, null), version(2, null)];
+      list(one, two);
+      await openReport(page);
+      list(version(3, null), one, two);
+      await toFile(page).nth(1).click();
+      await expect(problem(page)).toContainText('Không mở được tệp này');
+      await expect(page.locator('#detail-file')).toBeEmpty();
+      await page.keyboard.press('Escape');
+      await expect(toFile(page)).toHaveCount(3);
+      await toFile(page).nth(1).click();
+      await expect(heading(page)).toHaveText('Bản 1');
+      // While it is read: what was read stays, without a way to a file that may be another one.
+      list(version(3, null), two);
+      await look(page);
+      await expect(problem(page)).toContainText('Tệp gốc không còn mở được từ đây');
+      await expect(heading(page)).toHaveText('Bản 1');
+      await expect(raw(page)).toHaveCount(0);
+    });
+  });
+
   const spoil: Record<string, (where: string) => void> = {
     gone: (where) => rmSync(where),
     'too large': (where) => truncateSync(where, 21 * 1024 * 1024),

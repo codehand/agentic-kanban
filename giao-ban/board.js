@@ -750,13 +750,13 @@
   /**
    * `{ bot, id, zone }` out of a history entry of the browser; null when it holds no card. `zone`: which card of the item was pressed.
    * With `named` ('#45') and `title` it is the card that this one names and that is not on the board;
-   * with `file` ({ place, name }) an attached file of the card, read in the panel.
+   * with `file` (as `fileOf` gives it) an attached file of the card, read in the panel.
    */
   function refOf(state) {
     const ref = state && state.detail;
     return ref && typeof ref.bot === 'string' && typeof ref.id === 'string'
       ? { bot: ref.bot, id: ref.id, zone: ref.zone, ...(typeof ref.named === 'string' ? { named: ref.named, title: String(ref.title) } : {}),
-        ...(ref.file && Number.isInteger(ref.file.place) ? { file: { place: ref.file.place, name: String(ref.file.name) } } : {}) } : null;
+        ...(ref.file && Number.isInteger(ref.file.nth) ? { file: { name: String(ref.file.name), at: ref.file.at, nth: ref.file.nth, of: ref.file.of } } : {}) } : null;
   }
 
   /** The card of an item as it is drawn now, or null. Of two the one in `zone`, else one that is in sight. */
@@ -1467,7 +1467,7 @@
           to.addEventListener('click', (event) => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
-            goOn({ bot: open.bot, id: open.id, file: { place, name: file.name } }, to);
+            goOn({ bot: open.bot, id: open.id, file: fileOf(detail.files, place) }, to);
           });
         }
       } else node.append(file.name + ' (mở trong Orca)');
@@ -1988,12 +1988,28 @@
 
   // ---- an attached .md file, read in the panel ----
   //
-  // Read once, through the same door as the file itself, and drawn by the code
+  // Read through the same door as the file itself, again only when its place in
+  // the list of the card has changed (looked at with the board), and drawn by the code
   // that draws the texts of a card. A long one is drawn up to a limit: all of
   // it in one go would stop the page, for seconds on a phone.
 
   const FILE_CHARS = 100000;
   const FILE_PARTS = 10000; // cells, items, paragraphs
+
+  // The place of a file in the list is not its name: a new comment may move it on,
+  // and a card may hold many versions under one name.
+  const alike = (files, { name, at }) => files.flatMap((file, place) => (file.name === name && file.at === at ? [place] : []));
+  /** Which file stands at this place: its name, its time, and which of those that have both alike. */
+  function fileOf(files, place) {
+    const { name, at } = files[place];
+    const all = alike(files, files[place]);
+    return { name, at, nth: all.indexOf(place), of: all.length };
+  }
+  /** Where that file stands by now; undefined when it is gone or cannot be told from the others. */
+  function placeOf(files, file) {
+    const all = alike(files, file);
+    return all.length === file.of ? all[file.nth] : undefined;
+  }
 
   /** The beginning of a file that is drawn, in whole lines, items and rows; `cut`: whether there is more. */
   function fileBlocks(text) {
@@ -2021,43 +2037,46 @@
     part('head', [mine.seen && [mine.seen.number, mine.seen.label]], () => {
       $('detail-title').textContent = mine.file.name;
       $('detail-meta').replaceChildren(...(mine.seen && mine.seen.number ? [el('span', 'num', mine.seen.number)] : []), el('span', '', 'Tệp đính kèm'),
-        ...(mine.seen ? [el('span', '', mine.seen.label)] : []));
+        ...(mine.seen ? [el('span', '', mine.seen.label)] : []), ...(mine.file.at === null ? [] : [timeNode(mine.file.at)]));
     });
-    const problem = mine.gone ? 'Không mở được tệp này: tệp không còn ở đó, quá lớn (trên 20 MB), hoặc không được phép mở từ đây. Hãy xem trong Orca.'
+    const problem = mine.gone && mine.text !== null ? 'Tệp gốc không còn mở được từ đây. Dưới đây là nội dung đã đọc trước đó.'
+      : mine.gone ? 'Không mở được tệp này: tệp không còn ở đó, quá lớn (trên 20 MB), hoặc không được phép mở từ đây. Hãy xem trong Orca.'
       : mine.text !== null ? '' : mine.missed ? 'Chưa đọc được tệp này: mất kết nối với bảng. Đang thử lại.' : 'Đang đọc tệp…';
     if ($('detail-problem').textContent !== problem) $('detail-problem').textContent = problem;
     if (mine.text === null || !snapshot) return; // the board says which cards the file names
-    part('file', true, () => {
+    part('file', [mine.file.place, mine.gone], () => {
+      // Drawn again, as its place has changed: the reader stays where they are.
+      if (!mine.at && $('detail-file').firstChild) mine.at = { top: $('detail').scrollTop, button: waysOn().indexOf(document.activeElement) };
+      const whole = () => (mine.gone ? [] : [fileLink(mine.file.place, 'Mở tệp gốc')]);
       const { list, cut } = fileBlocks(mine.text);
       const raw = el('p', 'sub');
-      raw.append(...(cut ? ['Tệp dài, ở đây chỉ hiện phần đầu. '] : []), fileLink(mine.file.place, 'Mở tệp gốc'));
+      raw.append(...(cut ? ['Tệp dài, ở đây chỉ hiện phần đầu. '] : []), ...whole());
       $('detail-file').replaceChildren(raw);
       const body = $('detail-file').appendChild(el('div', 'rich'));
       body.append(...blockNodes(list, true, 'file'));
       if (list.length === 0) body.appendChild(el('p', 'note', 'Tệp này trống.'));
       if (cut) {
         const rest = $('detail-file').appendChild(el('p', 'sub', '… Phần còn lại chỉ có trong tệp gốc. '));
-        rest.appendChild(fileLink(mine.file.place, 'Mở tệp gốc'));
+        rest.append(...whole());
       }
       backInPlace(mine);
     });
   }
 
   async function readFile(mine) {
-    if (mine.reading || mine.text !== null) return;
+    if (mine.reading) return;
     mine.reading = true;
     try {
       const got = await answerOf(fetch('/api/item?' + new URLSearchParams({ bot: mine.bot, id: mine.id }), patiently()));
-      const files = got && got.detail ? got.detail.files : [];
-      // The list may have grown since the file was chosen: its name says which one it is.
-      const same = (file) => file && file.opens && file.name === mine.file.name;
-      if (!same(files[mine.file.place])) mine.file.place = files.findIndex(same);
-      const res = mine.file.place === -1 ? null
-        : await fetch('/api/file?' + new URLSearchParams({ bot: mine.bot, id: mine.id, place: mine.file.place }), patiently());
-      if (res && !res.ok && res.status !== 404) throw new Error('HTTP ' + res.status);
       if (got && !got.detail) throw new Error('not read yet');
-      if (res && res.ok) [mine.answer, mine.text] = [got, await res.text()];
-      else mine.gone = true;
+      const place = got ? placeOf(got.detail.files, mine.file) : undefined;
+      if (place === undefined || !got.detail.files[place].opens) mine.gone = true;
+      else if (place !== mine.file.place) {
+        const res = await fetch('/api/file?' + new URLSearchParams({ bot: mine.bot, id: mine.id, place }), patiently());
+        if (!res.ok && res.status !== 404) throw new Error('HTTP ' + res.status);
+        if (res.ok) [mine.answer, mine.text, mine.file.place] = [got, await res.text(), place];
+        else mine.gone = true;
+      }
       mine.missed = false;
     } catch (_) {
       mine.missed = true;
