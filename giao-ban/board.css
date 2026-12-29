@@ -434,8 +434,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
  * On a computer: a column at the right, with the board still there beside it.
  * It scrolls inside itself. */
 body { --detail: clamp(360px, 38vw, 560px); }
-/* A report is there to be read: on a wide window it gets half of it. */
-@media (min-width: 1100px) { body.with-report { --detail: min(50vw, 860px); } }
+/* A report and a question are there to be read: on a wide window they get half of it. */
+@media (min-width: 1100px) { body.with-reading { --detail: min(50vw, 860px); } }
 body.with-detail { padding-right: var(--detail); }
 .detail {
   position: fixed;
@@ -496,6 +496,9 @@ body.with-detail { padding-right: var(--detail); }
 .rich h3 { font-size: 16px; }
 .rich > :first-child { margin-top: 0; }
 .rich :is(ul, ol) { margin: 0; padding-left: 22px; }
+.rich ul { list-style: disc; } /* the first level looks the same wherever the text stands, also inside a list of the page */
+.rich li ul { list-style: circle; }
+.rich li li ul { list-style: square; }
 .rich li + li, .rich li > :is(ul, ol) { margin-top: 4px; }
 .rich pre { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--panel2); }
 .table { position: relative; }
@@ -513,9 +516,10 @@ body.with-detail { padding-right: var(--detail); }
 .facts { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px 12px; margin: 0 0 18px; }
 .facts dt { color: var(--muted); }
 .facts dd { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; min-width: 0; }
-.facts .wide { grid-column: 1 / -1; } /* a report: its text has the whole width, under its name */
+.facts .wide { grid-column: 1 / -1; } /* a report or a question: its text has the whole width, under its name */
 .facts dt.wide { margin-bottom: -6px; }
 .ask { font-weight: 600; }
+.text + .ask { margin-top: 6px; }
 .options { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
 .options .name, .options .name > .body { display: inline; font-weight: 600; }
 .pick { color: var(--muted); }

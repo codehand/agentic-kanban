@@ -1047,12 +1047,13 @@
   /**
    * Whether a list begins at this line. Right under a line of words that has
    * not come to an end, one mark alone, with nothing that belongs to it, is a
-   * dash or a number of that sentence; and no list begins with a year.
+   * dash or a number of that sentence; and no list begins with a year. A line
+   * that is bold as a whole is a heading of its kind, and no such sentence.
    */
   function isList(lines, i, under) {
     const item = ITEM.exec(lines[i]);
     if (!item || /^\d{3}/.test(item[2])) return false;
-    return under === undefined || /[.:;!?…][\s"'”’)*_`]*$/.test(under) || /^\s+\S/.test(lines[i + 1] || '') || ITEM.test(lines[i + 1] || '');
+    return under === undefined || /^\s*\*\*(?:(?!\*\*).)+\*\*\s*$/.test(under) || /[.:;!?…][\s"'”’)*_`]*$/.test(under) || /^\s+\S/.test(lines[i + 1] || '') || ITEM.test(lines[i + 1] || '');
   }
 
   /**
@@ -1313,7 +1314,7 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
 
   function questionNodes(question) {
     const nodes = [];
-    if (question.context) nodes.push(textBlock(question.context, 'question'));
+    if (question.context) nodes.push(wholeText(question.context, 'question')); // whole: the owner has to read it to answer
     question.questions.forEach((ask, place) => {
       const key = 'ask:' + place;
       nodes.push(wholeText(ask.prompt, key, 'ask'));
@@ -1346,7 +1347,7 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     if (isReport) row('Mô tả', detail.description, () => [wholeText(detail.description, 'description')], true);
     row('Xong khi', detail.doneMeans, () => [textBlock(detail.doneMeans, 'doneMeans')]);
     if (!isReport) row('Mô tả', detail.description, () => [textBlock(detail.description, 'description')]);
-    row('Cần bạn trả lời', detail.question, () => questionNodes(detail.question));
+    row('Cần bạn trả lời', detail.question, () => questionNodes(detail.question), true);
     row(waiting, [detail.wait, detail.wakesAt].filter((one) => one !== null), () => {
       const waits = [];
       if (detail.wait) {
@@ -1784,7 +1785,7 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     const waiting = LABELS[mine.seen && mine.seen.item.status === 'waiting' ? kindOf(mine.seen.item) : 'waiting'];
     // Also after the press, and after Orca has closed the card.
     const isReport = !!mine.seen && (mine.seen.item.report || !!mine.seen.item.seen);
-    document.body.classList.toggle('with-report', isReport);
+    document.body.classList.toggle('with-reading', isReport || (!!mine.seen && mine.seen.item.status === 'needs_you'));
     // A row that says the same stays the nodes it is: with what is selected in it, and its table where it was scrolled to.
     const rows = detail ? factRows(detail, mine.answer.now, waiting, isReport) : [];
     part('facts', rows.map(([label, data, , wide]) => [label, data, wide]), () => {
@@ -1936,7 +1937,7 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     const card = cardOf(open);
     open = null;
     $('detail').hidden = true;
-    document.body.classList.remove('with-detail', 'with-report');
+    document.body.classList.remove('with-detail', 'with-reading');
     syncCover();
     markOpenCard();
     // Back to where the reader came from: the card (or the closed row it is in), or the board when the card is gone.

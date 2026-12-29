@@ -1513,7 +1513,7 @@ test.describe('Giao ban board: what is inside a card', () => {
       wakes: [NOW - 25 * MINUTE],
     }));
     await readNow(page);
-    await expect(question.locator('.body')).toHaveText('Dùng ảnh tô phở hay ảnh mâm cơm?');
+    await expect(question.locator('.text .body')).toHaveText('Dùng ảnh tô phở hay ảnh mâm cơm?');
     await expect(fact(page, 'Đang đợi').locator('p')).toHaveText(['Đợi bạn chọn ảnh', `Đợi từ ${hhmm(NOW - 30 * MINUTE)}`]);
     await expect(question.locator('.options')).toHaveCount(0);
     await expect(question.locator('p').last()).toHaveText('Trả lời trong Orca.');

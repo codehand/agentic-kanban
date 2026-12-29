@@ -458,8 +458,9 @@ and `remove` neither.
 
 ### What is inside a card
 A click on a card (or Enter while it has the focus) opens the item: beside the
-board on a computer, over the whole screen on a phone. For a report it takes half of
-a wide window. `Đóng`, which stays in view, Esc and the browser's Back close it.
+board on a computer, over the whole screen on a phone. For a card that needs you it
+takes half of a wide window, and the text of a question or a report is whole.
+`Đóng`, which stays in view, Esc and the browser's Back close it.
 
 - **On top**: the number, status, bot, project and title; the text of a report,
   `Xong khi`, the description (above it for a report), a

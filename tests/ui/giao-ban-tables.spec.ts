@@ -232,6 +232,11 @@ test.describe('what is shown', () => {
     await page.getByRole('tab', { name: 'Lịch sử' }).click();
     await readAgain(page);
     expect(await page.locator('#panel-history .rich li').evaluateAll((all) => all.map((one) => getComputedStyle(one).display))).toEqual(['list-item', 'list-item']);
+    const bullets = (at: string) => page.locator(`${at} .rich li`).evaluateAll((all) => all.map((one) => getComputedStyle(one).listStyleType));
+    expect(await bullets('#panel-history')).toEqual(['disc', 'disc']);
+    inside.set('viec', { description: '- một\n  - hai\n    - ba' });
+    await readAgain(page);
+    expect(await bullets('#detail-facts')).toEqual(['disc', 'circle', 'square']);
   });
 
   test('of a table no cell is lost, whatever its rows hold', async ({ page }) => {
@@ -265,6 +270,16 @@ test.describe('what is shown', () => {
       await expect(rich(page)).toHaveCount(0);
       const body = fact(page, 'Mô tả').locator('.body');
       expect(await body.evaluate((one) => [one.textContent, one.childElementCount, getComputedStyle(one).whiteSpace])).toEqual([text, 0, expect.stringMatching(/pre-wrap|break-spaces/)]);
+    }
+    // A line that is bold as a whole is a heading: one item under it is a list. One with a bold word in it is a sentence.
+    for (const head of ['**Đang chờ bạn trả lời**', '**Đang chờ:**', '**Đang chờ**:']) {
+      await show(page, `${head}\n- chọn cách tưới`);
+      await expect(rich(page).locator('> ul > li')).toHaveText(['chọn cách tưới']);
+    }
+    for (const line of ['**Giá đất** tăng', '**Giá** và **đất**']) {
+      await show(page, `${line}\n- theo Mai`);
+      await expect(rich(page)).toHaveCount(0);
+      expect(await fact(page, 'Mô tả').locator('.body').evaluate((one) => one.textContent)).toBe(`${line.replaceAll('**', '')}\n- theo Mai`);
     }
     // Numbers are those that are written.
     await show(page, '3. ba\n5. năm\n\nChữ.\n\n1. một\n1. hai\n1. ba');
@@ -400,13 +415,15 @@ test.describe('at every size', () => {
             if (name === REPORT) {
               await page.locator('#detail-close').click();
               await page.locator('#board .card', { hasText: REPORT }).locator('.open').click();
-              // The text of a report has the whole width, and on a wide window more of it.
-              const [box, whole] = [(await page.locator('#detail-facts dd.wide').boundingBox())!, (await panel(page).boundingBox())!];
-              expect(box.width).toBeGreaterThan(whole.width - 45);
-              if (width >= 1440) expect(whole.width).toBeGreaterThanOrEqual(700);
             }
             const frame = rich(page).locator('.frame');
             await expect(frame).toHaveCount(1);
+            // The text of a report or a question is whole and has the whole width, and on a wide window more of it.
+            await expect(frame.locator('tbody tr')).toHaveCount(3);
+            await expect(page.locator('#detail-facts .fold')).toHaveCount(0);
+            const [box, whole] = [(await page.locator('#detail-facts dd.wide').boundingBox())!, (await panel(page).boundingBox())!];
+            expect(box.width).toBeGreaterThan(whole.width - 45);
+            if (width >= 1440) expect(whole.width).toBeGreaterThanOrEqual(700);
             expect(await sideways(page)).toEqual([]);
             expect((await frame.boundingBox())!.x).toBeCloseTo((await rich(page).boundingBox())!.x, 0); // in line with the text
             // Every column has room for words: no cell is a tower of letters.
@@ -417,7 +434,7 @@ test.describe('at every size', () => {
             }
             const scrolls = await frame.evaluate((one) => one.scrollWidth > one.clientWidth + 1);
             if (width < 640) expect(scrolls).toBe(true);
-            if (name === REPORT && width >= 1440) expect(scrolls).toBe(false);
+            if (width >= 1440) expect(scrolls).toBe(false);
             await expect(rich(page).locator('.hint')).toBeVisible({ visible: scrolls });
             expect(await violations(page)).toEqual([]);
             if (scrolls) {
