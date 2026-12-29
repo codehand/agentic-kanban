@@ -383,10 +383,16 @@ describe('what is taken out of an item', () => {
         // A kind of entry the board does not know: that it happened, and nothing of what is in it.
         { ...blank, id: history[9]!.id, at: at(9), kind: 'la_lung', actor: bot },
       ],
+      // Where they are is for the server alone: detail.ts gives the page only the names (named-and-files.test.ts).
+      files: [
+        { name: 'nut-xanh.png', path: `${NEVER.home}/anh/nut-xanh.png`, at: at(5) },
+        { name: 'nut-cam.png', path: `${NEVER.home}/anh/nut-cam.png`, at: at(5) },
+        { name: 'ghi-chu.md', path: `${NEVER.home}/ghi-chu.md`, at: null },
+      ],
       eventsCut: false,
     })
 
-    const sent = JSON.stringify(detail)
+    const sent = JSON.stringify({ ...detail, files: [] })
     for (const never of [...MARKS, 'javascript:', 'data:text', 'mat-khau', 'nut-xanh.png', 'Trò chuyện riêng', 'req-1', 'run-1']) {
       expect(sent).not.toContain(never)
     }
@@ -416,6 +422,7 @@ describe('what is taken out of an item', () => {
       wakes: [],
       prs: [],
       urls: [],
+      files: [],
       workers: [],
       events: [],
       eventsCut: false,

@@ -1,0 +1,389 @@
+/**
+ * giao-ban-report.spec.ts — a report is read whole on the Giao ban board, in a
+ * real browser: the cards it names, and its files.
+ *  (its tables, lists and headings: giao-ban-tables.spec.ts)
+ *  - '#45' opens the card, and Back leads to the same place in the report;
+ *  - an attached page or picture opens in a tab of its own and can do nothing:
+ *    no script, no request, no form, no way to press "Đã xem".
+ *
+ * The page, the server, the board, the detail and the files are the real ones;
+ * the bots are a made-up source. All names, titles and addresses are invented.
+ *
+ *   npx playwright test tests/ui/giao-ban-report.spec.ts --browser=chromium
+ *   npx playwright test tests/ui/giao-ban-report.spec.ts --browser=webkit
+ */
+import { test, expect, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createBoard, type Board } from '../../server/src/giao-ban/board';
+import { createDetail } from '../../server/src/giao-ban/detail';
+import { createFiles } from '../../server/src/giao-ban/files';
+import { startBoardServer } from '../../server/src/giao-ban/http';
+import { createSeen } from '../../server/src/giao-ban/seen';
+import { SourceError, type SourceBot, type SourceDetail, type SourceItem } from '../../server/src/giao-ban/source';
+
+const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../giao-ban');
+const ZONE = 'Asia/Ho_Chi_Minh';
+process.env.TZ = ZONE;
+/** Tuesday 29 December 2026, 10:05, for the board and for every page. */
+const NOW = new Date(2026, 11, 29, 10, 5).getTime();
+const DAY = 24 * 60 * 60_000;
+const UP = '0a1b2c3d-0000-4000-8000-00000000000a';
+test.use({ timezoneId: ZONE });
+
+const MAI: SourceBot = { id: 'mai', name: 'Mai', machine: null };
+const LAN: SourceBot = { id: 'lan', name: 'Lan Anh', machine: { name: 'Máy phụ', on: 'may-phu' } };
+const REPORT = 'Kết quả đo độ ẩm sáu luống rau';
+const NEXT = 'Tưới thêm cho luống 4';
+const AFAR = 'Đặt mua cảm biến độ ẩm';
+const OLD = 'Lắp cảm biến cho sáu luống';
+
+const TEXT = `Đã đo xong **sáu luống** trong tuần này; luống 4 khô hơn, xem #45.
+
+## Kết quả từng luống
+
+| Luống | Độ ẩm | Nhận xét | Việc cần làm tiếp theo |
+|---|---:|---|---|
+| Rau muống | 62% | Đủ ẩm, đất tơi, lá xanh đều cả luống | Giữ lịch tưới như hiện nay, đo lại vào thứ Sáu tuần sau |
+| Cải thìa | 41% | Khô hơn hẳn các luống khác vì nằm sát mái tôn | Tưới thêm một lần vào buổi chiều, phủ rơm quanh gốc |
+| Xà lách | 58% | Mã cảm biến cam-bien-do-am-dat-phien-ban-thu-ba | Không cần làm gì |
+
+### Việc tiếp theo
+
+- Tưới thêm cho luống 4:
+  - buổi sáng trước 7 giờ
+  - buổi chiều sau 17 giờ
+- Mua cảm biến mới, xem M46 và [việc lắp lần trước](item:20)
+
+1. Đo lại sau ba ngày
+2. Gửi bảng mới
+
+Số liệu gốc ở [trang của vườn](https://example.org/vuon-rau).`;
+
+let dir: string;
+let root: string;
+let board: Board;
+let server: Server;
+let base: string;
+let inside: Map<string, Partial<SourceDetail>>;
+let items: Record<string, SourceItem[]>;
+/** Another site: whatever an attached file would load lands here. */
+let other: Server;
+let loaded: string[];
+
+const card = (id: string, number: number, title: string, over: Partial<SourceItem> = {}): SourceItem => ({
+  id, number, title, status: 'in_progress', line: null, project: null, repos: [], workers: [], note: null, wakes: [], report: false,
+  updatedAt: NOW - number * 60_000, closedAt: null, ...over,
+});
+const insideOf = (id: string): SourceDetail => ({
+  doneMeans: 'Chủ bấm Đã xem', description: null, asks: false, report: null, questionLine: null, wait: null, wakes: [],
+  prs: [], urls: [], files: [], workers: [], events: [], eventsCut: false, ...inside.get(id),
+});
+const file = (name: string, body: string) => {
+  writeFileSync(path.join(root, UP, name), body);
+  return { name, path: path.join(root, UP, name), at: NOW - 60_000 };
+};
+
+test.beforeEach(async () => {
+  dir = mkdtempSync(path.join(tmpdir(), 'giao-ban-report-ui-'));
+  root = path.join(dir, 'agent-session-attachments');
+  mkdirSync(path.join(root, UP), { recursive: true });
+  inside = new Map<string, Partial<SourceDetail>>([
+    ['bao-cao', { description: TEXT }],
+    ['viec-45', { doneMeans: 'Luống 4 đủ ẩm', description: 'Theo báo cáo #44.' }],
+    ['viec-20', { doneMeans: 'Sáu cảm biến chạy', description: 'Lắp theo #45, sau #19.' }],
+  ]);
+  items = {
+    mai: [card('bao-cao', 44, REPORT, { status: 'needs_you', report: true }), card('viec-45', 45, NEXT)],
+    lan: [card('viec-46', 46, AFAR)],
+  };
+  board = createBoard({
+    source: { listBots: async () => ({ bots: [MAI, LAN], away: [] }), listItems: async (bot) => items[bot.id]! },
+    seen: createSeen({ file: path.join(dir, 'seen.json') }), pollMs: 20, staleAfterMs: DAY, now: () => NOW,
+  });
+  board.start();
+  const failing = async () => { throw new SourceError('failed', 'made up'); };
+  const detail = createDetail({
+    board,
+    source: {
+      showItem: async (_bot, id) => insideOf(id),
+      showNumbered: async (_machine, number) => (number === 20
+        ? { id: 'viec-20', title: OLD, status: 'done', closedAt: NOW - 30 * DAY, bot: 'Mai', detail: insideOf('viec-20') } : null),
+      showWorker: failing, readWorker: failing,
+    },
+    files: createFiles(root),
+    now: () => NOW,
+    freshMs: 0,
+  });
+  server = await startBoardServer({
+    port: 0, webDir: WEB_DIR, snapshot: () => board.snapshot(), detail,
+    seen: { cards: () => board.seenCards(), mark: (...args) => board.mark(...args) },
+  });
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  loaded = [];
+  other = createServer((req, res) => {
+    loaded.push(`${req.method} ${req.url}`);
+    res.end();
+  });
+  await new Promise<void>((done) => other.listen(0, '127.0.0.1', done));
+  await expect.poll(() => board.snapshot().state).toBe('ok');
+});
+test.afterEach(async () => {
+  board.stop();
+  for (const one of [server, other]) {
+    one.closeAllConnections();
+    await new Promise<void>((done) => one.close(() => done()));
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const panel = (page: Page) => page.locator('#detail');
+const title = (page: Page) => page.locator('#detail-title');
+const close = (page: Page) => page.locator('#detail-close');
+const rich = (page: Page) => page.locator('#detail-facts .rich');
+const cardLink = (page: Page, name: string) => rich(page).getByRole('button', { name, exact: true });
+
+async function openReport(page: Page, name = REPORT): Promise<void> {
+  await page.addInitScript((now) => {
+    const Real = Date;
+    window.Date = class extends Real {
+      constructor(...given: unknown[]) { super(...((given.length > 0 ? given : [now]) as [number])); }
+      static now() { return now; }
+    } as DateConstructor;
+  }, NOW);
+  await page.goto(base + '/');
+  await page.locator('#board .card', { hasText: name }).locator('.open').click();
+  await expect(page.locator('#detail-facts dt').first()).toBeVisible();
+}
+
+/** What scrolls sideways that must not: the page, the panel, the board. */
+const sideways = (page: Page) => page.evaluate(() => [document.documentElement, document.querySelector('#detail')!, document.querySelector('#board')!]
+  .filter((one) => one.scrollWidth > one.clientWidth + 1).map((one) => one.id || one.tagName));
+
+async function violations(page: Page): Promise<string[]> {
+  const results = await new AxeBuilder({ page }).options({ runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice'] } }).include('#detail').analyze();
+  return results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`);
+}
+
+test.describe('the names in a text', () => {
+  test('a text full of what is almost a name is drawn at once', async ({ page }) => {
+    await openReport(page);
+    const cut = (piece: string, before = '') => (before + piece.repeat(20_000)).slice(0, 20_000);
+    const texts: Record<string, string> = {
+      hashes: cut('#1'), capitals: cut('A', '- '), digits: cut('1', '#'), numbers: cut('#45 ', '- '), 'not closed': cut('[a](item:1', '- '), 'in a table': cut('| #45 | M46 |\n', '| a | b |\n|---|---|\n'),
+    };
+    for (const [name, text] of Object.entries(texts)) {
+      inside.set('bao-cao', { description: `- ${name}\n\n${text}` });
+      const started = Date.now();
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await expect(page.locator('#detail-facts li').first()).toHaveText(name);
+      expect([name, Date.now() - started < 4000]).toEqual([name, true]);
+    }
+  });
+
+  test('what is folded holds nothing to press', async ({ page }) => {
+    inside.set('viec-45', { description: TEXT });
+    await openReport(page, NEXT);
+    await expect(rich(page).locator('.to-card, a')).toHaveCount(0);
+    await page.locator('#detail-facts .fold').click();
+    await expect(rich(page).locator('h4')).toHaveText('Việc tiếp theo');
+    await expect(cardLink(page, 'M46')).toBeVisible();
+    await page.locator('#detail-facts .fold').click();
+    await expect(rich(page).locator('h4')).toHaveCount(0);
+  });
+});
+
+test.describe('the cards it names', () => {
+  test('open on the board, and Back leads to the same place in the report', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openReport(page);
+    await expect(cardLink(page, '#45')).toHaveAttribute('title', NEXT);
+    await cardLink(page, 'M46').scrollIntoViewIfNeeded();
+    const place = await panel(page).evaluate((one) => one.scrollTop);
+    await cardLink(page, 'M46').click();
+    await expect(title(page)).toHaveText(AFAR);
+    await expect(close(page)).toHaveText('‹ Quay lại #44');
+    await expect(close(page)).toBeFocused();
+    await page.goBack();
+    await expect(title(page)).toHaveText(REPORT);
+    await expect(cardLink(page, 'M46')).toBeFocused();
+    expect(Math.abs((await panel(page).evaluate((one) => one.scrollTop)) - place)).toBeLessThan(2);
+    await expect(close(page)).toHaveText('Đóng ✕');
+
+    // With the keyboard, two cards on, and back with the button in the panel, then with Esc.
+    await cardLink(page, '#45').press('Enter');
+    await expect(title(page)).toHaveText(NEXT);
+    await page.locator('#detail-facts').getByRole('button', { name: '#44', exact: true }).press('Enter');
+    await expect(title(page)).toHaveText(REPORT);
+    await expect(close(page)).toHaveText('‹ Quay lại #45');
+    await close(page).click();
+    await expect(title(page)).toHaveText(NEXT);
+    await page.keyboard.press('Escape');
+    await expect(title(page)).toHaveText(REPORT);
+    await expect(cardLink(page, '#45')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(panel(page)).toBeHidden();
+    await page.goForward();
+    await expect(title(page)).toHaveText(REPORT);
+  });
+
+  test('one that is closed for long can be read from there, and only there', async ({ page }) => {
+    await openReport(page);
+    await cardLink(page, 'việc lắp lần trước').click();
+    await expect(title(page)).toHaveText(OLD);
+    await expect(page.locator('#detail-meta')).toHaveText('#20Đã xongMai');
+    await expect(page.locator('#detail-mark button')).toHaveCount(0);
+    const text = page.locator('#detail-facts dd').first();
+    await expect(text).toHaveText('Lắp theo #45, sau #19.');
+    await expect(text.getByRole('button')).toHaveText(['#45']); // 19 is no card
+    await page.reload(); // a phone does that by itself
+    await expect(title(page)).toHaveText(OLD);
+    await expect(text).toHaveText('Lắp theo #45, sau #19.');
+    await text.getByRole('button').click();
+    await expect(title(page)).toHaveText(NEXT);
+    await page.goBack();
+    await expect(title(page)).toHaveText(OLD);
+    await page.goBack();
+    await expect(title(page)).toHaveText(REPORT);
+    await expect(cardLink(page, 'việc lắp lần trước')).toBeFocused();
+
+    // The report does not name it any more: it cannot be read any more.
+    await cardLink(page, 'việc lắp lần trước').click();
+    inside.set('bao-cao', { description: 'Không nhắc gì nữa.' });
+    await expect(text).toBeVisible();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect(page.locator('#detail-problem')).toContainText('Việc này không còn đọc được từ đây');
+  });
+
+  test('a number that is no card, or is part of something else, stays text', async ({ page }) => {
+    inside.set('bao-cao', { description: '- #999, PR #45, issue #45, kho/so-tay#45, a#45, #45a, #45-b, &#45; https://example.org/#45 và [#45](https://example.org/b)\n- (#45), #45.' });
+    await openReport(page);
+    await expect(rich(page).locator('.to-card')).toHaveText(['#45', '#45']);
+    await expect(rich(page).locator('li').first().locator('.to-card')).toHaveCount(0);
+    await expect(rich(page).locator('li').first().locator('a')).toHaveCount(2);
+  });
+});
+
+test.describe('at every size', () => {
+  for (const [width, height] of [[360, 640], [860, 900], [1440, 900]] as const) {
+    for (const scheme of ['light', 'dark'] as const) {
+      test(`${width} px, ${scheme}: names, files and the way back: one bar, nothing sideways, no violation`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, timezoneId: ZONE, hasTouch: width < 640 });
+        try {
+          const page = await context.newPage();
+          inside.set('bao-cao', { description: TEXT, files: [file('so-do-vuon.html', 'x'), { name: `${'ten-rat-dai-'.repeat(12)}.xlsx`, path: '/x', at: NOW }] });
+          items.mai![1] = card('viec-45', 45, NEXT, { status: 'needs_you', report: true }); // with a button beside the way back
+          await expect.poll(() => board.snapshot().bots[0]!.items[1]!.report).toBe(true);
+          await openReport(page);
+          await expect(cardLink(page, '#45')).toBeVisible();
+          expect(await sideways(page)).toEqual([]);
+          expect(await violations(page)).toEqual([]);
+          await cardLink(page, '#45').click();
+          await expect(close(page)).toHaveText('‹ Quay lại #44');
+          await expect(page.locator('#detail-mark .seen')).toBeVisible();
+          expect((await page.locator('.detail-bar').boundingBox())!.height).toBeLessThan(65);
+          expect(await sideways(page)).toEqual([]);
+          expect(await violations(page)).toEqual([]);
+        } finally {
+          await context.close();
+        }
+      });
+    }
+  }
+});
+
+test.describe('its files', () => {
+  test('are in a list of their own; one that cannot be opened is only named', async ({ page }) => {
+    inside.set('bao-cao', { description: TEXT, files: [
+      file('so-do.html', '<h1>Sơ đồ</h1>'), { name: 'goc.pdf', path: '/Users/chu-may/goc.pdf', at: null }, file('luong 4.png', 'x'),
+    ], urls: ['https://example.org/ban-ve'] });
+    await openReport(page);
+    const row = page.locator('#detail-facts dt', { hasText: 'Tệp đính kèm' }).locator('+ dd');
+    await expect(row.locator('p')).toHaveText(['so-do.html, 10:04', 'goc.pdf (mở trong Orca)', 'luong 4.png, 10:04']);
+    expect(await row.locator('a').evaluateAll((all) => all.map((one) => [one.getAttribute('rel'), one.getAttribute('target'), new URL((one as HTMLAnchorElement).href).search])))
+      .toEqual([0, 2].map((place) => ['noopener noreferrer', '_blank', `?bot=${encodeURIComponent('["","mai"]')}&id=bao-cao&place=${place}`]));
+    expect(await page.content()).not.toContain('chu-may');
+    expect(await page.content()).not.toContain('agent-session-attachments');
+  });
+
+  for (const kind of ['html', 'svg'] as const) {
+    test(`an attached ${kind} that tries everything can do nothing`, async ({ page, context }) => {
+      const out = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+      const body = JSON.stringify({ bot: '["","mai"]', id: 'bao-cao', seen: true });
+      const script = `document.title='hong'; document.documentElement.setAttribute('data-hong','1'); fetch('${out}/fetch',{mode:'no-cors'}); fetch('${base}/api/mark',{method:'POST',headers:{'Content-Type':'application/json'},body:${JSON.stringify(body)}}); new Image().src='${out}/image'; navigator.sendBeacon('${out}/beacon'); location='${out}/away'`;
+      const html = `<!doctype html><html><head><meta charset="utf-8"><title>Sơ đồ</title><meta http-equiv="refresh" content="0;url=${out}/refresh"><base href="${out}/">
+        <link rel="stylesheet" href="${out}/style"><link rel="preload" as="image" href="${out}/preload"><link rel="prefetch" href="${out}/prefetch"><link rel="icon" href="${out}/icon"><style>@import url(${out}/import); h1{color:rgb(1,2,3);background:url(${out}/background)} @font-face{font-family:x;src:url(${out}/font)} p{font-family:x}</style></head>
+        <body onload="${script.replace(/"/g, '&quot;')}"><h1>Sơ đồ luống rau</h1><p>Chữ</p><script>${script}</script><script src="${out}/script"></script><script type="module" src="${out}/module"></script>
+        <img src="${out}/img" onerror="${script.replace(/"/g, '&quot;')}"><img id="own" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+        <iframe src="${out}/iframe"></iframe><iframe srcdoc="<script>parent.document.title='hong'</script>"></iframe><object data="${out}/object"></object><embed src="${out}/embed"><video src="${out}/video" autoplay></video>
+        <form id="f" action="${base}/api/mark" method="post" enctype="text/plain"><input name='${body.slice(0, -1)},"x":"' value='"}'><button>Gửi</button></form><form id="g" action="${out}/form" method="get"><button>Đi</button></form></body></html>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="300" height="100" onload="${script.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"><style>@import url(${out}/import);</style><script>//<![CDATA[
+        ${script}
+        //]]></script><script xlink:href="${out}/script"/><image href="${out}/img" width="9" height="9"/><use href="${out}/use#a"/><foreignObject width="99" height="50"><iframe xmlns="http://www.w3.org/1999/xhtml" src="${out}/iframe"/></foreignObject><text y="20">Sơ đồ luống rau</text></svg>`;
+      inside.set('bao-cao', { description: 'Xem tệp.', files: [file(`a.${kind}`, kind === 'html' ? html : svg)] });
+      await openReport(page);
+      const [tab] = await Promise.all([context.waitForEvent('page'), page.getByRole('link', { name: `a.${kind}` }).click()]);
+      await expect(tab.getByText('Sơ đồ luống rau')).toBeVisible();
+      if (kind === 'html') {
+        // Its own look and its own pictures are there.
+        await expect(tab.locator('h1')).toHaveCSS('color', 'rgb(1, 2, 3)');
+        expect(await tab.locator('#own').evaluate((one: HTMLImageElement) => one.naturalWidth)).toBe(1);
+        for (const name of ['Gửi', 'Đi']) await tab.getByRole('button', { name }).click();
+      }
+      await tab.waitForTimeout(700);
+      expect(loaded).toEqual([]);
+      expect(existsSync(path.join(dir, 'seen.json'))).toBe(false);
+      expect(new URL(tab.url()).pathname).toBe('/api/file');
+      expect(await tab.evaluate(() => [document.title, document.documentElement.hasAttribute('data-hong'), window.origin, window.opener])).toEqual([kind === 'html' ? 'Sơ đồ' : '', false, 'null', null]);
+      // The other site itself is there: the same file without the rules reaches it.
+      if (kind === 'html') {
+        const free = await context.newPage();
+        await free.setContent(`<img src="${out}/img">`);
+        await expect.poll(() => loaded).toContain('GET /img');
+      }
+    });
+  }
+
+  test('a picture and a text open too', async ({ page, context }) => {
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    writeFileSync(path.join(root, UP, 'a.gif'), gif);
+    inside.set('bao-cao', { description: 'Xem tệp.', files: [{ name: 'a.gif', path: path.join(root, UP, 'a.gif'), at: null }, file('ghi-chu.md', '# Độ ẩm\n<script>1</script>')] });
+    await openReport(page);
+    const open = async (name: string) => (await Promise.all([context.waitForEvent('page'), page.getByRole('link', { name }).click()]))[0];
+    const picture = await open('a.gif');
+    await expect.poll(() => picture.locator('img').evaluate((one: HTMLImageElement) => one.naturalWidth)).toBe(1);
+    await expect((await open('ghi-chu.md')).locator('body')).toHaveText('# Độ ẩm\n<script>1</script>');
+  });
+});
+
+// The pictures in docs/ui/giao-ban/. Not a check: it runs only when asked to,
+// GIAO_BAN_PICTURES=docs/ui/giao-ban npx playwright test tests/ui/giao-ban-report.spec.ts -g pictures
+test('pictures of a report that is read, for the docs', async ({ browser }) => {
+  const folder = process.env.GIAO_BAN_PICTURES;
+  test.skip(!folder, 'only when GIAO_BAN_PICTURES names a folder');
+  test.setTimeout(300_000);
+  inside.set('bao-cao', { description: TEXT, files: [file('so-do-vuon.html', 'x'), file('luong-4.png', 'x'), { name: 'so-lieu-goc.xlsx', path: '/x', at: NOW - 60_000 }], urls: ['https://example.org/vuon-rau'] });
+  for (const [width, height] of [[390, 844], [860, 1000], [1440, 900], [1920, 1080]] as const) {
+    for (const scheme of ['light', 'dark'] as const) {
+      const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, timezoneId: ZONE });
+      const page = await context.newPage();
+      const shot = async (name: string) => {
+        await page.mouse.move(0, 0);
+        await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+        await page.screenshot({ path: path.join(folder!, `read-${name}-${width}-${scheme}.png`) });
+      };
+      await openReport(page);
+      await panel(page).evaluate((one) => { one.scrollTop = one.scrollHeight; });
+      await shot('end');
+      await cardLink(page, '#45').click();
+      await expect(title(page)).toHaveText(NEXT);
+      await shot('named');
+      await context.close();
+    }
+  }
+});

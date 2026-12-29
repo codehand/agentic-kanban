@@ -56,6 +56,7 @@ function detailOf(over: Partial<SourceDetail> = {}): SourceDetail {
     wakes: [],
     prs: [],
     urls: [],
+    files: [],
     workers: [],
     events: [],
     eventsCut: false,
@@ -117,6 +118,7 @@ function makeSource() {
   }
   const source: DetailSource = {
     showItem: (bot, id) => read(`item ${bot.machine?.on ?? ''}|${id}`, items, id),
+    showNumbered: async () => null,
     showWorker: (machine, ctx) => read(`state ${machine?.on ?? ''}|${ctx}`, states, ctx),
     readWorker: (machine, ctx) => read(`log ${machine?.on ?? ''}|${ctx}`, logs, ctx),
   }
@@ -152,8 +154,9 @@ beforeEach(() => {
     board: {
       find: (botKey, itemId) => {
         const bot = onBoard.get(`${botKey}|${itemId}`)
-        return bot ? { bot, names: new Map([['bot-1', 'Mai'], ['bot-3', 'Sen']]) } : null
+        return bot ? { bot, names: new Map([['bot-1', 'Mai'], ['bot-3', 'Sen']]), open: true } : null
       },
+      lookup: () => null,
     },
     source: src.source,
     freshMs: 8_000,
@@ -619,7 +622,7 @@ describe('the runs of a tool on another machine', () => {
     runs.start()
     await new Promise((done) => setImmediate(done))
     runs.stop()
-    return createDetail({ board: { find: (botKey, itemId) => (onBoard.has(`${botKey}|${itemId}`) ? { bot: MAI, names: new Map([['bot-1', 'Mai']]) } : null) }, source: src.source, runs, now: () => clock })
+    return createDetail({ board: { find: (botKey, itemId) => (onBoard.has(`${botKey}|${itemId}`) ? { bot: MAI, names: new Map([['bot-1', 'Mai']]), open: true } : null), lookup: () => null }, source: src.source, runs, now: () => clock })
   }
 
   beforeEach(() => {

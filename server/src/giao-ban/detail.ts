@@ -8,6 +8,12 @@
  *     those in that item's own links. The page names a worker, a step and
  *     a history entry by keys made here; Orca's handles never leave the
  *     server and are never taken from a request.
+ *   - A text may name another card ('#45', 'M170', '[words](item:45)'). One on
+ *     the board is found there. For one that is not, Orca is asked, but only
+ *     when an open card names it, for few of them, one after the other, and
+ *     the answer is kept for long: no request can choose what is read.
+ *   - A file is named by its place in the list of its card. Where it is never
+ *     leaves the server.
  *   - Equal requests share one read: a read that is running is joined, and an
  *     answer younger than FRESH_MS is given again as it is. Three pages on
  *     one card cost what one costs.
@@ -23,6 +29,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { Board } from './board.js'
+import type { Files, OpenedFile } from './files.js'
 import type { CardRuns, Runs } from './runs.js'
 import {
   SourceError,
@@ -32,6 +39,7 @@ import {
   type SourceEvent,
   type SourceFailure,
   type SourceMachine,
+  type SourceNumbered,
   type SourcePr,
   type SourceStep,
   type SourceWorkerLog,
@@ -43,6 +51,15 @@ export const FRESH_MS = 8_000
 
 /** The same for a worker that has ended: its log does not change any more. */
 export const ENDED_FRESH_MS = 60_000
+
+/** The same for a card that is not on the board and was read because another names it. */
+export const NAMED_FRESH_MS = 10 * 60_000
+
+/** How many such cards one card can bring in; what it names beyond them stays text. */
+export const MAX_NAMED = 12
+
+/** How long the first answer about a card waits for them. Later ones come with the next answer. */
+const NAMED_WAIT_MS = 1_000
 
 /** What nobody asked for this long is forgotten. */
 export const KEEP_MS = 5 * 60_000
@@ -84,6 +101,22 @@ export interface DetailEvent {
   fields: SourceEvent['fields']
 }
 
+/** Another card that a text of this one names, and that can be opened. */
+export interface DetailMention {
+  /** As it stands in the text, '#45' or 'M170'; '[words](item:45)' counts as '#45'. */
+  name: string
+  title: string
+  /** Where it is on the board; null when it is closed for long and only this card leads to it. */
+  card: { bot: string; id: string } | null
+}
+
+export interface DetailFile {
+  name: string
+  at: number | null
+  /** Whether it can be opened from here, by its place in this list. */
+  opens: boolean
+}
+
 export interface ItemDetail {
   doneMeans: string | null
   description: string | null
@@ -96,6 +129,8 @@ export interface ItemDetail {
   wakesAt: number | null
   prs: SourcePr[]
   urls: string[]
+  files: DetailFile[]
+  mentions: DetailMention[]
   workers: DetailWorker[]
   /** Newest first. */
   events: DetailEvent[]
@@ -114,6 +149,8 @@ export interface ItemAnswer {
   /** Why the newest read failed; null when it did not. With it, `detail` is of the read before. */
   error: SourceFailure | null
   detail: ItemDetail | null
+  /** Of a card that is not on the board, what the board would have said of it. */
+  card?: { number: string; title: string; status: string; bot: string | null }
 }
 
 export interface WorkerAnswer {
@@ -133,8 +170,13 @@ export interface WorkerAnswer {
 }
 
 export interface DetailService {
-  /** null: the item is not on the board. */
-  item(botKey: string, itemId: string): Promise<ItemAnswer | null>
+  /**
+   * null: the item is not on the board. With `named`, the card that is not on
+   * the board and that this item names so; null when it names none.
+   */
+  item(botKey: string, itemId: string, named?: string): Promise<ItemAnswer | null>
+  /** A file of an item, by its place in `files`. null when there is none that can be opened. */
+  file(botKey: string, itemId: string, place: number): Promise<OpenedFile | null>
   /**
    * The steps of one worker of an item, from the newest down to the step
    * `from` (a step the page already shows), and with `more` a page beyond it.
@@ -173,11 +215,40 @@ function openQuestion(detail: SourceDetail): ItemDetail['question'] {
   return asked?.ask ?? { context: detail.questionLine, questions: [] }
 }
 
+/**
+ * '#45' and 'M170', standing by themselves; also '#45' out of '(item:45)'.
+ * What is no mark of a machine is sorted out by the board. board.js finds the
+ * same names (NAMES there).
+ */
+const NAME = /\(item:(\d{1,9})\)|(?<![\p{L}\p{N}_/#&.-])(?:#|[\p{Lu}\p{Lo}]{1,20}(?:\d{1,3}-)?)\d{1,9}(?![\p{L}\p{N}_-])/gu
+
+/** 'PR #12', 'issue #12': a number of the forge, not of a card. */
+const OF_THE_FORGE = /(?:^|[^\p{L}])(?:PR|MR|pull request|merge request|issue)s?\s?$/iu
+
+/** Every card the texts of an item name, once. What the page shows as a link is for the page to say. */
+function namesIn(detail: SourceDetail): string[] {
+  const asks = (ask: SourceEvent['ask']) => (ask ? [ask.context, ...ask.questions.flatMap((one) => [one.prompt, ...one.options.flatMap((option) => [option.label, option.detail])])] : [])
+  const texts = [
+    detail.description, detail.report, detail.doneMeans, detail.questionLine, detail.wait?.text,
+    ...[...detail.events].reverse().flatMap((event) => [event.text, ...asks(event.ask), ...event.fields.map((field) => field.to)]),
+  ]
+  const names = new Set<string>()
+  for (const text of texts) {
+    for (const found of (text ?? '').matchAll(NAME)) {
+      if (found[1]) names.add(`#${found[1]}`)
+      else if (!OF_THE_FORGE.test(text!.slice(Math.max(0, found.index - 20), found.index))) names.add(found[0])
+    }
+  }
+  return [...names]
+}
+
 export function createDetail(opts: {
-  board: Pick<Board, 'find'>
+  board: Pick<Board, 'find' | 'lookup'>
   source: DetailSource
   /** The numbers of runs on another machine. Without it a card has none, and nothing about them is said. */
   runs?: Pick<Runs, 'forCard'>
+  /** The files of this Mac. Without it every file is named only. */
+  files?: Files
   freshMs?: number
   endedFreshMs?: number
   keepMs?: number
@@ -194,9 +265,10 @@ export function createDetail(opts: {
   const items = new Map<string, Slot<SourceDetail>>()
   const states = new Map<string, Slot<SourceWorkerState>>()
   const logs = new Map<string, Slot<SourceWorkerLog>>()
+  const numbered = new Map<string, Slot<{ item: SourceNumbered | null }>>()
 
   function forget(): void {
-    for (const slots of [items, states, logs] as Map<string, Slot<unknown>>[]) {
+    for (const slots of [items, states, logs, numbered] as Map<string, Slot<unknown>>[]) {
       for (const [key, slot] of slots) {
         if (slot.reading === null && slot.usedAt < now() - keepMs) slots.delete(key)
       }
@@ -276,13 +348,144 @@ export function createDetail(opts: {
     )
   }
 
+  type Found = NonNullable<ReturnType<Board['find']>>
+  type Named = NonNullable<ReturnType<Board['lookup']>>
+
+  const itemOf = (found: Found, botKey: string, itemId: string) =>
+    use(items, `${botKey}\n${itemId}`, 'detail of an item', () => source.showItem(found.bot, itemId))
+
+  /** The cards an item names, by their name: those on the board, and the first few that are not. */
+  function namedBy(botKey: string, itemId: string, detail: SourceDetail): { on: DetailMention[]; off: [string, Named][] } {
+    const on: DetailMention[] = []
+    const off: [string, Named][] = []
+    for (const name of namesIn(detail)) {
+      const named = board.lookup(botKey, name)
+      if (!named) continue
+      if (named.card) {
+        const { bot, id, title } = named.card
+        if (bot !== botKey || id !== itemId) on.push({ name, title, card: { bot, id } })
+      } else if (off.length < MAX_NAMED) off.push([name, named])
+    }
+    return { on, off }
+  }
+
+  /** A card that is not on the board: one closed for long. Any other comes onto the board by itself, or is none. */
+  async function closed({ machine, number }: Named): Promise<{ slot: Slot<unknown>; item: SourceNumbered | null }> {
+    const slot = await use(
+      numbered,
+      machineKey(machine, String(number)),
+      'a card that another names',
+      async () => ({ item: await source.showNumbered(machine, number) }),
+      () => NAMED_FRESH_MS,
+    )
+    const item = slot.value?.item ?? null
+    return { slot, item: item && (item.status === 'done' || item.status === 'canceled') ? item : null }
+  }
+
+  /** What the texts of an item lead to. Only an open card brings in cards that are not on the board. */
+  async function mentionsOf(botKey: string, itemId: string, detail: SourceDetail, open: boolean): Promise<DetailMention[]> {
+    const { on, off } = namedBy(botKey, itemId, detail)
+    if (!open || off.length === 0) return on
+    const read: DetailMention[] = []
+    const reading = (async () => {
+      for (const [name, named] of off) {
+        const { item } = await closed(named)
+        if (item) read.push({ name, title: item.title, card: null })
+      }
+    })()
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([reading, new Promise<void>((done) => (timer = setTimeout(done, NAMED_WAIT_MS)))])
+    clearTimeout(timer)
+    return [...on, ...read]
+  }
+
+  /** What is given of an item, besides what is asked anew for a card on the board. */
+  function shown(
+    detail: SourceDetail,
+    names: Map<string, string>,
+    more: Pick<ItemDetail, 'workers' | 'files' | 'mentions'>,
+  ): ItemDetail {
+    // Chosen now, not when Orca was read: a time that has passed since then is not given any more.
+    const ahead = detail.wakes.filter((at) => at > now())
+    // The runs of this card, picked from the addresses it links to. Such an address is shown with its run only.
+    const card = opts.runs?.forCard(detail.urls) ?? null
+    const isLink = (address: string | null) => address === null || card === null || !card.isRun(address)
+    const prs: SourcePr[] = []
+    for (const pr of [...detail.prs, ...detail.workers.flatMap((worker) => (worker.pr ? [worker.pr] : []))]) {
+      if (!prs.some((seen) => seen.repo === pr.repo && seen.number === pr.number && seen.url === pr.url)) prs.push(pr)
+    }
+    // A report and a description that say the same are shown once: the one that says more.
+    const { report } = detail
+    const description = report !== null && detail.description !== null && says(report, detail.description) ? null : detail.description
+    return {
+      doneMeans: detail.doneMeans,
+      description,
+      report: report === null || says(description, report) ? null : report,
+      question: openQuestion(detail),
+      wait: detail.wait,
+      wakesAt: ahead.length > 0 ? Math.min(...ahead) : null,
+      prs,
+      urls: detail.urls.filter(isLink),
+      ...more,
+      events: [...detail.events].reverse().flatMap((event): DetailEvent[] => {
+        const links = event.links.filter((linkOf) => linkOf.kind !== 'url' || isLink(linkOf.text))
+        const isReport = report !== null && event.text !== null && says(event.text, report) && says(report, event.text)
+        // An entry that linked runs and nothing else has nothing left to say.
+        if (event.kind === 'linked' && event.links.length > 0 && links.length === 0) return []
+        return [
+          {
+            key: keyOf(event.id),
+            at: event.at,
+            kind: event.kind,
+            who: { kind: event.actor.kind, name: event.actor.botId === null ? null : (names.get(event.actor.botId) ?? null) },
+            from: event.from,
+            to: event.to,
+            text: isReport ? null : event.text,
+            isReport,
+            asks: event.ask !== null,
+            answers: event.answers !== null,
+            images: event.images,
+            links,
+            wait: event.wait,
+            fields: event.fields,
+          },
+        ]
+      }),
+      eventsCut: detail.eventsCut,
+      runs: card?.runs ?? null,
+      runsNeverRead: card?.neverRead ?? false,
+    }
+  }
+
   return {
-    async item(botKey, itemId) {
+    async item(botKey, itemId, name) {
       forget()
       const found = board.find(botKey, itemId)
       if (!found) return null
-      const slot = await use(items, `${botKey}\n${itemId}`, 'detail of an item', () => source.showItem(found.bot, itemId))
+      const slot = await itemOf(found, botKey, itemId)
       const detail = slot.value
+      if (name !== undefined) {
+        // Never what the request says: a card is given only when this one, open and read, names it.
+        const named = found.open && detail ? namedBy(botKey, itemId, detail).off.find(([as]) => as === name)?.[1] : undefined
+        const { slot: read, item } = named ? await closed(named) : { slot, item: null }
+        if (!named || !item) return null
+        const workers = item.detail.workers.map((worker): DetailWorker => ({
+          key: keyOf(worker.ref), agent: worker.agent, state: worker.state,
+          startedAt: worker.startedAt, settledAt: worker.settledAt, live: false, lastStepAt: null,
+        }))
+        return {
+          now: now(),
+          readAt: read.readAt,
+          error: read.error,
+          card: { number: named.label, title: item.title, status: item.status, bot: item.bot },
+          detail: shown(item.detail, found.names, {
+            workers,
+            files: item.detail.files.map(({ name: as, at }) => ({ name: as, at, opens: false })),
+            // Seen from a card of the same machine, so that '#45' means the same as in its own text. It leads to the board only.
+            mentions: named.machine?.on === found.bot.machine?.on ? await mentionsOf(botKey, item.id, item.detail, false) : [],
+          }),
+        }
+      }
       if (detail === null) return { now: now(), readAt: null, error: slot.error, detail: null }
 
       // Whether a worker still runs is asked only for one that has not ended.
@@ -301,61 +504,26 @@ export function createDetail(opts: {
           }
         }),
       )
-      // Chosen now, not when Orca was read: a time that has passed since then is not given any more.
-      const ahead = detail.wakes.filter((at) => at > now())
-      // The runs of this card, picked from the addresses it links to. Such an address is shown with its run only.
-      const card = opts.runs?.forCard(detail.urls) ?? null
-      const isLink = (address: string | null) => address === null || card === null || !card.isRun(address)
-      const prs: SourcePr[] = []
-      for (const pr of [...detail.prs, ...detail.workers.flatMap((worker) => (worker.pr ? [worker.pr] : []))]) {
-        if (!prs.some((seen) => seen.repo === pr.repo && seen.number === pr.number && seen.url === pr.url)) prs.push(pr)
-      }
-      // A report and a description that say the same are shown once: the one that says more.
-      const { report } = detail
-      const description = report !== null && detail.description !== null && says(report, detail.description) ? null : detail.description
+      const [files, mentions] = await Promise.all([
+        Promise.all(detail.files.map(async ({ name: as, path, at }): Promise<DetailFile> => ({
+          name: as, at, opens: found.bot.machine === null && opts.files !== undefined && (await opts.files.opens(path)),
+        }))),
+        mentionsOf(botKey, itemId, detail, found.open),
+      ])
       return {
         now: now(),
         readAt: slot.readAt,
         error: slot.error,
-        detail: {
-          doneMeans: detail.doneMeans,
-          description,
-          report: report === null || says(description, report) ? null : report,
-          question: openQuestion(detail),
-          wait: detail.wait,
-          wakesAt: ahead.length > 0 ? Math.min(...ahead) : null,
-          prs,
-          urls: detail.urls.filter(isLink),
-          workers,
-          events: [...detail.events].reverse().flatMap((event): DetailEvent[] => {
-            const links = event.links.filter((linkOf) => linkOf.kind !== 'url' || isLink(linkOf.text))
-            const isReport = report !== null && event.text !== null && says(event.text, report) && says(report, event.text)
-            // An entry that linked runs and nothing else has nothing left to say.
-            if (event.kind === 'linked' && event.links.length > 0 && links.length === 0) return []
-            return [
-              {
-                key: keyOf(event.id),
-                at: event.at,
-                kind: event.kind,
-                who: { kind: event.actor.kind, name: event.actor.botId === null ? null : (found.names.get(event.actor.botId) ?? null) },
-                from: event.from,
-                to: event.to,
-                text: isReport ? null : event.text,
-                isReport,
-                asks: event.ask !== null,
-                answers: event.answers !== null,
-                images: event.images,
-                links,
-                wait: event.wait,
-                fields: event.fields,
-              },
-            ]
-          }),
-          eventsCut: detail.eventsCut,
-          runs: card?.runs ?? null,
-          runsNeverRead: card?.neverRead ?? false,
-        },
+        detail: shown(detail, found.names, { workers, files, mentions }),
       }
+    },
+
+    async file(botKey, itemId, place) {
+      forget()
+      const found = board.find(botKey, itemId)
+      if (!found || found.bot.machine !== null || !opts.files) return null
+      const file = (await itemOf(found, botKey, itemId)).value?.files[place]
+      return file ? opts.files.read(file.path) : null
     },
 
     async worker(botKey, itemId, workerKey, from, more) {
@@ -363,7 +531,7 @@ export function createDetail(opts: {
       const found = board.find(botKey, itemId)
       if (!found) return null
       // Which workers the item has is Orca's own answer about the item (usually the one just given to the page).
-      const item = await use(items, `${botKey}\n${itemId}`, 'detail of an item', () => source.showItem(found.bot, itemId))
+      const item = await itemOf(found, botKey, itemId)
       const empty = { now: now(), readAt: null, gone: false, model: null, live: null, steps: [], more: false, omitted: false }
       if (item.value === null) return { ...empty, error: item.error ?? 'failed' }
       const worker = item.value.workers.find((candidate) => keyOf(candidate.ref) === workerKey)

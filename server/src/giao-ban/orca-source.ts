@@ -14,6 +14,7 @@
  * and, only while somebody has a card open, for what is inside that item:
  *
  *   orca bot item show <item> --json [--after <entry>] [--environment <machine>]
+ *        (<item> is the id of a card, or the number of one that an open card names)
  *   orca orchestration worker-show --dispatch <worker> --json [--environment <machine>]
  *   orca orchestration worker-read --dispatch <worker> --source transcript --limit 50 --json
  *        [--environment <machine>]
@@ -28,7 +29,8 @@
  *
  * Arguments go straight to the program (no shell), so names with spaces or
  * quotes are safe. Every command has a time limit; a command that passes it is
- * killed together with anything it started. Orca's data files are never read.
+ * killed together with anything it started. Orca's data files are not
+ * read here; the files attached to a card are opened by files.ts alone.
  *
  * The board has no login, so nothing Orca answers is passed on as it is:
  * every field that leaves this file is picked by name (an allow-list), and
@@ -60,6 +62,7 @@ import {
   type SourceBot,
   type SourceDetail,
   type SourceEvent,
+  type SourceFile,
   type SourceItem,
   type SourceMachine,
   type SourcePr,
@@ -90,6 +93,9 @@ const MAX_EVENT_PAGES = 20
 
 /** Entries of a worker's log asked per read; Orca gives the newest 50 at most. */
 const LOG_ROWS = 50
+
+/** Files of one item that are listed. */
+const MAX_FILES = 200
 
 /** Free text longer than this is cut. */
 const MAX_TEXT = 20_000
@@ -360,10 +366,32 @@ function parseRoster(result: Json): SourceRoster {
 
 // ---- what is inside one item ----
 
-/** Free text for the page: masked, then cut at `max`. null when there is none. */
+/**
+ * How Orca writes an attached file that is no picture into the text of a
+ * comment: '@"<path>"' (without quotes when the path has no space in it).
+ * One without its closing quote was cut, by Orca's summary for one: its path goes too.
+ */
+const ATTACHED = /@"((?:~?\/|[A-Za-z]:\\)[^"\n]+)("?)|@([^\s"@]{0,1000}[\\/]agent-session-attachments[\\/][^\s"@]+)/g
+
+const baseName = (path: string): string => path.split(/[\\/]/).pop()!
+
+/** The files a text names in that way. */
+function filesIn(value: unknown, at: number | null): SourceFile[] {
+  if (typeof value !== 'string') return []
+  return [...value.matchAll(ATTACHED)].flatMap((found) => (found[2] === '' ? [] : fileAt(found[1] ?? found[3], at)))
+}
+
+function fileAt(path: unknown, at: number | null): SourceFile[] {
+  const name = typeof path === 'string' ? text(baseName(path), 200) : null
+  return name === null ? [] : [{ name, path: path as string, at }]
+}
+
+/** Free text for the page: a file by its name only, masked, then cut at `max`. null when there is none. */
 function text(value: unknown, max = MAX_TEXT): string | null {
   if (typeof value !== 'string' || value.trim() === '') return null
-  const masked = mask(value.trim())
+  const named = value.replace(ATTACHED, (_whole, quoted?: string, end?: string, bare?: string) =>
+    end === '' ? 'tệp đính kèm' : baseName((quoted ?? bare)!))
+  const masked = mask(named.trim())
   return masked.length > max ? `${masked.slice(0, max)}…` : masked
 }
 
@@ -504,6 +532,9 @@ function parseLinks(links: unknown): Pick<SourceDetail, 'prs' | 'urls' | 'worker
     } else if (link.kind === 'url') {
       const url = webUrl(link.ref)
       if (url && !out.urls.includes(url)) out.urls.push(url)
+    } else if (link.kind === 'file' && typeof link.ref === 'string' && link.ref.startsWith('url:')) {
+      const url = webUrl(link.ref.slice(4))
+      if (url && !out.urls.includes(url)) out.urls.push(url)
     } else if (link.kind === 'dispatch') {
       const ref = handle(link.ref)
       if (ref === null) continue
@@ -526,7 +557,31 @@ function parseLinks(links: unknown): Pick<SourceDetail, 'prs' | 'urls' | 'worker
   return out
 }
 
-function parseDetail(item: unknown, events: SourceEvent[], eventsCut: boolean): SourceDetail {
+/** Every file of an item once: those of its history, oldest first, then the linked ones and those its description names. */
+function parseFiles(item: Json, rows: unknown[]): SourceFile[] {
+  const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+  const files = [
+    ...rows.flatMap((row) => {
+      if (!isObject(row) || !isObject(row.data)) return []
+      const at = time(row.at)
+      return [
+        ...list(row.data.images).flatMap((image) => (isObject(image) ? fileAt(image.path, at) : [])),
+        ...filesIn(row.data.text, at),
+        ...filesIn(row.data.note, at),
+        ...(isObject(row.data.ask) ? filesIn(row.data.ask.context, at) : []),
+      ]
+    }),
+    ...list(item.links).flatMap((link) =>
+      isObject(link) && link.kind === 'file' && typeof link.ref === 'string' && !link.ref.startsWith('url:') ? fileAt(link.ref, null) : [],
+    ),
+    ...filesIn(item.description, null),
+    ...(isObject(item.wait) ? filesIn(item.wait.text, null) : []),
+  ]
+  const seen = new Set<string>()
+  return files.filter((file) => !seen.has(file.path) && seen.add(file.path)).slice(0, MAX_FILES)
+}
+
+function parseDetail(item: unknown, rows: unknown[], events: SourceEvent[], eventsCut: boolean): SourceDetail {
   if (!isObject(item)) throw badOutput('item')
   const wait = isObject(item.wait) ? text(item.wait.text) : null
   return {
@@ -537,6 +592,7 @@ function parseDetail(item: unknown, events: SourceEvent[], eventsCut: boolean): 
     report: isReport(item) && isObject(item.question) ? text(item.question.text) : null,
     wait: wait === null ? null : { text: wait, at: time((item.wait as Json).at) },
     ...parseLinks(item.links),
+    files: parseFiles(item, rows),
     events,
     eventsCut,
   }
@@ -742,6 +798,26 @@ export function createOrcaSource(
     return value
   }
 
+  /** An item with its whole history. `is`: whether Orca answered about the one that was meant. */
+  async function show(machine: SourceMachine | null, which: string, is: (item: Json) => boolean): Promise<{ item: Json; detail: SourceDetail }> {
+    const rows: unknown[] = []
+    const events: SourceEvent[] = []
+    let after: string | null = null
+    for (let page = 0; ; page++) {
+      const result = await detail(machine, [
+        'bot', 'item', 'show', known(which), '--json', ...(after === null ? [] : ['--after', after]),
+      ])
+      if (!isObject(result.item) || !is(result.item) || !Array.isArray(result.events)) {
+        throw badOutput('item')
+      }
+      rows.push(...result.events)
+      events.push(...result.events.map(parseEvent))
+      // The next page starts after the entry Orca names; without one this was the last.
+      after = typeof result.nextCursor === 'string' && result.nextCursor !== '' ? known(result.nextCursor) : null
+      if (after === null || page + 1 >= MAX_EVENT_PAGES) return { item: result.item, detail: parseDetail(result.item, rows, events, after !== null) }
+    }
+  }
+
   return {
     async listBots() {
       return parseRoster(await run(['bot', 'list', '--json']))
@@ -784,19 +860,17 @@ export function createOrcaSource(
     },
 
     async showItem(bot, itemId) {
-      const events: SourceEvent[] = []
-      let after: string | null = null
-      for (let page = 0; ; page++) {
-        const result = await detail(bot.machine, [
-          'bot', 'item', 'show', known(itemId), '--json', ...(after === null ? [] : ['--after', after]),
-        ])
-        if (!isObject(result.item) || result.item.uid !== itemId || !Array.isArray(result.events)) {
-          throw badOutput('item')
-        }
-        for (const row of result.events) events.push(parseEvent(row))
-        // The next page starts after the entry Orca names; without one this was the last.
-        after = typeof result.nextCursor === 'string' && result.nextCursor !== '' ? known(result.nextCursor) : null
-        if (after === null || page + 1 >= MAX_EVENT_PAGES) return parseDetail(result.item, events, after !== null)
+      return (await show(bot.machine, itemId, (item) => item.uid === itemId)).detail
+    },
+
+    async showNumbered(machine, number) {
+      try {
+        const { item, detail } = await show(machine, String(number), (one) => one.number === number)
+        const { id, title, status, closedAt } = parseItem(item)
+        return { id, title, status, closedAt, bot: isObject(item.owner) ? text(item.owner.name, 200) : null, detail }
+      } catch (err) {
+        if (err instanceof SourceError && err.code === 'not_found') return null
+        throw err
       }
     },
 

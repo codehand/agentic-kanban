@@ -1,11 +1,16 @@
 /**
- * http.ts — the Giao ban board over HTTP: one page, its two assets, four JSON reads, one write.
+ * http.ts — the Giao ban board over HTTP: one page, its two assets, JSON reads,
+ * the attached files of a card, one write.
  *
  *   GET /            the page (giao-ban/index.html)
  *   GET /board.css   GET /board.js
  *   GET /api/board   the board's data (BoardSnapshot)
  *   GET /api/item?bot=<bot key>&id=<item id>
  *                    what is inside one item of the board (ItemAnswer)
+ *   GET /api/item?bot=<bot key>&id=<item id>&named=<'#45'>
+ *                    the same for a card that is not on the board and that this open item names
+ *   GET /api/file?bot=<bot key>&id=<item id>&place=<n>
+ *                    an attached file of an item, by its place in the list of ItemAnswer
  *   GET /api/worker?bot=<bot key>&id=<item id>&worker=<key>[&last=<step key>][&more=1]
  *                    the steps of one worker of that item (WorkerAnswer)
  *   GET /api/seen    the reports the owner has seen and Orca has not closed, for the bots
@@ -13,9 +18,9 @@
  *   GET /healthz     {"status":"ok"}
  *
  * Every other method is refused: the board only reads, with the one exception
- * of /api/mark. The two reads of an item answer 404 for anything that is not
- * on the board now; what they are given is only ever compared with what the
- * board holds (detail.ts).
+ * of /api/mark. The reads of an item answer 404 for anything that is not
+ * on the board now, or named by an open card of it; what they are given is
+ * only ever compared with what the board holds (detail.ts).
  *
  * The one door that writes, /api/mark, takes {"bot","id","seen"} and changes
  * only the board's own list of seen reports (seen.ts). Any web page the owner
@@ -58,6 +63,13 @@ const FILES = new Map([
 const CONTENT_SECURITY_POLICY =
   "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
   "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+/**
+ * For a file a bot made: whatever is in it, it runs no script, loads nothing,
+ * sends no form, and has an origin of its own, so it cannot reach the board.
+ */
+const FILE_POLICY =
+  "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 function send(res: ServerResponse, status: number, type: string, body: string | Buffer, extra = {}): void {
   res.writeHead(status, {
@@ -205,13 +217,23 @@ export function createBoardHandler(opts: BoardServerOptions): RequestHandler {
         bot === null || id === null
           ? null
           : path === '/api/item'
-            ? opts.detail.item(bot, id)
+            ? opts.detail.item(bot, id, query.get('named') ?? undefined)
             : worker === null
               ? null
               : opts.detail.worker(bot, id, worker, query.get('last') ?? undefined, query.get('more') === '1')
       if (reading === null) return sendJson(res, 404, { error: 'not found' })
       return reading.then((answer) =>
         answer === null ? sendJson(res, 404, { error: 'not found' }) : sendJson(res, 200, answer),
+      )
+    }
+    if (opts.detail && path === '/api/file') {
+      const query = new URLSearchParams(search)
+      const [bot, id, place] = [query.get('bot'), query.get('id'), query.get('place') ?? '']
+      if (bot === null || id === null || !/^\d{1,3}$/.test(place)) return sendJson(res, 404, { error: 'not found' })
+      return opts.detail.file(bot, id, Number(place)).then((file) =>
+        file === null
+          ? sendJson(res, 404, { error: 'not found' })
+          : send(res, 200, file.type, file.body, { 'Content-Security-Policy': FILE_POLICY, 'X-DNS-Prefetch-Control': 'off' }),
       )
     }
     if (path === '/healthz') return sendJson(res, 200, { status: 'ok' })

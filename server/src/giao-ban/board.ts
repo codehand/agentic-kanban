@@ -189,7 +189,14 @@ export interface Board {
    * the names of that machine's bots by id. What is inside an item is only
    * ever read for an item found here.
    */
-  find(botKey: string, itemId: string): { bot: SourceBot; names: Map<string, string> } | null
+  find(botKey: string, itemId: string): { bot: SourceBot; names: Map<string, string>; open: boolean } | null
+  /**
+   * Which card a text of an item of this bot means by '#45' or 'M45'. Behind
+   * '#' stands a number of the bot's own machine, as the bot itself counts;
+   * behind the mark of a machine one of that machine. `card` is null for a
+   * number that is not on the board now. null: no such mark.
+   */
+  lookup(botKey: string, name: string): { machine: SourceMachine | null; number: number; label: string; card: { bot: string; id: string; title: string } | null } | null
   /** The owner has seen a report (`seen`), or takes that back. */
   mark(botKey: string, itemId: string, seen: boolean): MarkResult
   /** The cards marked as seen that Orca still has open, also those that have left the board. */
@@ -471,13 +478,17 @@ export function createBoard(opts: {
     }
   }
 
+  /** Every machine the board knows, also one that is away: a mark must not change because a machine does not answer. */
+  function knownMachines(): SourceMachine[] {
+    const machines = new Map<string, SourceMachine>()
+    for (const { bot } of bots.values()) if (bot.machine) machines.set(bot.machine.on, bot.machine)
+    return [...machines.values()]
+  }
+
   function snapshot(): BoardSnapshot {
     const at = now()
     let unknownStatus = 0
-    // Every machine the board knows, also one that is away: a mark must not change because a machine does not answer.
-    const machines = new Map<string, SourceMachine>()
-    for (const { bot } of bots.values()) if (bot.machine) machines.set(bot.machine.on, bot.machine)
-    const marks = machineMarks([...machines.values()], away)
+    const marks = machineMarks(knownMachines(), away)
     const shown: { made: BoardItem; machine: SourceMachine | null; item: SourceItem }[] = []
     const out = [...bots.entries()].map(([key, state]): BoardBot => {
       const { bot } = state
@@ -571,7 +582,27 @@ export function createBoard(opts: {
       const item = state?.items.find((i) => i.id === itemId)
       if (!state || !item || !shownAs(state.bot, item, now())) return null
       const sameMachine = [...bots.values()].filter((other) => machineOf(other.bot) === machineOf(state.bot))
-      return { bot: state.bot, names: new Map(sameMachine.map((other) => [other.bot.id, other.bot.name])) }
+      return {
+        bot: state.bot,
+        names: new Map(sameMachine.map((other) => [other.bot.id, other.bot.name])),
+        open: item.status !== 'done', // in Orca: a report that was only seen is still open
+      }
+    },
+    lookup(botKey, name) {
+      const [, mark, digits] = /^(.*?)(\d+)$/.exec(name) ?? []
+      const from = bots.get(botKey)?.bot
+      if (!from || mark === undefined) return null
+      const machines = knownMachines()
+      const marks = machineMarks(machines, away)
+      const machine = mark === OWN_MARK ? from.machine : machines.find((one) => marks.get(one.on) === mark)
+      if (machine === undefined) return null
+      const number = Number(digits)
+      const label = (machine ? marks.get(machine.on)! : OWN_MARK) + number
+      for (const [key, { bot, items }] of bots) {
+        const item = (bot.machine?.on ?? null) === (machine?.on ?? null) && items.find((one) => one.number === number)
+        if (item) return { machine, number, label, card: shownAs(bot, item, now()) ? { bot: key, id: item.id, title: item.title } : null }
+      }
+      return { machine, number, label, card: null }
     },
     mark(botKey, itemId, wanted) {
       const state = bots.get(botKey)

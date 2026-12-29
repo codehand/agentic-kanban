@@ -26,6 +26,7 @@ import { resolve } from 'node:path'
 import { logger } from '../logger.js'
 import { createBoard } from './board.js'
 import { createDetail } from './detail.js'
+import { attachmentsOf, createFiles } from './files.js'
 import { parseExtraHosts, startBoardServer } from './http.js'
 import { createOrcaSource } from './orca-source.js'
 import { createProjects } from './projects.js'
@@ -91,6 +92,7 @@ try {
     board,
     source,
     runs,
+    files: createFiles(attachmentsOf(homedir())),
     onChange: (what, failure) => {
       if (failure === null) logger.info({ what }, 'read again')
       else logger.warn({ what, ...failure }, 'not read; the detail keeps the last data')

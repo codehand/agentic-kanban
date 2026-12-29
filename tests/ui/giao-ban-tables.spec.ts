@@ -119,8 +119,9 @@ test.beforeEach(async ({ page }) => {
     source: {
       showItem: async (_bot, id) => ({
         doneMeans: 'Chủ bấm Đã xem', description: null, asks: false, report: null, questionLine: null, wait: null, wakes: [],
-        prs: [], urls: [], workers: [], events: [], eventsCut: false, ...inside.get(id),
+        prs: [], urls: [], files: [], workers: [], events: [], eventsCut: false, ...inside.get(id),
       }),
+      showNumbered: async () => null,
       showWorker: async () => ({ model: null, live: true, idleMs: 0 }),
       readWorker: async () => ({ omitted: false, live: true, steps }),
     },
@@ -261,7 +262,7 @@ test.describe('what is shown', () => {
 
   test('a text that is no Markdown looks as it is written', async ({ page }) => {
     const plain = [
-      'Giá đất tăng 5%\n- theo Mai nói -\nnhưng chưa chắc', '#45 đã xong\n#46 chưa', '2026. Năm nay\n150. Giá mới', 'Tổng tiền là\n35. Còn lại sau',
+      'Giá đất tăng 5%\n- theo Mai nói -\nnhưng chưa chắc', '#71 đã xong\n#72 chưa', '2026. Năm nay\n150. Giá mới', 'Tổng tiền là\n35. Còn lại sau',
       '-5 độ\n+84 912\n*lưu ý*', 'Dòng một\n\n\n  dòng hai   thụt vào\n\tdòng ba', '> trích\n---\na | b', '1.500.000 đ\n1,5 kg',
     ];
     await open(page);

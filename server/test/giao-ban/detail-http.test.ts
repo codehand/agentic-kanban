@@ -211,6 +211,8 @@ describe('what is inside an item, over HTTP', () => {
       ['working', true, 'claude'],
       ['completed', null, 'claude'],
     ])
+    // A file by its name; it does not stand where Orca keeps files, so it cannot be opened.
+    expect(detail.files).toEqual([{ name: 'man-hinh.png', at: asked.at, opens: false }])
     workers = detail.workers.map((worker) => worker.key)
   })
 
@@ -335,7 +337,7 @@ describe('what is inside an item, over HTTP', () => {
       expect([where, everything.includes(secret.slice(4, 24))]).toEqual([where, false])
     }
     for (const word of PRIVATE) expect([word, everything.includes(word)]).toEqual([word, false])
-    for (const word of ['curl -H', 'export KHOA', 'HTTP 200', 'Nhiệm vụ', 'Tôi sẽ dùng', 'Báo lại', 'Thông báo', 'man-hinh.png', 'Orca từ chối']) {
+    for (const word of ['curl -H', 'export KHOA', 'HTTP 200', 'Nhiệm vụ', 'Tôi sẽ dùng', 'Báo lại', 'Thông báo', '/man-hinh.png', 'Orca từ chối']) {
       expect([word, everything.includes(word)]).toEqual([word, false])
     }
     // The refusals were reported, as a kind and Orca's word for it.

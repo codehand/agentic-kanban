@@ -5,9 +5,10 @@
  * page ever makes. The POST says that the owner has seen a report, or takes
  * that back; nothing else can be changed here. Text that comes from an item, a bot, a machine or a
  * worker's log is always put in the page as text, never as HTML; an http or
- * https address in it becomes a link, and nothing else does. Three marks of
- * Markdown are shown in such a text (bold, code, a link with its words), as
- * elements made here.
+ * https address in it becomes a link, the number of another card a button that
+ * opens it, and nothing else can be pressed. Markdown is shown in such a text
+ * (headings, lists, tables, bold, code, a link with its words), as elements
+ * made here. An attached file is a link to this server.
  *
  * A card may come with the runs of a tool on another machine. The server
  * reads those; this page never asks that machine anything. */
@@ -744,10 +745,14 @@
   const unfolded = new Set(); // long texts opened with 'Xem thêm'
   let parts = {};      // what each part of the detail shows now
 
-  /** `{ bot, id, zone }` out of a history entry of the browser; null when it holds no card. `zone`: which card of the item was pressed. */
+  /**
+   * `{ bot, id, zone }` out of a history entry of the browser; null when it holds no card. `zone`: which card of the item was pressed.
+   * With `named` ('#45') and `title` it is the card that this one names and that is not on the board.
+   */
   function refOf(state) {
     const ref = state && state.detail;
-    return ref && typeof ref.bot === 'string' && typeof ref.id === 'string' ? { bot: ref.bot, id: ref.id, zone: ref.zone } : null;
+    return ref && typeof ref.bot === 'string' && typeof ref.id === 'string'
+      ? { bot: ref.bot, id: ref.id, zone: ref.zone, ...(typeof ref.named === 'string' ? { named: ref.named, title: String(ref.title) } : {}) } : null;
   }
 
   /** The card of an item as it is drawn now, or null. Of two the one in `zone`, else one that is in sight. */
@@ -828,7 +833,10 @@
   //   [words](address)   a link with its words, for an http or https address.
   //                      When the words name another address than the one the
   //                      link goes to, that address is shown beside them.
-  //   [words](item:45)   Orca's own name for another item: the words alone.
+  //   [words](item:45)   another card, like '#45'.
+  //   #45, M170          another card, by the number the board shows; only when
+  //                      the server says that there is such a card, and not
+  //                      inside code, a link or a longer word.
   //
   // A mark that is not closed, or was cut by the server's limit, is no mark:
   // it stays as written. So does '[words](…)' to anything else. An http or
@@ -841,7 +849,12 @@
     '\\[(?<words>[^\\[\\]\\n]+)\\]\\((?<target>[^\\s()]+(?:\\([^\\s()]*\\)[^\\s()]*)*)\\)',
     '\\*\\*(?=[^\\s*])(?<bold>(?:[^\\n`*]|\\*(?!\\*)|`[^`\\n]+`)*?(?:[^\\s`*]|`[^`\\n]+`))\\*\\*(?!\\*)',
     '(?<address>' + ADDRESS + ')',
-  ].join('|'), 'g');
+    '(?<card>(?:#|[\\p{Lu}\\p{Lo}]{1,20}(?:\\d{1,3}-)?)\\d{1,9})',
+  ].join('|'), 'gu');
+  // What stands right before or after such a name, and makes it something else: a part of a
+  // longer word or address, or the number of a pull request ('PR #12'). detail.ts has the same rule.
+  const NOT_BEFORE = /[\p{L}\p{N}_/#&.-]$|(?:^|[^\p{L}])(?:PR|MR|pull request|merge request|issue)s?\s?$/iu;
+  const NOT_AFTER = /^[\p{L}\p{N}_-]/u;
   // A full stop after an address is not part of it, nor is the mark that closes a worker's words.
   const AFTER_ADDRESS = '.,;:!?)]}”';
 
@@ -875,7 +888,8 @@
 
   /**
    * A text as the pieces to show, in order: [{ text, bold, code, link }].
-   * `link` is null or `{ href }`, one object for all the pieces of one link.
+   * `link` is null, `{ href }`, or `{ card }` with the name of another card
+   * ('#45'); one object for all the pieces of one link.
    * `inLink`: the words of a link, where no further link is made.
    */
   function pieces(text, bold, link, inLink) {
@@ -914,9 +928,12 @@
           put(mark.target, false, { href: url.href });
           put(')');
         } else if (url) out.push(...pieces(mark.words, bold, { href: url.href }, true));
-        else if (/^item:/.test(mark.target)) out.push(...pieces(mark.words, bold, null, true));
+        else if (/^item:/.test(mark.target)) out.push(...pieces(mark.words, bold, { card: '#' + mark.target.slice(5) }, true));
         else put(found[0]);
       } else if (mark.address) putAddress(mark.address, false);
+      else if (mark.card && !inLink && !NOT_BEFORE.test(text.slice(Math.max(0, found.index - 20), found.index)) && !NOT_AFTER.test(text.slice(from, from + 2))) {
+        put(mark.card, false, { card: mark.card });
+      }
       else put(found[0]);
     }
     put(text.slice(from));
@@ -933,9 +950,11 @@
         around.appendChild(leaf);
         leaf = around;
       });
-      if (!links || !piece.link) return node.appendChild(leaf);
+      const to = links && piece.link;
+      const card = to && to.card && cardNamed(to.card);
+      if (!to || (to.card && !card)) return node.appendChild(leaf);
       // The pieces of one link stand in one element.
-      if (index === 0 || list[index - 1].link !== piece.link) anchor = node.appendChild(link(piece.link.href, ''));
+      if (index === 0 || list[index - 1].link !== to) anchor = node.appendChild(card ? cardButton(card) : link(to.href, ''));
       return anchor.appendChild(leaf);
     });
   }
@@ -1268,7 +1287,7 @@
       event.preventDefault();
       frame.scrollLeft += event.key === 'ArrowRight' ? 80 : -80;
     });
-frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is in the page; its own border is no change of size
+    frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is in the page; its own border is no change of size
     return box;
   }
 
@@ -1284,10 +1303,44 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     });
   }
 
+  // ---- another card that a text names ----
+
+  /** The card behind '#45' in the texts of the open one, as the server gives it; undefined when there is none. */
+  const cardNamed = (name) => open && open.answer && open.answer.detail && open.answer.detail.mentions.find((one) => one.name === name);
+  /** Those of the named cards that may stand in a text: only then does it have to be drawn again when they change. */
+  const namedIn = (detail, text) => detail.mentions.filter((one) => text.includes(one.name.replace('#', '')));
+
+  function cardButton(card) {
+    const button = el('button', 'to-card');
+    button.type = 'button';
+    button.title = card.title;
+    button.dataset.focus = 'card:' + card.name;
+    button.addEventListener('click', () => goTo(card, button));
+    return button;
+  }
+  const cardButtons = () => [...document.querySelectorAll('#detail .to-card')];
+
+  /** From the open card to one that it names. The way back leads to the same place in it. */
+  function goTo(card, button) {
+    const at = { tab: open.tab, top: $('detail').scrollTop, unfolded: [...unfolded], button: cardButtons().indexOf(button) };
+    const back = (open.seen && open.seen.number) || 'việc trước';
+    history.replaceState({ ...history.state, at }, '');
+    const ref = card.card || { bot: open.bot, id: open.id, named: card.name, title: card.title };
+    history.pushState({ detail: ref, back }, '');
+    showDetail(ref);
+  }
+
+  /** A sign that is not read out. */
+  function unsaid(sign) {
+    const node = el('span', '', sign);
+    node.setAttribute('aria-hidden', 'true');
+    return node;
+  }
+
   /** A status with its coloured square, as on the cards. */
-  function statusWord(kind) {
+  function statusWord(kind, words) {
     const node = el('span', 'st');
-    node.append(dot(kind), LABELS[kind] || (kind === 'canceled' ? 'Đã huỷ' : 'trạng thái khác'));
+    node.append(dot(kind), words || LABELS[kind] || (kind === 'canceled' ? 'Đã huỷ' : 'trạng thái khác'));
     return node;
   }
 
@@ -1365,6 +1418,19 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
       node.appendChild(link(url, url.replace(/^https?:\/\//, '')));
       return node;
     }), ...(detail.runsNeverRead ? [el('p', 'sub', NO_RUNS_YET)] : [])]);
+    // A file is asked for by its place in this list: where it is, the server does not say.
+    row('Tệp đính kèm', detail.files, () => detail.files.map((file, place) => {
+      const node = el('p');
+      if (file.opens) {
+        const to = node.appendChild(el('a', '', file.name));
+        to.href = '/api/file?' + new URLSearchParams({ bot: open.bot, id: open.id, place });
+        to.rel = 'noopener noreferrer';
+        to.target = '_blank';
+        to.dataset.focus = 'file:' + place;
+      } else node.append(file.name + ' (mở trong Orca)');
+      if (file.at !== null) node.append(', ', timeNode(file.at));
+      return node;
+    }));
     return rows;
   }
 
@@ -1429,8 +1495,8 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
       address.appendChild(link(linkOf.text, linkOf.text.replace(/^https?:\/\//, '')));
       body.appendChild(address);
     });
-    // Pictures are not shown: only how many there are.
-    if (event.images > 0) body.appendChild(el('p', 'sub', 'Kèm ' + event.images + ' ảnh (xem trong Orca)'));
+    // Pictures are not shown here: only how many there are.
+    if (event.images > 0) body.appendChild(el('p', 'sub', 'Kèm ' + event.images + ' ảnh (ở phần Tệp đính kèm)'));
     row.appendChild(body);
     return row;
   }
@@ -1512,6 +1578,7 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
   }
 
   function toolNodes(detail, mine) {
+    if (mine.named && detail.workers.length > 0) return [el('p', 'note', 'Nhật ký công cụ chỉ xem được khi việc còn trên bảng.')];
     if (detail.workers.length === 0 && detail.runs) {
       const name = detail.runs.name;
       return [el('p', 'note', 'Việc này không có worker trong Orca. ' + name + ' làm, xem ở phần ' + name + '.')];
@@ -1716,6 +1783,7 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
   function detailProblem(mine) {
     const at = mine.answer && mine.answer.detail && mine.answer.readAt !== null ? clock(mine.answer.readAt) : null;
     const read = at ? ' Dưới đây là dữ liệu đọc lúc ' + at + '.' : '';
+    if (mine.gone && mine.named) return 'Việc này không còn đọc được từ đây: việc nhắc tới nó đã đổi hoặc đã rời bảng.' + read;
     if (mine.gone) {
       return 'Việc này không còn trên bảng: đã xong hơn 24 giờ, đã huỷ hoặc đã bị xoá.' + read;
     }
@@ -1741,8 +1809,10 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     if (!open) return;
     const mine = open;
     const found = snapshot && snapshot.bots.find((bot) => bot.key === mine.bot);
-    const item = found && found.items.find((entry) => entry.id === mine.id);
+    const item = !mine.named && found && found.items.find((entry) => entry.id === mine.id);
     if (item) mine.seen = { item, label: botFaces(snapshot.bots)[found.key].label, number: numberOf(item, found) };
+    const old = mine.named && mine.answer && mine.answer.card;
+    if (old) mine.seen = { item: { title: old.title, status: old.status, project: null }, label: old.bot || '', number: old.number };
     const detail = mine.answer && mine.answer.detail;
     const runs = detail ? detail.runs : null;
     // A card with runs opens on them. That is chosen once, when the card is first read: after
@@ -1765,12 +1835,15 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     part('head', mine.seen, () => {
       const meta = $('detail-meta');
       meta.replaceChildren();
-      $('detail-title').textContent = mine.seen ? mine.seen.item.title : 'Việc không còn trên bảng';
+      $('detail-title').textContent = mine.seen ? mine.seen.item.title : mine.title || 'Việc không còn trên bảng';
       if (!mine.seen) return;
       if (mine.seen.number) meta.appendChild(el('span', 'num', mine.seen.number));
-      meta.appendChild(statusWord(kindOf(mine.seen.item)));
+      meta.appendChild(statusWord(kindOf(mine.seen.item), mine.named && mine.seen.item.status === 'done' && 'Đã xong'));
       meta.appendChild(el('span', '', withProject(mine.seen.label, mine.seen.item)));
       if (mine.seen.item.seen) meta.appendChild(el('span', '', seenWords(mine.seen.item)));
+    });
+    part('close', mine.back, () => {
+      $('detail-close').replaceChildren(...(mine.back ? [unsaid('‹'), ' Quay lại ' + mine.back] : ['Đóng ', unsaid('✕')]));
     });
     // The one thing that can be pressed in here: a report was seen, or not after all.
     const now = item && (item.report || (item.seen && item.seen.undo)) ? item : null;
@@ -1784,14 +1857,16 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     // 'bước gần nhất 2 phút trước' changes with the clock: the rows are drawn again when their words do.
     const waiting = LABELS[mine.seen && mine.seen.item.status === 'waiting' ? kindOf(mine.seen.item) : 'waiting'];
     // Also after the press, and after Orca has closed the card.
-    const isReport = !!mine.seen && (mine.seen.item.report || !!mine.seen.item.seen);
+    // A card that is only read because another names it is there to be read, like a report.
+    const isReport = !!mine.named || (!!mine.seen && (mine.seen.item.report || !!mine.seen.item.seen));
     document.body.classList.toggle('with-reading', isReport || (!!mine.seen && mine.seen.item.status === 'needs_you'));
     // A row that says the same stays the nodes it is: with what is selected in it, and its table where it was scrolled to.
     const rows = detail ? factRows(detail, mine.answer.now, waiting, isReport) : [];
-    part('facts', rows.map(([label, data, , wide]) => [label, data, wide]), () => {
+    const drawn = rows.map(([label, data, , wide]) => { const says = JSON.stringify(data); return [label, says, wide, namedIn(detail, says)]; });
+    part('facts', drawn, () => {
       const before = mine.rows;
-      mine.rows = new Map(rows.map(([label, data, make, wide]) => {
-        const says = JSON.stringify([new Date().toDateString(), label, data, wide]);
+      mine.rows = new Map(rows.map(([label, , make, wide], index) => {
+        const says = JSON.stringify([new Date().toDateString(), drawn[index]]);
         if (before.has(says)) return [says, before.get(says)];
         const value = el('dd', wide ? 'wide' : '');
         value.append(...make());
@@ -1803,7 +1878,7 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     });
     // Not read, and nothing from before: the tabs say so rather than stand empty.
     const nothing = !detail && problem && problem !== READING ? [el('p', 'note', 'Chưa có gì để hiện.')] : [];
-    part('history', detail ? [detail.events, detail.eventsCut, isReport && [detail.report, detail.description]] : nothing.length, () => {
+    part('history', detail ? [detail.events, detail.eventsCut, namedIn(detail, JSON.stringify(detail.events)), isReport && [detail.report, detail.description]] : nothing.length, () => {
       $('panel-history').replaceChildren(...(detail ? historyNodes(detail, isReport) : nothing));
     });
     // A log that was read again and says the same is not drawn again: only what it shows counts.
@@ -1849,6 +1924,14 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     if (focused && !focused.isConnected) {
       const again = [...box.querySelectorAll('[data-focus]')].find((node) => node.dataset.focus === focused.dataset.focus);
       (again || $('detail-close')).focus({ preventScroll: true });
+    }
+    // Back from a card that this one names: the same place, and the keyboard on what was pressed.
+    if (detail && mine.at) {
+      const { at } = mine;
+      mine.at = null;
+      box.scrollTop = at.top;
+      const button = cardButtons()[at.button];
+      if (button) button.focus({ preventScroll: true });
     }
   }
 
@@ -1896,7 +1979,7 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     }
     mine.reading = true;
     try {
-      const got = await answerOf(fetch('/api/item?' + new URLSearchParams({ bot: mine.bot, id: mine.id }), patiently()));
+      const got = await answerOf(fetch('/api/item?' + new URLSearchParams({ bot: mine.bot, id: mine.id, ...(mine.named ? { named: mine.named } : {}) }), patiently()));
       if (got === null) mine.gone = true;
       else mine.answer = got;
       mine.missed = false;
@@ -1905,7 +1988,7 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     }
     if (open === mine) drawDetail();
     const detail = mine.answer && mine.answer.detail;
-    if (open === mine && mine.tab === 'tools' && detail && !mine.gone) {
+    if (open === mine && mine.tab === 'tools' && detail && !mine.gone && !mine.named) {
       await Promise.all(detail.workers.map((worker) => readWorker(mine, worker.key, false)));
     }
     mine.reading = false;
@@ -1915,12 +1998,15 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     }
   }
 
-  function showDetail(ref) {
+  /** `at`: the place it was left at, when the reader comes back to it from a card it names. */
+  function showDetail(ref, at) {
     open = {
-      bot: ref.bot, id: ref.id, zone: ref.zone, tab: 'history', answer: null, workers: {}, seen: null,
-      gone: false, missed: false, reading: false, again: false, read: false, picked: false, rows: new Map(),
+      bot: ref.bot, id: ref.id, zone: ref.zone, named: ref.named, title: ref.title, back: (history.state && history.state.back) || null, at: at || null,
+      tab: (at && at.tab) || 'history', answer: null, workers: {}, seen: null,
+      gone: false, missed: false, reading: false, again: false, read: false, picked: !!at, rows: new Map(),
     };
     unfolded.clear();
+    if (at) at.unfolded.forEach((key) => unfolded.add(key));
     parts = {};
     $('detail').hidden = false;
     $('detail').scrollTop = 0;
@@ -1946,8 +2032,8 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
 
   /** A card was chosen. The browser's Back closes the detail again, whichever card it shows by then. */
   function openCard(ref) {
-    if (open && open.bot === ref.bot && open.id === ref.id) return;
-    if (open) history.replaceState({ detail: ref }, '');
+    if (open && !open.named && open.bot === ref.bot && open.id === ref.id) return;
+    if (open) history.replaceState({ detail: ref, back: open.back }, '');
     else history.pushState({ detail: ref }, '');
     showDetail(ref);
   }
@@ -1976,12 +2062,12 @@ frameSizes.observe(frame, { box: 'border-box' }); // also looks at it once it is
     leaving = false;
     if (history.state === null) {
       history.replaceState({}, '');
-      if (open) history.pushState({ detail: refOf({ detail: open }) }, '');
+      if (open) history.pushState({ detail: refOf({ detail: open }), back: open.back }, '');
       return showView(viewOfAddress());
     }
     showView(viewOfAddress());
     const ref = refOf(history.state);
-    if (ref) showDetail(ref);
+    if (ref) showDetail(ref, history.state.at);
     else hideDetail();
   });
   $('board').addEventListener('click', (event) => {

@@ -94,12 +94,13 @@ async function start(at = 0): Promise<void> {
   boot();
   const titles = () => new Map(Object.values(cards).flatMap((list) => (list instanceof Error ? [] : list)).map((one) => [one.id, one.title]));
   const detail = createDetail({
-    board: { find: (...args) => board.find(...args) },
+    board: { find: (...args) => board.find(...args), lookup: (...args) => board.lookup(...args) },
     source: {
       showItem: async (_bot, id) => ({
         doneMeans: 'Chủ bấm Đã xem', description: null, asks: false, report: null, questionLine: null, wait: null, wakes: [],
-        prs: [], urls: [], workers: [], events: [], eventsCut: false, ...inside.get(titles().get(id) ?? ''),
+        prs: [], urls: [], files: [], workers: [], events: [], eventsCut: false, ...inside.get(titles().get(id) ?? ''),
       }),
+      showNumbered: async () => null,
       showWorker: async () => { throw new SourceError('failed', 'made up'); },
       readWorker: async () => { throw new SourceError('failed', 'made up'); },
     },

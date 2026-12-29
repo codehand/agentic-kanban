@@ -511,6 +511,7 @@ body.with-detail { padding-right: var(--detail); }
 .frame tr > :last-child { border-right: 0; }
 .frame tbody tr:last-child > td { border-bottom: 0; }
 .frame thead :is(th, td) { background: var(--panel2); font-weight: 600; }
+.to-card { display: inline; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .body code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
 
 .facts { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 8px 12px; margin: 0 0 18px; }
