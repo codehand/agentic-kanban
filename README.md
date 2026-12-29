@@ -291,8 +291,9 @@ are the only cards with a button.
   them, one full stop at the end, and upper or lower case; nothing looser. The
   card asks nothing when Orca gives no question for it, or a comment without a
   decision to take in it. Anything else, also something the board does not
-  understand, is a card that asks. A report whose text stands in the bot's
-  comment shows all of it when the card is opened.
+  understand, is a card that asks. An opened report shows
+  all of its text, from the bot's comment or the description, above `Xong khi`;
+  the history does not repeat it. `Đã xem` stays in view while you read.
 - **One press on `Đã xem`** and the card is done for the board: in every tab
   and number, for 24 hours in `Xong 24 giờ` with `Đã xem 10:05`, then gone.
   `Hoàn tác` is there for 10 seconds, `Đánh dấu chưa xem` inside the card for
@@ -460,7 +461,7 @@ board on a computer, over the whole screen on a phone. `Đóng`, Esc and the
 browser's Back close it.
 
 - **On top**: the number, status, bot, project and title; the text of a report,
-  `Xong khi`, the description, a
+  `Xong khi`, the description (above it for a report), a
   question to the owner with its options (to read: it is answered in Orca),
   what the item waits for, its workers, its pull requests with their checks.
 - **`Lịch sử`**: the item's history, newest first: who did what and when, with
