@@ -472,7 +472,21 @@ body.with-detail { padding-right: var(--detail); }
 .detail a { color: var(--accent); text-underline-offset: 3px; }
 .detail-problem { margin: 0 0 12px; color: var(--ev_warn); font-size: 14px; font-weight: 600; }
 .detail-problem:empty { display: none; }
-.detail-mark { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 14px; }
+/* Stays in view while a long report goes by under it. */
+.detail-mark {
+  position: sticky;
+  top: -20px; /* at the very edge, over the padding of the panel */
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 0 -20px 12px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.detail-mark ~ * :is(a, button) { scroll-margin-top: 64px; } /* what the keyboard goes to does not end under it */
 .detail-mark:empty { display: none; }
 .sub { display: block; color: var(--muted); font-size: 13px; }
 .body { white-space: pre-wrap; }
@@ -551,6 +565,7 @@ body.with-detail { padding-right: var(--detail); }
 @media (max-width: 640px) {
   body.with-detail { padding-right: 0; overflow: hidden; }
   .detail { left: 0; width: auto; padding: 16px 12px 24px; border-left: 0; }
+  .detail-mark { top: -16px; margin-inline: -12px; padding-inline: 12px; }
   .facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .facts dd { margin-bottom: 10px; }
   .steps { grid-template-columns: repeat(4, minmax(0, 1fr)); }

@@ -467,7 +467,7 @@ test.describe('inside the card', () => {
     }];
     await openBoard(page);
     await open(page, SOIL);
-    await expect(page.locator('#detail-facts dt')).toHaveText(['Báo cáo', 'Xong khi', 'Mô tả']);
+    await expect(page.locator('#detail-facts dt')).toHaveText(['Báo cáo', 'Mô tả', 'Xong khi']);
     const text = page.locator('#detail-facts dd').first();
     await expect(text).toContainText('Lần 14: luống 2 đủ ẩm');
     await expect(text).toContainText('sẽ đo lại sau ba ngày.');
@@ -477,6 +477,64 @@ test.describe('inside the card', () => {
     // The same text is not said again below.
     await expect(page.locator('#panel-history .log li')).toHaveText('09:45Mai gửi báo cáo (nội dung ở trên)');
     expect(((await panel(page).textContent())!.match(/sẽ đo lại sau ba ngày/g) ?? []).length).toBe(1);
+  });
+
+  test('a long description is shown whole and above "Xong khi", the history does not repeat it, and the button stays in view', async ({ page }) => {
+    // 20 000 characters, the most the server gives of a text.
+    const long = Array.from({ length: 400 }, (_, n) => `Dòng ${n + 1}: luống rau này đủ ẩm, chưa cần tưới thêm.`).join('\n').slice(0, 19_950).trimEnd() + '\nDòng cuối cùng của báo cáo.';
+    const older = 'Bản cũ của mô tả. '.repeat(40).trim();
+    const edit = (id: string, name: string, to: string) => ({
+      id, at: NOW - 5 * MINUTE, kind: 'edited', actor: { kind: 'bot', botId: 'mai' }, from: null, to: null, text: null, ask: null,
+      answers: null, images: 0, links: [], wait: null, fields: [{ name, to }],
+    });
+    inside.set(SOIL, { description: long, events: [
+      edit('e1', 'description', older),
+      { ...edit('e2', '', ''), kind: 'commented', text: long, fields: [] },
+      { ...edit('e3', '', ''), kind: 'commented', text: 'Dòng cuối cùng của báo cáo.', fields: [] }, // short words that are in the report too are not the report
+      edit('e4', 'description', long.replace(/\n/g, ' \n')),
+    ] });
+    inside.set(ASK, { description: long, events: [edit('e5', 'description', long)] });
+    await page.setViewportSize({ width: 360, height: 640 });
+    await openBoard(page);
+    await reportCard(page, SOIL).locator('.open').click();
+    const text = page.locator('#detail-facts dd').first();
+    await expect(page.locator('#detail-facts dt')).toHaveText(['Mô tả', 'Xong khi']);
+    expect(await text.innerText()).toBe(long);
+    await expect(page.locator('#detail-facts .fold')).toHaveCount(0);
+    const rows = page.locator('#panel-history li > div');
+    await expect(rows).toHaveText([
+      'Mai sửa mô tả (nội dung ở trên)', /^Mai ghi chúDòng cuối cùng của báo cáo\.$/, 'Mai gửi báo cáo (nội dung ở trên)', /^Mai sửa mô tảBản cũ .*…Xem thêm$/,
+    ]);
+
+    // At the end of the text the one button is still in view, over the text, high enough for a finger, and it can be pressed.
+    const button = page.locator('#detail-mark button');
+    for (const place of [0, 0.5, 1]) {
+      await page.locator('#detail').evaluate((box, part) => { box.scrollTop = (box.scrollHeight - box.clientHeight) * part; }, place);
+      await expect(button).toBeInViewport({ ratio: 1 });
+      expect(await button.evaluate((one) => {
+        const at = one.getBoundingClientRect();
+        return document.elementFromPoint(at.x + at.width / 2, at.y + 2) === one;
+      })).toBe(true);
+      expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      if (place > 0) expect(await page.evaluate(() => document.elementFromPoint(200, 1)!.id)).toBe('detail-mark'); // no line of the text above it
+    }
+    await expect(page.locator('#detail').getByRole('button', { name: /^Đã xem/ })).toHaveCount(1);
+    expect(await page.locator('#detail').evaluate((box) => box.scrollWidth <= box.clientWidth)).toBe(true);
+    expect(await violations(page)).toEqual([]);
+    const before = (await rows.last().boundingBox())!.y;
+    await button.click();
+    await expect(page.locator('#detail-mark .unsee')).toBeInViewport({ ratio: 1 });
+    expect(Math.abs((await rows.last().boundingBox())!.y - before)).toBeLessThan(1); // what is read stays where it is
+    // Seen, it is still a report.
+    expect(await text.innerText()).toBe(long);
+    await expect(rows.first()).toHaveText('Mai sửa mô tả (nội dung ở trên)');
+
+    // A card that asks keeps the fold, under 'Xong khi', and its history as it was.
+    await page.locator('#detail-close').click();
+    await urgent(page).locator('.card', { hasText: ASK }).locator('.open').click();
+    await expect(page.locator('#detail-facts dt')).toHaveText(['Xong khi', 'Mô tả']);
+    await expect(page.locator('#detail-facts .fold')).toHaveText('Xem thêm');
+    await expect(rows).toHaveText([/^Mai sửa mô tảDòng 1: .*…Xem thêm$/s]);
   });
 
   test('has the button, and after it "Đánh dấu chưa xem" for as long as Orca has not closed the card', async ({ page }) => {
@@ -579,7 +637,7 @@ test.describe('sizes and colours', () => {
         };
         rmSync(file, { force: true });
         cards = morning();
-        await expect.poll(() => board.snapshot().bots.flatMap((bot) => bot.items).filter((one) => one.report).length).toBe(3);
+        await expect.poll(() => board.snapshot().bots.flatMap((bot) => bot.items).filter((one) => one.report).map((one) => one.id).sort()).toEqual([SOIL, BOOKS, PRICE].map(idOf).sort());
         await openBoard(page);
         await shot('with-urgent', true);
         await seenButton(page, SOIL).click();
@@ -590,8 +648,16 @@ test.describe('sizes and colours', () => {
         await expect(reportCard(page, SOIL)).toBeVisible();
         await openBoard(page);
         await reportCard(page, SOIL).locator('.open').click();
-        await expect(page.locator('#detail-facts dt')).toHaveText(['Báo cáo', 'Xong khi', 'Mô tả']);
+        await expect(page.locator('#detail-facts dt')).toHaveText(['Báo cáo', 'Mô tả', 'Xong khi']);
         await shot('panel');
+        inside.set(SOIL, { description: [REPORT_TEXT, REPORT_TEXT, REPORT_TEXT].join('\n\n') });
+        await openBoard(page);
+        await page.goto(baseUrl + '/?');
+        await reportCard(page, SOIL).locator('.open').click();
+        await expect(page.locator('#detail-facts dt')).toHaveText(['Mô tả', 'Xong khi']);
+        await page.locator('#detail').evaluate((box) => { box.scrollTop = 500; });
+        await shot('long');
+        inside.set(SOIL, { report: REPORT_TEXT, description: 'Đo độ ẩm mỗi tuần một lần.' });
         writeFileSync(file, 'hỏng');
         await openBoard(page);
         await page.goto(baseUrl + '/?'); // without the card that was open

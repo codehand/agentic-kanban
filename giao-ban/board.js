@@ -1037,13 +1037,15 @@
   }
 
   /** The rows under the title: what 'done' means, the question, the wait, the workers, the links. */
-  function factRows(detail, now, waiting) {
+  function factRows(detail, now, waiting, isReport) {
     const rows = [];
     const row = (label, nodes) => { if (nodes.length > 0) rows.push([label, nodes]); };
     // A report is what the card is about: whole, and before everything else.
+    // Most reports stand in the description: that of a report is not folded either.
     if (detail.report) row('Báo cáo', [wholeText(detail.report)]);
+    if (detail.description && isReport) row('Mô tả', [wholeText(detail.description)]);
     if (detail.doneMeans) row('Xong khi', [textBlock(detail.doneMeans, 'doneMeans')]);
-    if (detail.description) row('Mô tả', [textBlock(detail.description, 'description')]);
+    if (detail.description && !isReport) row('Mô tả', [textBlock(detail.description, 'description')]);
     if (detail.question) row('Cần bạn trả lời', questionNodes(detail.question));
     const waits = [];
     if (detail.wait) {
@@ -1065,6 +1067,9 @@
     return rows;
   }
 
+  /** A text without regard to how its lines are broken. */
+  const flat = (text) => text.replace(/\s+/g, ' ').trim();
+
   /** Who did something, as the owner reads it. */
   function whoWord(who) {
     if (who.kind === 'owner') return 'Bạn';
@@ -1072,8 +1077,10 @@
     return who.name || (who.kind === 'bot' ? 'Một bot' : 'Ai đó');
   }
 
-  /** What one entry of the history says: the sentence, and the text that goes with it. */
-  function eventRow(event) {
+  /** What one entry of the history says: the sentence, and the text that goes with it, but none of the texts `above`, which stand above the history already. */
+  function eventRow(event, above) {
+    const isAbove = (text) => !!text && above.includes(flat(text));
+    const wasAbove = (field) => field.name === 'description' && !!field.to && above.some((whole) => whole.includes(flat(field.to)));
     const row = el('li');
     row.dataset.key = 'event:' + event.key;
     row.appendChild(timeNode(event.at));
@@ -1099,21 +1106,21 @@
       line.appendChild(document.createTextNode(who + (event.from === event.to ? ' vẫn để ' : ' chuyển sang ')));
       line.appendChild(statusWord(event.to));
     } else if (event.kind === 'commented') {
-      line.textContent = who + (event.isReport ? ' gửi báo cáo (nội dung ở trên)' : event.asks ? ' hỏi bạn' : event.answers ? ' trả lời' : ' ghi chú');
+      line.textContent = who + (event.isReport || isAbove(event.text) ? ' gửi báo cáo (nội dung ở trên)' : event.asks ? ' hỏi bạn' : event.answers ? ' trả lời' : ' ghi chú');
     } else if (event.kind === 'linked' && linked.length > 0) {
       line.textContent = who + ' ' + linked.join(', ');
     } else if (event.kind === 'wait_ended' && event.wait) {
       const how = { deadline: 'Hết giờ hẹn', cancelled: 'Huỷ hẹn giờ' }[event.wait.ending] || 'Hẹn giờ kết thúc';
       line.textContent = how + (event.wait.name ? ' “' + event.wait.name + '”' : '');
     } else if (event.kind === 'edited' && event.fields.length > 0) {
-      line.textContent = who + ' sửa ' + event.fields.map((field) => FIELDS[field.name] || 'nội dung').join(', ');
+      line.textContent = who + ' sửa ' + event.fields.map((field) => (FIELDS[field.name] || 'nội dung') + (wasAbove(field) ? ' (nội dung ở trên)' : '')).join(', ');
     } else {
       line.textContent = who + ' cập nhật việc';
     }
     body.appendChild(line);
-    if (event.text) body.appendChild(textBlock(event.text, 'event:' + event.key));
+    if (event.text && !isAbove(event.text)) body.appendChild(textBlock(event.text, 'event:' + event.key));
     event.fields.forEach((field) => {
-      if (field.to) body.appendChild(textBlock(field.to, 'event:' + event.key + ':' + field.name));
+      if (field.to && !wasAbove(field)) body.appendChild(textBlock(field.to, 'event:' + event.key + ':' + field.name));
     });
     event.links.forEach((linkOf) => {
       if (linkOf.kind !== 'url' || !linkOf.text) return;
@@ -1127,14 +1134,15 @@
     return row;
   }
 
-  function historyNodes(detail) {
+  function historyNodes(detail, isReport) {
     const nodes = [];
     if (detail.eventsCut) {
       nodes.push(el('p', 'note warn', 'Lịch sử quá dài: các mục mới nhất chưa hiện ở đây. Xem đầy đủ trong Orca.'));
     }
     if (detail.events.length === 0) nodes.push(el('p', 'note', 'Chưa có gì trong lịch sử.'));
+    const above = isReport ? [detail.report, detail.description].filter(Boolean).map(flat) : [];
     const list = el('ol', 'log');
-    detail.events.forEach((event) => list.appendChild(eventRow(event)));
+    detail.events.forEach((event) => list.appendChild(eventRow(event, above)));
     nodes.push(list);
     return nodes;
   }
@@ -1473,10 +1481,12 @@
     if ($('detail-problem').textContent !== problem) $('detail-problem').textContent = problem; // announced only when it changes
     // 'bước gần nhất 2 phút trước' changes with the clock: the rows are drawn again when their words do.
     const waiting = LABELS[mine.seen && mine.seen.item.status === 'waiting' ? kindOf(mine.seen.item) : 'waiting'];
-    const facts = detail && [waiting, detail.report, detail.doneMeans, detail.description, detail.question, detail.wait, detail.wakesAt, detail.prs,
+    // Also after the press, and after Orca has closed the card.
+    const isReport = !!mine.seen && (mine.seen.item.report || !!mine.seen.item.seen);
+    const facts = detail && [waiting, isReport, detail.report, detail.doneMeans, detail.description, detail.question, detail.wait, detail.wakesAt, detail.prs,
       detail.urls, detail.runsNeverRead, detail.workers.map((worker) => workerLine(worker, mine.answer.now))];
     part('facts', facts, () => {
-      const rows = detail ? factRows(detail, mine.answer.now, waiting) : [];
+      const rows = detail ? factRows(detail, mine.answer.now, waiting, isReport) : [];
       $('detail-facts').replaceChildren(...rows.flatMap(([label, nodes]) => {
         const value = el('dd');
         nodes.forEach((node) => value.appendChild(node));
@@ -1485,8 +1495,8 @@
     });
     // Not read, and nothing from before: the tabs say so rather than stand empty.
     const nothing = !detail && problem && problem !== READING ? [el('p', 'note', 'Chưa có gì để hiện.')] : [];
-    part('history', detail ? [detail.events, detail.eventsCut] : nothing.length, () => {
-      $('panel-history').replaceChildren(...(detail ? historyNodes(detail) : nothing));
+    part('history', detail ? [detail.events, detail.eventsCut, isReport && [detail.report, detail.description]] : nothing.length, () => {
+      $('panel-history').replaceChildren(...(detail ? historyNodes(detail, isReport) : nothing));
     });
     // A log that was read again and says the same is not drawn again: only what it shows counts.
     const logs = Object.keys(mine.workers).map((key) => {
