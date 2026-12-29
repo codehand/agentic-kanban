@@ -195,6 +195,7 @@ describe('what is inside an item, over HTTP', () => {
     const detail = body.detail!
     expect(detail.description).toBe(`Ghi chú của bot có khoá ${MASK}`)
     expect(detail.question).toEqual({
+      id: asked.id,
       context: 'Hai cách đều chạy được.',
       questions: [{ prompt: 'Đẩy mã hôm nay chứ?', options: [{ label: 'Có', detail: 'Đẩy ngay' }, { label: 'Chưa', detail: null }], recommended: 1 }],
     })
