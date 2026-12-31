@@ -43,7 +43,10 @@
     });
   };
 
-  const project = projectFromPath() || '—';
+  // Also escapes quotes: values go into attributes as well as text.
+  function escHtml(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+
+  const project = escHtml(projectFromPath() || '—');
 
   const nav = (key, href, icon, label) => {
     const on = key === active;
@@ -134,8 +137,6 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeMenu();
     });
-
-    function escHtml(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
 
     function renderMenu(projects) {
       if (!projects.length) {

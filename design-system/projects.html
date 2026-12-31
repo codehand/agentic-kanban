@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Agentic Kanban - Projects</title>
 <script src="https://cdn.tailwindcss.com"></script>
-<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css" />
-<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/fill/style.css" />
+<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css" integrity="sha384-6p9AefaqUhEVheRlj1mpAkbngHXy9mbYMrIdcIt4Jlc9lOLIablJq3bBsLOjGwZ7" crossorigin="anonymous" />
+<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/fill/style.css" integrity="sha384-pPVoXE8ft+zxKtxIDDI7SfTK6y95NHm4qa+hKEg/hs8VkjW5IP+9/dGOPCbDpUPl" crossorigin="anonymous" />
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/theme.css" />
 </head>
@@ -71,6 +71,7 @@
     'use strict';
     var api = window.__kanban_api;
     if (!api) return;
+    function esc(s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
     var heading = document.getElementById('projects-heading');
     var grid = document.getElementById('projects-grid');
     var form = document.getElementById('add-project-form');
@@ -90,8 +91,8 @@
           '<a href="index.html" class="group rounded-xl border border-border bg-panel p-4 hover:border-borderlt">' +
           '<div class="flex items-start justify-between"><div class="flex items-center gap-2.5 min-w-0">' +
           '<span class="grid place-items-center w-8 h-8 rounded-md bg-accent/15 text-accent shrink-0"><i class="ph-fill ph-folder text-[17px]"></i></span>' +
-          '<div class="min-w-0"><h3 class="text-[15px] font-semibold truncate">' + slug + '</h3>' +
-          '<p class="mono text-[13px] text-muted">' + (name !== slug ? name : slug) + '</p></div></div></div>' +
+          '<div class="min-w-0"><h3 class="text-[15px] font-semibold truncate">' + esc(slug) + '</h3>' +
+          '<p class="mono text-[13px] text-muted">' + esc(name) + '</p></div></div></div>' +
           '</a>');
       });
       // Add "add project" button

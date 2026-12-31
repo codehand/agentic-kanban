@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Agentic Kanban - New Task</title>
 <script src="https://cdn.tailwindcss.com"></script>
-<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css" />
-<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/fill/style.css" />
+<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css" integrity="sha384-6p9AefaqUhEVheRlj1mpAkbngHXy9mbYMrIdcIt4Jlc9lOLIablJq3bBsLOjGwZ7" crossorigin="anonymous" />
+<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/fill/style.css" integrity="sha384-pPVoXE8ft+zxKtxIDDI7SfTK6y95NHm4qa+hKEg/hs8VkjW5IP+9/dGOPCbDpUPl" crossorigin="anonymous" />
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/theme.css" />
 </head>
@@ -264,7 +264,8 @@
   if (created) {
     var toast = document.createElement('div');
     toast.className = 'fixed bottom-4 right-4 z-[70] flex items-center gap-2 rounded-lg border border-st_done/30 bg-panel px-3.5 py-2.5 text-[13px] shadow-lg';
-    toast.innerHTML = '<i class="ph-fill ph-check-circle text-st_done text-[17px]"></i><span>Task ' + created + ' created.</span>';
+    toast.innerHTML = '<i class="ph-fill ph-check-circle text-st_done text-[17px]"></i><span></span>';
+    toast.lastElementChild.textContent = 'Task ' + created + ' created.';
     document.body.appendChild(toast);
     setTimeout(function () { toast.remove(); }, 3200);
   }
