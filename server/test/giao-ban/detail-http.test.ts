@@ -213,7 +213,7 @@ describe('what is inside an item, over HTTP', () => {
       ['completed', null, 'claude'],
     ])
     // A file by its name; it does not stand where Orca keeps files, so it cannot be opened.
-    expect(detail.files).toEqual([{ name: 'man-hinh.png', at: asked.at, opens: false }])
+    expect(detail.files).toEqual([{ key: expect.stringMatching(/^[0-9a-f]{16}$/), name: 'man-hinh.png', at: asked.at, opens: false }])
     workers = detail.workers.map((worker) => worker.key)
   })
 

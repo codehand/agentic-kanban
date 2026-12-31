@@ -12,7 +12,7 @@
  *     the board is found there. For one that is not, Orca is asked, but only
  *     when an open card names it, for few of them, one after the other, and
  *     the answer is kept for long: no request can choose what is read.
- *   - A file is named by its place in the list of its card. Where it is never
+ *   - A file is named by a key too, made from its path. Where it is never
  *     leaves the server.
  *   - Equal requests share one read: a read that is running is joined, and an
  *     answer younger than FRESH_MS is given again as it is. Three pages on
@@ -111,9 +111,11 @@ export interface DetailMention {
 }
 
 export interface DetailFile {
+  /** Names the file in a request for it, whatever comes before it in the list. */
+  key: string
   name: string
   at: number | null
-  /** Whether it can be opened from here, by its place in this list. */
+  /** Whether it can be opened from here. */
   opens: boolean
 }
 
@@ -181,8 +183,8 @@ export interface DetailService {
    * the board and that this item names so; null when it names none.
    */
   item(botKey: string, itemId: string, named?: string): Promise<ItemAnswer | null>
-  /** A file of an item, by its place in `files`. null when there is none that can be opened. */
-  file(botKey: string, itemId: string, place: number): Promise<OpenedFile | null>
+  /** A file of an item, by its key. null when the item has no such file, or it cannot be opened. */
+  file(botKey: string, itemId: string, fileKey: string): Promise<OpenedFile | null>
   /**
    * The steps of one worker of an item, from the newest down to the step
    * `from` (a step the page already shows), and with `more` a page beyond it.
@@ -490,7 +492,7 @@ export function createDetail(opts: {
           card: { number: named.label, title: item.title, status: item.status, bot: item.bot },
           detail: shown(item.detail, found.names, {
             workers,
-            files: item.detail.files.map(({ name: as, at }) => ({ name: as, at, opens: false })),
+            files: item.detail.files.map(({ name: as, path, at }) => ({ key: keyOf(path), name: as, at, opens: false })),
             // Seen from a card of the same machine, so that '#45' means the same as in its own text. It leads to the board only.
             mentions: named.machine?.on === found.bot.machine?.on ? await mentionsOf(botKey, item.id, item.detail, false) : [],
           }),
@@ -516,7 +518,7 @@ export function createDetail(opts: {
       )
       const [files, mentions] = await Promise.all([
         Promise.all(detail.files.map(async ({ name: as, path, at }): Promise<DetailFile> => ({
-          name: as, at, opens: found.bot.machine === null && opts.files !== undefined && (await opts.files.opens(path)),
+          key: keyOf(path), name: as, at, opens: found.bot.machine === null && opts.files !== undefined && (await opts.files.opens(path)),
         }))),
         mentionsOf(botKey, itemId, detail, found.open),
       ])
@@ -528,11 +530,11 @@ export function createDetail(opts: {
       }
     },
 
-    async file(botKey, itemId, place) {
+    async file(botKey, itemId, fileKey) {
       forget()
       const found = board.find(botKey, itemId)
       if (!found || found.bot.machine !== null || !opts.files) return null
-      const file = (await itemOf(found, botKey, itemId)).value?.files[place]
+      const file = (await itemOf(found, botKey, itemId)).value?.files.find((one) => keyOf(one.path) === fileKey)
       return file ? opts.files.read(file.path) : null
     },
 

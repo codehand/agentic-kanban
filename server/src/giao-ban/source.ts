@@ -248,7 +248,7 @@ export interface SourceDetail {
   prs: SourcePr[]
   /** Other addresses the item links to: http and https only. */
   urls: string[]
-  /** In the order they were attached, so that the place of one does not change when another comes. */
+  /** Those of the history first, in the order they were attached. No path twice. */
   files: SourceFile[]
   /** The numbers of other cards of the same machine that the item links to. */
   cards: number[]

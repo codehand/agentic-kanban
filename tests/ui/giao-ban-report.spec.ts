@@ -333,9 +333,31 @@ test.describe('its files', () => {
     const row = page.locator('#detail-facts dt', { hasText: 'Tệp đính kèm' }).locator('+ dd');
     await expect(row.locator('p')).toHaveText(['so-do.html, 10:04', 'goc.pdf (mở trong Orca)', 'luong 4.png, 10:04']);
     expect(await row.locator('a').evaluateAll((all) => all.map((one) => [one.getAttribute('rel'), one.getAttribute('target'), new URL((one as HTMLAnchorElement).href).search])))
-      .toEqual([0, 2].map((place) => ['noopener noreferrer', '_blank', `?bot=${encodeURIComponent('["","mai"]')}&id=bao-cao&place=${place}`]));
+      .toEqual([0, 1].map(() => ['noopener noreferrer', '_blank', expect.stringMatching(/^\?bot=%5B%22%22%2C%22mai%22%5D&id=bao-cao&file=[0-9a-f]{16}$/)]));
     expect(await page.content()).not.toContain('chu-may');
     expect(await page.content()).not.toContain('agent-session-attachments');
+  });
+
+  test('a file that comes between the reading of the list and the press moves nothing: the one that was pressed opens, also of two with one name', async ({ page, context }) => {
+    // A file that is linked has no time, and stands after those of the history.
+    const linked = [1, 2].map((n) => {
+      const folder = path.join(root, UP.slice(0, -1) + n);
+      mkdirSync(folder);
+      writeFileSync(path.join(folder, 'so-do.html'), `<h1>Sơ đồ ${n}</h1>`);
+      return { name: 'so-do.html', path: path.join(folder, 'so-do.html'), at: null };
+    });
+    inside.set('bao-cao', { description: 'Xem tệp.', files: linked });
+    await openReport(page);
+    await page.route('**/api/item?*', (route) => route.abort()); // the list on the page stays as it was read
+    inside.set('bao-cao', { description: 'Xem tệp.', files: [file('moi.html', '<h1>Tệp mới</h1>'), ...linked] });
+    const links = page.getByRole('link', { name: 'so-do.html' });
+    await expect(links).toHaveCount(2);
+    const press = async (n: number) => (await Promise.all([context.waitForEvent('page'), links.nth(n - 1).click()]))[0];
+    for (const n of [1, 2]) await expect((await press(n)).locator('h1')).toHaveText(`Sơ đồ ${n}`);
+    // The first is no longer in the list: nothing opens in its place.
+    inside.set('bao-cao', { description: 'Xem tệp.', files: [file('moi.html', '<h1>Tệp mới</h1>'), linked[1]!] });
+    await expect((await press(1)).locator('body')).toContainText('not found');
+    await expect((await press(2)).locator('h1')).toHaveText('Sơ đồ 2');
   });
 
   for (const kind of ['html', 'svg'] as const) {
@@ -561,7 +583,7 @@ test.describe('an attached .md', () => {
     const list = (...files: ReturnType<typeof version>[]) => inside.set('bao-cao', { description: LONG, files: [file('khac.txt', 'x'), ...files] });
     const heading = (page: Page) => fileRich(page).locator('h3');
     const raw = (page: Page) => page.locator('#detail-file').getByRole('link', { name: 'Mở tệp gốc' });
-    const rawPlace = async (page: Page) => new URL(await raw(page).evaluate((one: HTMLAnchorElement) => one.href)).searchParams.get('place');
+    const rawText = async (page: Page) => (await page.request.get(await raw(page).evaluate((one: HTMLAnchorElement) => one.href))).text();
     const look = (page: Page) => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
     const HOUR = 60 * 60_000;
 
@@ -580,7 +602,7 @@ test.describe('an attached .md', () => {
         await look(page);
         await expect(heading(page)).toHaveText(`Bản ${n}`);
         await expect(page.locator('#detail-meta time')).toHaveText(time);
-        expect(await rawPlace(page)).toBe(String(n));
+        expect(await rawText(page)).toContain(`# Bản ${n}\n`);
         await page.reload();
         await expect(heading(page)).toHaveText(`Bản ${n}`);
         await expect(page.locator('#detail-meta time')).toHaveText(time);
@@ -590,24 +612,23 @@ test.describe('an attached .md', () => {
       }
     });
 
-    test('a new comment moves a linked one on: it is still the one that opens, and the one behind the raw link', async ({ page, context }) => {
+    test('a new comment moves a linked one on: it is still the one that opens, also of one name and time, and the one behind the raw link', async ({ page, context }) => {
       const [one, two] = [version(1, null), version(2, null)];
       list(one, two);
       await openReport(page);
       // The comment comes after the list was drawn: the place that was pressed now holds another version.
-      list(version(3, NOW - HOUR), one, two);
+      list(version(3, null), one, two);
       await toFile(page).nth(1).click();
       await expect(heading(page)).toHaveText('Bản 2');
       await expect(page.locator('#detail-meta time')).toHaveCount(0);
-      expect(await rawPlace(page)).toBe('3');
       // Another one, while it is read: the reader stays where they are.
       const named = fileRich(page).getByRole('button', { name: '#45' });
       await named.focus();
       const at = await top(page);
       expect(at).toBeGreaterThan(300);
-      list(version(3, NOW - HOUR), version(4, NOW), one, two);
-      await look(page);
-      await expect.poll(() => rawPlace(page)).toBe('4');
+      list(version(3, null), version(4, NOW), one, two);
+      await Promise.all([page.waitForResponse('**/api/item?*'), look(page)]);
+      await expect(problem(page)).toBeEmpty();
       await expect(heading(page)).toHaveText('Bản 2');
       await expect(named).toBeFocused();
       expect(Math.abs((await top(page)) - at)).toBeLessThan(2);
@@ -615,16 +636,16 @@ test.describe('an attached .md', () => {
       await expect(tab.locator('body')).toContainText('# Bản 2');
     });
 
-    test('when it can no longer be told which one it was, none is opened', async ({ page }) => {
+    test('when it is no longer in the list, none is opened', async ({ page }) => {
       const [one, two] = [version(1, null), version(2, null)];
       list(one, two);
       await openReport(page);
-      list(version(3, null), one, two);
+      list(version(3, null), one);
       await toFile(page).nth(1).click();
       await expect(problem(page)).toContainText('Không mở được tệp này');
       await expect(page.locator('#detail-file')).toBeEmpty();
       await page.keyboard.press('Escape');
-      await expect(toFile(page)).toHaveCount(3);
+      await expect(toFile(page)).toHaveCount(2);
       await toFile(page).nth(1).click();
       await expect(heading(page)).toHaveText('Bản 1');
       // While it is read: what was read stays, without a way to a file that may be another one.

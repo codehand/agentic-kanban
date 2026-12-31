@@ -8,7 +8,7 @@
  *    else, leads nowhere;
  *  - a card that is not on the board is read only because an open card names
  *    it: a request alone reads nothing, few are read, and each once;
- *  - a file is asked for by its place; its path is in no byte that is
+ *  - a file is asked for by a key, not by its place; its path is in no byte that is
  *    answered; only one of this Mac in Orca's own folder is given, and with
  *    headers that let it do nothing;
  *  - what is read through a name or a file is masked like the rest.
@@ -51,6 +51,7 @@ beforeAll(async () => {
   writeFileSync(stored('bao cao.html'), `<h1>Báo cáo</h1><script>1</script> ${SECRET.file}`)
   writeFileSync(stored('anh.png'), 'anh')
   writeFileSync(stored('goi.zip'), 'goi')
+  writeFileSync(stored('ke-tiep.txt'), 'ke tiep')
   writeFileSync(join(root, '..', 'rieng.txt'), 'rieng')
   fake = makeFakeOrca({
     bots: [{ id: 'bot-1', name: 'Mai' }, { id: 'bot-2', name: 'Lan Anh', server: OTHER }],
@@ -87,6 +88,7 @@ beforeAll(async () => {
         entry('commented', { text: `Đã xong.\n\n@"${stored('bao cao.html')}"\n@"${stored('goi.zip')}"\n\nXem #11.` }),
         entry('commented', { text: `@"${stored(`../../rieng.txt`)}" và @"/etc/hosts"` }),
       ],
+      '|item-a2': [entry('commented', { text: `@"${stored('ke-tiep.txt')}"` })],
       '|cu-20': [entry('commented', { text: `@"${stored('bao cao.html')}"` })],
       'May Phu|item-b': [entry('commented', { text: `@"${stored('bao cao.html')}" @/home/lan/orca/agent-session-attachments/${UP}/b.txt` })],
     },
@@ -166,7 +168,7 @@ describe('the cards a text names', () => {
     expect(answer.card).toEqual({ number: '#20', title: `Việc cũ ${MASK}`, status: 'done', bot: 'Mai' })
     expect(answer.detail!.description).toBe(`Khoá ${MASK}, xem #11 và #22.`)
     expect(answer.detail!.mentions).toEqual([{ name: '#11', title: 'Việc kế tiếp', card: { bot: KEY.mai, id: 'item-a2' } }])
-    expect(answer.detail!.files).toEqual([{ name: 'bao cao.html', at: expect.any(Number), opens: false }])
+    expect(answer.detail!.files).toEqual([{ key: expect.any(String), name: 'bao cao.html', at: expect.any(Number), opens: false }])
     expect((await itemOf(KEY.mai, 'item-a', 'M21'))!.card).toEqual({ number: 'M21', title: 'Việc cũ ở máy phụ', status: 'done', bot: 'Mai' })
   })
 
@@ -181,6 +183,7 @@ describe('the cards a text names', () => {
 
 describe('the files of a card', () => {
   const NAMES = ['anh.png', 'bao cao.html', 'goi.zip', 'rieng.txt', 'hosts', 'ghi-chu.md']
+  const keysOf = async (bot: string, id: string, named?: string) => (await itemOf(bot, id, named))!.detail!.files.map((file) => file.key)
 
   it('are listed by name in the order they came, and the texts name them the same way', async () => {
     const { detail } = (await itemOf(KEY.mai, 'item-a'))!
@@ -189,8 +192,16 @@ describe('the files of a card', () => {
     expect(detail!.urls).toEqual(['https://example.org/ban-ve'])
   })
 
-  it('are given by their place, sent so that they can do nothing, and masked', async () => {
-    const html = await ask('/api/file', { bot: KEY.mai, id: 'item-a', place: '1' })
+  it('have a key each, the same at every read, that says nothing about where they are', async () => {
+    const keys = await keysOf(KEY.mai, 'item-a')
+    expect(keys.filter((key) => /^[0-9a-f]{16}$/.test(key))).toHaveLength(NAMES.length)
+    expect(new Set(keys).size).toBe(NAMES.length)
+    expect(await keysOf(KEY.mai, 'item-a')).toEqual(keys)
+  })
+
+  it('are given by their key, sent so that they can do nothing, and masked', async () => {
+    const [picture, page] = (await keysOf(KEY.mai, 'item-a')) as [string, string]
+    const html = await ask('/api/file', { bot: KEY.mai, id: 'item-a', file: page })
     expect([html.status, html.text]).toEqual([200, `<h1>Báo cáo</h1><script>1</script> ${MASK}`])
     expect(html.headers.get('content-security-policy')).toBe(
       "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -198,21 +209,28 @@ describe('the files of a card', () => {
     for (const [name, value] of [['content-type', 'text/html; charset=utf-8'], ['x-content-type-options', 'nosniff'], ['referrer-policy', 'no-referrer'], ['cross-origin-resource-policy', 'same-origin'], ['cache-control', 'no-store']] as const) {
       expect([name, html.headers.get(name)]).toEqual([name, value])
     }
-    const image = await ask('/api/file', { bot: KEY.mai, id: 'item-a', place: '0' })
+    const image = await ask('/api/file', { bot: KEY.mai, id: 'item-a', file: picture })
     expect([image.status, image.text, image.headers.get('content-type'), image.headers.get('content-security-policy')]).toEqual([200, 'anh', 'image/png', html.headers.get('content-security-policy')])
   })
 
-  it('no other file: not elsewhere, of another type, another place, another machine, or a card that is not on the board', async () => {
-    for (const [bot, id, place] of [
-      ...['2', '3', '4', '5', '6', '999', '-1', '1.0', '01e0', '', ' 1', '../1', stored('anh.png')].map((at) => [KEY.mai, 'item-a', at] as const),
-      [KEY.lan, 'item-b', '0'], [KEY.lan, 'item-b', '1'], [KEY.mai, 'cu-20', '0'], [KEY.mai, 'item-b', '0'], ['', 'item-a', '1'],
+  it('no other file: not elsewhere, of another type, of another card or machine, by a made-up key, a place or a path, or of a card that is not on the board', async () => {
+    const own = await keysOf(KEY.mai, 'item-a')
+    const [picture, page] = own as [string, string]
+    const next = (await keysOf(KEY.mai, 'item-a2'))[0]! // it opens, but from its own card
+    const afar = await keysOf(KEY.lan, 'item-b')
+    expect((await ask('/api/file', { bot: KEY.mai, id: 'item-a2', file: next })).text).toBe('ke tiep')
+    for (const [bot, id, file] of [
+      ...[...own.slice(2), next, afar[1]!, '0123456789abcdef', picture.toUpperCase(), picture.slice(0, 15), `${picture}0`, ` ${picture}`, '0', '1', '', stored('anh.png')].map((key) => [KEY.mai, 'item-a', key] as const),
+      [KEY.mai, 'item-a2', page], ...afar.map((key) => [KEY.lan, 'item-b', key] as const),
+      [KEY.mai, 'cu-20', (await keysOf(KEY.mai, 'item-a', '#20'))[0]!], [KEY.mai, 'item-b', afar[0]!], ['', 'item-a', page],
     ] as const) {
-      const { status, text } = await ask('/api/file', { bot, id, place })
-      expect([id, place, status, text]).toEqual([id, place, 404, '{"error":"not found"}'])
+      const { status, text } = await ask('/api/file', { bot, id, file })
+      expect([id, file, status, text]).toEqual([id, file, 404, '{"error":"not found"}'])
     }
+    expect((await ask('/api/file', { bot: KEY.mai, id: 'item-a', place: '1' })).status).toBe(404) // as it was asked for before
     expect((await itemOf(KEY.lan, 'item-b'))!.detail!.files.map((file) => [file.name, file.opens])).toEqual([['bao cao.html', false], ['b.txt', false]])
     for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
-      expect((await fetch(`${base}/api/file?${new URLSearchParams({ bot: KEY.mai, id: 'item-a', place: '1' })}`, { method })).status).toBe(405)
+      expect((await fetch(`${base}/api/file?${new URLSearchParams({ bot: KEY.mai, id: 'item-a', file: page })}`, { method })).status).toBe(405)
     }
   })
 
