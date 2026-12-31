@@ -462,8 +462,9 @@ case "$cmd" in
 
     # --- optional theo config ---
     lint_mode="$(cfg_mode lint)"; cov_mode="$(cfg_mode coverage)"; thr="$(cfg_threshold)"; thr="${thr:-80}"
-    if [ "$le" != "0" ] && [ "$le" != "skipped" ]; then
-      if [ "$lint_mode" = "required" ]; then fail="$fail lint($le)"; else notes="$notes [warn:lint=$le optional]"; fi
+    if [ "$le" != "0" ]; then
+      if [ "$lint_mode" = "required" ]; then fail="$fail lint($le)"
+      elif [ "$le" != "skipped" ]; then notes="$notes [warn:lint=$le optional]"; fi
     fi
     cov_ok="$(awk -v c="$cov" -v t="$thr" 'BEGIN{print (c+0>=t+0)?1:0}')"
     if [ "$cov_ok" != "1" ]; then

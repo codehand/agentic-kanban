@@ -33,6 +33,7 @@ fi
 # The server keys evidence by (project, key): key == TASK-id, project defaults
 # to "default" (override with TASK_HUB_PROJECT). build/test/ac exits are coerced
 # to integers (non-numeric "na"/"skipped" -> 0) since the tool requires ints.
+# A non-numeric lint result is not sent: lint_exit is optional for the tool.
 TASK_HUB_PROJECT="${TASK_HUB_PROJECT:-default}"
 server_evidence_submit() { # TASK MANIFEST_JSON BUILD_EXIT TEST_EXIT AC_EXIT LINT_EXIT COVERAGE_PCT
   [ -n "${TASK_HUB_URL:-}" ] && type mcp_call &>/dev/null || return 0
@@ -45,12 +46,13 @@ server_evidence_submit() { # TASK MANIFEST_JSON BUILD_EXIT TEST_EXIT AC_EXIT LIN
   n_be=$([[ "$be" =~ ^-?[0-9]+$ ]] && echo "$be" || echo 0)
   n_te=$([[ "$te" =~ ^-?[0-9]+$ ]] && echo "$te" || echo 0)
   n_ae=$([[ "$ae" =~ ^-?[0-9]+$ ]] && echo "$ae" || echo 0)
-  n_le=$([[ "$le" =~ ^-?[0-9]+$ ]] && echo "$le" || echo 0)
+  n_le=$([[ "$le" =~ ^-?[0-9]+$ ]] && echo "$le" || echo null)
   n_cov=$([[ "$cov" =~ ^-?[0-9]+(\.[0-9]+)?$ ]] && echo "$cov" || echo 0)
   TASK_HUB_TOKEN="$runner_token" mcp_call "evidence.submit" "$(jq -nc \
     --arg p "$TASK_HUB_PROJECT" --arg k "$task" --arg m "$manifest" \
     --argjson be "$n_be" --argjson te "$n_te" --argjson ae "$n_ae" --argjson le "$n_le" --argjson cov "$n_cov" \
-    '{project:$p, key:$k, build_exit:$be, test_exit:$te, ac_exit:$ae, lint_exit:$le, coverage_pct:$cov, manifest_json:$m}')" \
+    '{project:$p, key:$k, build_exit:$be, test_exit:$te, ac_exit:$ae, coverage_pct:$cov, manifest_json:$m}
+     + (if $le == null then {} else {lint_exit:$le} end)')" \
     || warn "server: evidence.submit failed (offline fallback OK)"
 }
 

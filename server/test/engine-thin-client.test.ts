@@ -23,6 +23,13 @@ import { mountMcpRoute } from '../src/mcp/server.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { listenLocal } from './listen-local.js'
+import { insertTask } from '../src/db/repositories/task.js'
+import { execFile } from 'node:child_process'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 let db: Db
 let server: Server
@@ -355,5 +362,62 @@ describe('engine thin-client → server integration', () => {
     expect(gitrefs.length).toBeGreaterThanOrEqual(1)
     expect(gitrefs[0].branch).toBe('fix/TASK-ENG-001-test')
     expect(gitrefs[0].head_sha).toBe('b'.repeat(40))
+  })
+})
+
+// ---------------------------------------------------------------------------
+// The real scripts, run in a copy of .ai/ with no project to build or lint
+// ---------------------------------------------------------------------------
+
+describe('engine scripts and a lint result that is not a number', () => {
+  const run = promisify(execFile)
+  let root: string
+
+  const script = (name: string, args: string[], env: Record<string, string> = {}) =>
+    run('bash', [join(root, '.ai/scripts', name), ...args], {
+      // Only what is named here: no server or token settings of the caller.
+      env: { PATH: process.env['PATH'], HOME: root, ...env },
+    })
+
+  const setChecks = (lint: string) =>
+    writeFileSync(join(root, '.ai/config.yml'), `checks:\n  lint:     { mode: ${lint} }\n  coverage: { mode: optional, threshold: 80 }\n`)
+
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'engine-scripts-'))
+    mkdirSync(join(root, '.ai'))
+    cpSync(fileURLToPath(new URL('../../.ai/scripts', import.meta.url)), join(root, '.ai/scripts'), { recursive: true })
+    setChecks('optional')
+  })
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }))
+
+  it('run-evidence.sh sends no lint_exit for a skipped lint', async () => {
+    const key = 'TASK-NOLINT'
+    insertTask(db, { id: 'task_nolint', project_id: PROJECT_ID, key, title: key, body_md: '', state: 'IMPLEMENTED' })
+
+    await script('run-evidence.sh', [key], {
+      TASK_HUB_URL: baseUrl,
+      TASK_HUB_PROJECT: PROJECT_ID,
+      TASK_HUB_RUNNER_TOKEN: tokens.runner.secret,
+    })
+
+    const row = db.prepare(`SELECT build_exit, test_exit, ac_exit, lint_exit FROM evidence WHERE task_id = 'task_nolint'`).get()
+    expect(row).toEqual({ build_exit: 0, test_exit: 0, ac_exit: 0, lint_exit: null })
+  })
+
+  it.each([
+    { mode: 'required', state: 'SELF_CHECK_FAILED' },
+    { mode: 'optional', state: 'SELF_CHECK_PASSED' },
+  ])('gate.sh selfcheck with a skipped lint and lint $mode ends in $state', async ({ mode, state }) => {
+    const key = `TASK-GATE-${mode}`
+    setChecks(mode)
+    await script('run-evidence.sh', [key])
+    await script('gate.sh', ['init', key, 'IMPLEMENTED'])
+
+    // The gate exits non-zero on a failed self-check; the state file has the result.
+    await script('gate.sh', ['selfcheck', key]).catch(() => {})
+
+    const saved = JSON.parse(readFileSync(join(root, '.ai/state', `${key}.json`), 'utf8')) as { state: string }
+    expect(saved.state).toBe(state)
   })
 })
