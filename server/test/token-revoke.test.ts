@@ -125,3 +125,42 @@ describe('DELETE /api/tokens/:id — last active human token guard', () => {
     expect(tokens.some((t) => t.id === humanId && !t.revoked_at)).toBe(true)
   })
 })
+
+describe('/api/tokens with a project-scoped human token', () => {
+  let scopedSecret: string
+  let ownId: string
+
+  beforeAll(() => {
+    db.prepare(`INSERT INTO project (id, slug, name) VALUES ('proj_a', 'a', 'A'), ('proj_b', 'b', 'B')`).run()
+    scopedSecret = mintToken(db, 'human', 'scoped-human', 'proj_a').secret
+    ownId = mintToken(db, 'runner', 'own-runner', 'proj_a').tokenId
+    mintToken(db, 'runner', 'other-runner', 'proj_b')
+  })
+
+  it('lists only the tokens of its own project', async () => {
+    const { tokens } = await (await listTokensWith(scopedSecret)).json() as { tokens: Array<{ label: string }> }
+    expect(tokens.map((t) => t.label).sort()).toEqual(['own-runner', 'scoped-human'])
+  })
+
+  it.each(['a', undefined])('cannot mint (project: %s)', async (project) => {
+    const res = await fetch(`${baseUrl}/api/tokens`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${scopedSecret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'runner', label: 'more', project }),
+    })
+    expect(res.status).toBe(403)
+  })
+
+  it('cannot revoke a token of its own project', async () => {
+    expect((await del(ownId, scopedSecret)).status).toBe(403)
+  })
+
+  it('does not count for the last-token guard', async () => {
+    expect((await del(humanId, humanSecret)).status).toBe(409)
+  })
+
+  it('can be revoked while one unscoped human token remains', async () => {
+    const spare = mintToken(db, 'human', 'scoped-spare', 'proj_a')
+    expect((await del(spare.tokenId, humanSecret)).status).toBe(200)
+  })
+})

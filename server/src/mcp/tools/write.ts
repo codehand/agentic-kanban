@@ -470,6 +470,11 @@ export function registerWriteTools(mcp: McpServer, ctx: McpContext): void {
   }, async ({ project, key }) => {
     assertAuthorized(ctx.auth.role as Role, 'task.transition.self_check')
     const { proj, task } = resolveTask(ctx, project, key)
+    // Dependency gate, as in task.transition: checked before scoring.
+    const unmet = unmetDependencies(ctx.db, task.id)
+    if (unmet.length > 0) {
+      throw new Error(`Task ${task.key} is blocked by unmet dependencies: ${formatUnmet(unmet)}`)
+    }
     const taskRepo = {
       getCurrentState: (_id: string): TaskState => task.state as TaskState,
       setCurrentState: (id: string, state: TaskState) => {
@@ -502,7 +507,11 @@ export function registerWriteTools(mcp: McpServer, ctx: McpContext): void {
       task.id,
       ctx.auth.token_id,
       ctx.auth.role,
-      { lint_required: false, coverage_required: null },
+      {
+        lint_required: config.checks.lint.mode === 'required',
+        coverage_required:
+          config.checks.coverage.mode === 'required' ? config.checks.coverage.threshold : null,
+      },
       taskRepo,
       transitionRepo,
     )

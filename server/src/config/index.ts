@@ -33,6 +33,26 @@ function loadYamlConfig(configPath: string): Record<string, unknown> {
   }
 }
 
+function isGroup(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function invalid(key: string, expected: string, value: unknown): never {
+  const shown = typeof value === 'number' ? String(value) : JSON.stringify(value)
+  throw new Error(`Invalid config.yml: ${key} must be ${expected}, got ${shown}`)
+}
+
+/** An absent check is optional. A present one that cannot be read stops the start. */
+function readCheck(checks: Record<string, unknown>, name: 'lint' | 'coverage'): Record<string, unknown> {
+  const check = checks[name]
+  if (check === undefined) return { mode: 'optional' }
+  if (!isGroup(check)) invalid(`checks.${name}`, 'a group with a mode', check)
+  if (check['mode'] !== 'optional' && check['mode'] !== 'required') {
+    invalid(`checks.${name}.mode`, '"optional" or "required"', check['mode'] ?? null)
+  }
+  return check
+}
+
 export function loadConfig(configYmlPath?: string): AppConfig {
   // Env vars
   const PORT = parseInt(process.env['PORT'] ?? '3000', 10)
@@ -48,9 +68,14 @@ export function loadConfig(configYmlPath?: string): AppConfig {
   const ymlPath = configYmlPath ?? resolve(process.cwd(), 'config.yml')
   const yml = loadYamlConfig(ymlPath)
 
-  const checks = (yml['checks'] as Record<string, unknown> | undefined) ?? {}
-  const lintCfg = (checks['lint'] as Record<string, unknown> | undefined) ?? {}
-  const covCfg = (checks['coverage'] as Record<string, unknown> | undefined) ?? {}
+  const checks = yml['checks'] ?? {}
+  if (!isGroup(checks)) invalid('checks', 'a group', checks)
+  const lintCfg = readCheck(checks, 'lint')
+  const covCfg = readCheck(checks, 'coverage')
+  const threshold = covCfg['threshold'] === undefined ? 80 : covCfg['threshold']
+  if (typeof threshold !== 'number' || !(threshold >= 0 && threshold <= 100)) {
+    invalid('checks.coverage.threshold', 'a number from 0 to 100', threshold)
+  }
 
   return {
     port: PORT,
@@ -58,11 +83,11 @@ export function loadConfig(configYmlPath?: string): AppConfig {
     dbPath: DB_PATH,
     checks: {
       lint: {
-        mode: (lintCfg['mode'] as 'optional' | 'required') ?? 'optional',
+        mode: lintCfg['mode'] as CheckConfig['mode'],
       },
       coverage: {
-        mode: (covCfg['mode'] as 'optional' | 'required') ?? 'optional',
-        threshold: (covCfg['threshold'] as number | undefined) ?? 80,
+        mode: covCfg['mode'] as CheckConfig['mode'],
+        threshold,
       },
     },
     leaseTtlSeconds: (yml['lease_ttl_seconds'] as number | undefined) ?? 900,

@@ -40,10 +40,10 @@ export function bootstrapAdminToken(
     return { created: false, tokenId: null };
   }
 
-  // Idempotency: check if a human token labelled 'admin' already exists
+  // Idempotency: check if an unscoped human token labelled 'admin' already exists
   const allActiveTokens = listActiveTokens(db);
   const existing = allActiveTokens.find(
-    t => t.role === 'human' && t.label === BOOTSTRAP_LABEL
+    t => t.role === 'human' && t.project_id === null && t.label === BOOTSTRAP_LABEL
   );
   if (existing) {
     logger.info({ msg: 'Bootstrap: human admin token already exists', token_id: existing.id });

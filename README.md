@@ -61,7 +61,9 @@ See `docs/CONNECT_MCP.md` for the full tool surface.
 Permissions follow the **role** of the token (the server enforces them). The
 `human` token (from `ADMIN_TOKEN`) can mint the others via the tokens page
 (`/tokens.html`) or the JSON API — `POST /api/tokens` (there are no token
-MCP tools):
+MCP tools). Minting and revoking need a `human` token without a project scope; a
+scoped token gets `403`, also for its own project, and lists only the tokens of
+that project.
 
 | Role | Can do |
 |------|--------|
@@ -70,6 +72,13 @@ MCP tools):
 | `self-check` | trigger `task.selfcheck`, `IMPLEMENTED→SELF_CHECK_*` |
 | `judge` | `SELF_CHECK_PASSED→JUDGE_*`, verdict comments |
 | `runner` | `evidence.submit` only |
+
+`task.selfcheck` requires lint or coverage only when `config.yml`, in the
+server's working directory, sets `checks.lint.mode` or `checks.coverage.mode` to
+`required` (default `optional`; `checks.coverage.threshold` defaults to 80).
+The server does not start when one of these settings cannot be read: `lint` or
+`coverage` without a `mode`, another mode, or a threshold that is not a number
+from 0 to 100.
 
 ```bash
 # Mint a runner token via the JSON API (human bearer required):
@@ -83,7 +92,7 @@ Revoke a token from the tokens page (each active card has a confirm-guarded
 **Revoke** button) or with `DELETE /api/tokens/:id` (human bearer required;
 list ids via `GET /api/tokens`). Returns `200` with the token's metadata on
 success, `404` if the id is unknown, and `409` if the token is already revoked
-or if it is the last active `human` token (lockout guard):
+or if it is the last active unscoped `human` token (lockout guard):
 
 ```bash
 curl -s -X DELETE http://127.0.0.1:3000/api/tokens/<token-id> \
