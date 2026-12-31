@@ -62,7 +62,7 @@ export function resolveBearer(
 /**
  * Constant-time verification of raw secret against stored `<salt>:<hex-digest>`.
  */
-function verifyHashConstantTime(secret: string, storedHash: string): boolean {
+export function verifyHashConstantTime(secret: string, storedHash: string): boolean {
   const colonIdx = storedHash.indexOf(':');
   if (colonIdx === -1) return false;
   const salt = storedHash.slice(0, colonIdx);

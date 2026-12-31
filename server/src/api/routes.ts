@@ -43,7 +43,7 @@ import { propose, type TransitionRepository } from '../domain/gate.js'
 import type { TaskState } from '../domain/statemachine.js'
 import { listDependencyIds, setDependencies } from '../db/repositories/dependency.js'
 import { insertShare, getShareByHash } from '../db/repositories/share.js'
-import { validateDependsOn, unmetDependencies, formatUnmet, DependencyError } from '../domain/dependencies.js'
+import { validateDependsOn, unmetDependencies, formatUnmet, DependencyError, dropsDependency } from '../domain/dependencies.js'
 import { handleSseStream, closeClientsForToken, broadcastCreated, broadcastTransition, broadcastRemoved } from './stream.js'
 import { failRequest, type RequestHandler } from '../http/guard.js'
 import { VALID_PRIORITIES, VALID_COMPLEXITIES, isHttpUrl } from '../validation/task-attributes.js'
@@ -72,7 +72,16 @@ function parseUrl(url: string): { path: string; query: Record<string, string> } 
   return { path, query }
 }
 
+const bodies = new WeakMap<IncomingMessage, Promise<Record<string, unknown> | null>>()
+
+/** Reads the body once per request; later calls get the same result. */
 function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown> | null> {
+  let body = bodies.get(req)
+  if (!body) bodies.set(req, (body = receiveJsonBody(req)))
+  return body
+}
+
+function receiveJsonBody(req: IncomingMessage): Promise<Record<string, unknown> | null> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = []
     req.on('data', (c: Buffer) => chunks.push(c))
@@ -531,6 +540,9 @@ async function handleUpdateTask(db: Db, key: string, query: Record<string, strin
     }
     try {
       const depIds = validateDependsOn(db, proj.id, task.key, dependsOnRaw, task.id)
+      if (auth.role !== 'human' && dropsDependency(db, task.id, depIds)) {
+        sendJson(res, 403, { error: 'Only the human role can remove entries from depends_on' }); return
+      }
       setDependencies(db, task.id, depIds)
     } catch (err) {
       if (err instanceof DependencyError) { sendJson(res, 400, { error: err.message }); return }
@@ -919,7 +931,7 @@ export function mountApiRoutes(
       sendJson(res, 401, { error: 'Missing or malformed Authorization header' })
       return
     }
-    const auth = resolveBearer(db, secret)
+    let auth = resolveBearer(db, secret)
     if (!auth) {
       sendJson(res, 401, { error: 'Invalid or revoked token' })
       return
@@ -928,6 +940,17 @@ export function mountApiRoutes(
     const method = (req.method ?? 'GET').toUpperCase()
 
     try {
+      // Receive the whole body, then authenticate again: handlers load the task
+      // only after this, so they act on the token and state of this moment.
+      if (method === 'POST' || method === 'PATCH') {
+        await readJsonBody(req)
+        auth = resolveBearer(db, secret)
+        if (!auth) {
+          sendJson(res, 401, { error: 'Invalid or revoked token' })
+          return
+        }
+      }
+
       // GET endpoints
       if (method === 'GET') {
         // SSE stream — authenticated like every other route (the web UI reads

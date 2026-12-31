@@ -60,4 +60,12 @@ export function listTransitionsByTask(db: Db, taskId: string): Transition[] {
     .all(taskId) as Transition[]
 }
 
+/** When the task last moved to IMPLEMENTED; '' (older than any timestamp) if never. */
+export function lastImplementedAt(db: Db, taskId: string): string {
+  const row = db
+    .prepare(`SELECT MAX(at) AS at FROM transition WHERE task_id = ? AND to_state = 'IMPLEMENTED'`)
+    .get(taskId) as { at: string | null }
+  return row.at ?? ''
+}
+
 // No update or delete functions — transition is append-only by design.

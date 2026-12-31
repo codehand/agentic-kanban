@@ -4,7 +4,7 @@
  */
 
 import type { Db } from '../db/connection.js';
-import { insertEvidence, getLatestEvidenceByTask, type Evidence, type NewEvidence } from '../db/repositories/evidence.js';
+import { insertEvidence, getCurrentEvidenceByTask, type Evidence, type NewEvidence } from '../db/repositories/evidence.js';
 import { propose, type ProposeInput, type TransitionRepository } from './gate.js';
 import { verifyManifestChecksum, validateAndChecksumManifest } from './checksum.js';
 import type { TaskState } from './statemachine.js';
@@ -90,7 +90,7 @@ export async function selfcheck(
   }
 
   // Get the latest evidence for this task
-  const evidence = getLatestEvidenceByTask(db, taskId);
+  const evidence = getCurrentEvidenceByTask(db, taskId);
   if (!evidence) {
     return {
       success: false,

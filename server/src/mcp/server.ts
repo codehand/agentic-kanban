@@ -242,6 +242,11 @@ export function mountMcpRoute(
 
       if (method === 'POST') {
         const rawBody = await readBody(req)
+        // The token may have been revoked while the body was still arriving.
+        if (!resolveBearer(db, secret)) {
+          sendRpcError(res, 401, -32001, 'Invalid or revoked bearer token')
+          return
+        }
         let parsedBody: unknown = undefined
         if (rawBody.length > 0) {
           try {

@@ -1,4 +1,5 @@
 import type { Db } from '../connection.js'
+import { lastImplementedAt } from './transition.js'
 
 export interface Evidence {
   id: string
@@ -72,6 +73,15 @@ export function getLatestEvidenceByTask(db: Db, taskId: string): Evidence | unde
       `SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
     )
     .get(taskId) as Evidence | undefined
+}
+
+/**
+ * Latest evidence of the current round: not older than the last move to
+ * IMPLEMENTED. This is what the gate grades; views show the latest of all.
+ */
+export function getCurrentEvidenceByTask(db: Db, taskId: string): Evidence | undefined {
+  const latest = getLatestEvidenceByTask(db, taskId)
+  return latest && latest.created_at >= lastImplementedAt(db, taskId) ? latest : undefined
 }
 
 export function listEvidenceByTask(db: Db, taskId: string): Evidence[] {
