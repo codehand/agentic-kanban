@@ -9,8 +9,8 @@
  *                    what is inside one item of the board (ItemAnswer)
  *   GET /api/item?bot=<bot key>&id=<item id>&named=<'#45'>
  *                    the same for a card that is not on the board and that this open item names
- *   GET /api/file?bot=<bot key>&id=<item id>&place=<n>
- *                    an attached file of an item, by its place in the list of ItemAnswer
+ *   GET /api/file?bot=<bot key>&id=<item id>&file=<key>
+ *                    an attached file of an item, by its key in the list of ItemAnswer
  *   GET /api/worker?bot=<bot key>&id=<item id>&worker=<key>[&last=<step key>][&more=1]
  *                    the steps of one worker of that item (WorkerAnswer)
  *   GET /api/seen    the reports the owner has seen and Orca has not closed, for the bots
@@ -291,9 +291,9 @@ export function createBoardHandler(opts: BoardServerOptions): RequestHandler {
     }
     if (opts.detail && path === '/api/file') {
       const query = new URLSearchParams(search)
-      const [bot, id, place] = [query.get('bot'), query.get('id'), query.get('place') ?? '']
-      if (bot === null || id === null || !/^\d{1,3}$/.test(place)) return sendJson(res, 404, { error: 'not found' })
-      return opts.detail.file(bot, id, Number(place)).then((file) =>
+      const [bot, id, key] = [query.get('bot'), query.get('id'), query.get('file')]
+      if (bot === null || id === null || key === null) return sendJson(res, 404, { error: 'not found' })
+      return opts.detail.file(bot, id, key).then((file) =>
         file === null
           ? sendJson(res, 404, { error: 'not found' })
           : send(res, 200, file.type, file.body, { 'Content-Security-Policy': FILE_POLICY, 'X-DNS-Prefetch-Control': 'off' }),

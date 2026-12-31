@@ -861,7 +861,7 @@
     const ref = state && state.detail;
     return ref && typeof ref.bot === 'string' && typeof ref.id === 'string'
       ? { bot: ref.bot, id: ref.id, zone: ref.zone, ...(typeof ref.named === 'string' ? { named: ref.named, title: String(ref.title) } : {}),
-        ...(ref.file && Number.isInteger(ref.file.nth) ? { file: { name: String(ref.file.name), at: ref.file.at, nth: ref.file.nth, of: ref.file.of } } : {}) } : null;
+        ...(ref.file && typeof ref.file.key === 'string' ? { file: { key: ref.file.key, name: String(ref.file.name), at: ref.file.at } } : {}) } : null;
   }
 
   /** The card of an item as it is drawn now, or null. Of two the one in `zone`, else one that is in sight. */
@@ -1458,10 +1458,10 @@
     showDetail(ref);
   }
 
-  /** A link to an attached file as it is, in a tab of its own. It is asked for by its place in the list: where it is, the server does not say. */
-  function fileLink(place, words) {
+  /** A link to an attached file as it is, in a tab of its own. It is asked for by its key: where it is, the server does not say. */
+  function fileLink(file, words) {
     const to = el('a', '', words);
-    to.href = '/api/file?' + new URLSearchParams({ bot: open.bot, id: open.id, place });
+    to.href = '/api/file?' + new URLSearchParams({ bot: open.bot, id: open.id, file: file.key });
     to.rel = 'noopener noreferrer';
     to.target = '_blank';
     return to;
@@ -1607,18 +1607,18 @@
       node.appendChild(link(url, url.replace(/^https?:\/\//, '')));
       return node;
     }), ...(detail.runsNeverRead ? [el('p', 'sub', NO_RUNS_YET)] : [])]);
-    row('Tệp đính kèm', detail.files, () => detail.files.map((file, place) => {
+    row('Tệp đính kèm', detail.files, () => detail.files.map((file) => {
       const node = el('p');
       if (file.opens) {
-        const to = node.appendChild(fileLink(place, file.name));
-        to.dataset.focus = 'file:' + place;
+        const to = node.appendChild(fileLink(file, file.name));
+        to.dataset.focus = 'file:' + file.key;
         if (/\.md$/i.test(file.name)) {
           // Read in the panel. With a key held down it is a link like any other: the file as it is.
           to.className = 'to-file';
           to.addEventListener('click', (event) => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
-            goOn({ bot: open.bot, id: open.id, file: fileOf(detail.files, place) }, to);
+            goOn({ bot: open.bot, id: open.id, file: { key: file.key, name: file.name, at: file.at } }, to);
           });
         }
       } else node.append(file.name + ' (mở trong Orca)');
@@ -2155,28 +2155,13 @@
 
   // ---- an attached .md file, read in the panel ----
   //
-  // Read through the same door as the file itself, again only when its place in
-  // the list of the card has changed (looked at with the board), and drawn by the code
-  // that draws the texts of a card. A long one is drawn up to a limit: all of
-  // it in one go would stop the page, for seconds on a phone.
+  // Read once, through the same door as the file itself, and drawn by the code
+  // that draws the texts of a card. Whether the card still has it is looked at
+  // with the board. A long one is drawn up to a limit: all of it in one go
+  // would stop the page, for seconds on a phone.
 
   const FILE_CHARS = 100000;
   const FILE_PARTS = 10000; // cells, items, paragraphs
-
-  // The place of a file in the list is not its name: a new comment may move it on,
-  // and a card may hold many versions under one name.
-  const alike = (files, { name, at }) => files.flatMap((file, place) => (file.name === name && file.at === at ? [place] : []));
-  /** Which file stands at this place: its name, its time, and which of those that have both alike. */
-  function fileOf(files, place) {
-    const { name, at } = files[place];
-    const all = alike(files, files[place]);
-    return { name, at, nth: all.indexOf(place), of: all.length };
-  }
-  /** Where that file stands by now; undefined when it is gone or cannot be told from the others. */
-  function placeOf(files, file) {
-    const all = alike(files, file);
-    return all.length === file.of ? all[file.nth] : undefined;
-  }
 
   /** The beginning of a file that is drawn, in whole lines, items and rows; `cut`: whether there is more. */
   function fileBlocks(text) {
@@ -2211,10 +2196,10 @@
       : mine.text !== null ? '' : mine.missed ? 'Chưa đọc được tệp này: mất kết nối với bảng. Đang thử lại.' : 'Đang đọc tệp…';
     if ($('detail-problem').textContent !== problem) $('detail-problem').textContent = problem;
     if (mine.text === null || !snapshot) return; // the board says which cards the file names
-    part('file', [mine.file.place, mine.gone], () => {
-      // Drawn again, as its place has changed: the reader stays where they are.
+    part('file', mine.gone, () => {
+      // Drawn again, as it is gone: the reader stays where they are.
       if (!mine.at && $('detail-file').firstChild) mine.at = { top: $('detail').scrollTop, button: waysOn().indexOf(document.activeElement) };
-      const whole = () => (mine.gone ? [] : [fileLink(mine.file.place, 'Mở tệp gốc')]);
+      const whole = () => (mine.gone ? [] : [fileLink(mine.file, 'Mở tệp gốc')]);
       const { list, cut } = fileBlocks(mine.text);
       const raw = el('p', 'sub');
       raw.append(...(cut ? ['Tệp dài, ở đây chỉ hiện phần đầu. '] : []), ...whole());
@@ -2236,12 +2221,12 @@
     try {
       const got = await answerOf(fetch('/api/item?' + new URLSearchParams({ bot: mine.bot, id: mine.id }), patiently()));
       if (got && !got.detail) throw new Error('not read yet');
-      const place = got ? placeOf(got.detail.files, mine.file) : undefined;
-      if (place === undefined || !got.detail.files[place].opens) mine.gone = true;
-      else if (place !== mine.file.place) {
-        const res = await fetch('/api/file?' + new URLSearchParams({ bot: mine.bot, id: mine.id, place }), patiently());
+      const file = got && got.detail.files.find((one) => one.key === mine.file.key);
+      if (!file || !file.opens) mine.gone = true;
+      else if (mine.text === null) {
+        const res = await fetch('/api/file?' + new URLSearchParams({ bot: mine.bot, id: mine.id, file: file.key }), patiently());
         if (!res.ok && res.status !== 404) throw new Error('HTTP ' + res.status);
-        if (res.ok) [mine.answer, mine.text, mine.file.place] = [got, await res.text(), place];
+        if (res.ok) [mine.answer, mine.text] = [got, await res.text()];
         else mine.gone = true;
       }
       mine.missed = false;
