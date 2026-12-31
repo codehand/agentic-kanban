@@ -90,6 +90,12 @@ curl -s -X DELETE http://127.0.0.1:3000/api/tokens/<token-id> \
   -H "Authorization: Bearer change-me"
 ```
 
+### Request bodies
+
+The JSON API and `/mcp` take request bodies of up to 5 MiB; a larger one is
+answered `413`. A JSON API body that is JSON but not an object is answered `400`,
+and the `verdict` of a verdict comment is `PASS` or `REJECT`.
+
 ### Removing a task
 **Remove** in the task drawer (`POST /api/tasks/:key/remove`, human only) is a
 soft delete:

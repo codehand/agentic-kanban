@@ -46,6 +46,7 @@ import { insertShare, getShareByHash } from '../db/repositories/share.js'
 import { validateDependsOn, unmetDependencies, formatUnmet, DependencyError, dropsDependency } from '../domain/dependencies.js'
 import { handleSseStream, closeClientsForToken, broadcastCreated, broadcastTransition, broadcastRemoved } from './stream.js'
 import { failRequest, type RequestHandler } from '../http/guard.js'
+import { readLimitedBody } from '../http/body.js'
 import { VALID_PRIORITIES, VALID_COMPLEXITIES, isHttpUrl } from '../validation/task-attributes.js'
 
 // ---------------------------------------------------------------------------
@@ -81,17 +82,14 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown> | n
   return body
 }
 
-function receiveJsonBody(req: IncomingMessage): Promise<Record<string, unknown> | null> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = []
-    req.on('data', (c: Buffer) => chunks.push(c))
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8')
-      if (!raw) { resolve(null); return }
-      try { resolve(JSON.parse(raw)) } catch { resolve(null) }
-    })
-    req.on('error', () => resolve(null))
-  })
+class BodyTooLargeError extends Error {}
+
+async function receiveJsonBody(req: IncomingMessage): Promise<Record<string, unknown> | null> {
+  const bytes = await readLimitedBody(req).catch(() => Buffer.alloc(0))
+  if (!bytes) throw new BodyTooLargeError('Request body is too large')
+  const raw = bytes.toString('utf8')
+  if (!raw) return null
+  try { return JSON.parse(raw) } catch { return null }
 }
 
 function setTaskStateInDb(db: Db, id: string, state: string): void {
@@ -794,6 +792,10 @@ async function handleAddComment(db: Db, key: string, query: Record<string, strin
     sendJson(res, 422, { error: 'body_md is required' }); return
   }
   // Only verdict comments carry a verdict value (PASS/REJECT).
+  const given = body?.['verdict']
+  if (kind === 'verdict' && given !== undefined && given !== 'PASS' && given !== 'REJECT') {
+    sendJson(res, 400, { error: 'verdict must be PASS or REJECT' }); return
+  }
   const verdict = kind === 'verdict' && typeof body?.['verdict'] === 'string'
     ? (body['verdict'] as Verdict)
     : undefined
@@ -943,10 +945,15 @@ export function mountApiRoutes(
       // Receive the whole body, then authenticate again: handlers load the task
       // only after this, so they act on the token and state of this moment.
       if (method === 'POST' || method === 'PATCH') {
-        await readJsonBody(req)
+        const body: unknown = await readJsonBody(req)
         auth = resolveBearer(db, secret)
         if (!auth) {
           sendJson(res, 401, { error: 'Invalid or revoked token' })
+          return
+        }
+        // Handlers take the body for an object (or null: none, or not JSON).
+        if (body !== null && (typeof body !== 'object' || Array.isArray(body))) {
+          sendJson(res, 400, { error: 'Request body must be a JSON object' })
           return
         }
       }
@@ -1049,6 +1056,10 @@ export function mountApiRoutes(
       // names or existence of out-of-scope resources.
       if (err instanceof ScopeError) {
         sendJson(res, 403, { error: err.message })
+        return
+      }
+      if (err instanceof BodyTooLargeError) {
+        sendJson(res, 413, { error: err.message })
         return
       }
       // Logged with method, path and stack — never headers, query or body.
