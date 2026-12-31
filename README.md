@@ -121,6 +121,14 @@ soft delete:
 
 ---
 
+## Threat model
+
+Whom the Task Hub trusts, what stops which attack and which limits are accepted:
+[`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md). It is written for a single
+operator on a private network.
+
+---
+
 ## Docker setup
 
 A multi-stage `Dockerfile` builds the TypeScript and the native `better-sqlite3`

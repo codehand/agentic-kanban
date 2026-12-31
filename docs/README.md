@@ -4,6 +4,7 @@ Documentation for **Agentic Kanban (Task Hub)**.
 
 | Document | Description |
 |----------|-------------|
+| [THREAT_MODEL.md](./THREAT_MODEL.md) | What the Task Hub protects, whom it trusts, its accepted limits and the attack tests. |
 | [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) | Implementation plan by phase (P0 → P9), architecture, technology decisions, AC for each phase. |
 | [phases/](./phases/) | Detailed spec for each phase (`P0.md … P9.md`) — drill-down of `IMPLEMENTATION_PLAN.md` §5, following closely `TASK_HUB_DESIGN.md`. |
 
