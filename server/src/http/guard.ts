@@ -6,6 +6,8 @@
  *      JSON API, static files, share links, /mcp — ever decodes one.
  *   2. Anything a route handler throws, synchronously or from an async
  *      function, ends as a logged 500 for that request only.
+ *   3. Every response says that its type is not to be guessed and that it may
+ *      not be shown inside a frame.
  *
  * Route mounts return their handler's result (`return handle(req, res)`) so a
  * rejection anywhere in the chain reaches this guard.
@@ -47,9 +49,11 @@ export function failRequest(req: IncomingMessage, res: ServerResponse, err: unkn
   sendJson(res, 500, { error: 'Internal server error' })
 }
 
-/** Wrap the composed router with the two guarantees described above. */
+/** Wrap the composed router with the guarantees described above. */
 export function guardRequests(handler: RequestHandler): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('X-Frame-Options', 'DENY')
     try {
       decodeURIComponent(req.url ?? '/')
     } catch {
