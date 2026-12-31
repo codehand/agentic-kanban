@@ -12,7 +12,8 @@ import Database from 'better-sqlite3';
 import { randomBytes } from 'node:crypto';
 import { logger } from '../logger.js';
 import { hashSecret } from './mint.js';
-import { listActiveTokens } from '../db/repositories/token.js';
+import { listActiveTokens, listTokens } from '../db/repositories/token.js';
+import { verifyHashConstantTime } from './resolve.js';
 import { insertToken } from '../db/repositories/token.js';
 
 export const BOOTSTRAP_LABEL = 'admin';
@@ -47,6 +48,18 @@ export function bootstrapAdminToken(
   if (existing) {
     logger.info({ msg: 'Bootstrap: human admin token already exists', token_id: existing.id });
     return { created: false, tokenId: existing.id };
+  }
+
+  // Revocation is permanent: a restart must not bring the same secret back.
+  const revoked = listTokens(db).find(
+    t => t.revoked_at !== null && verifyHashConstantTime(adminToken, t.secret_hash)
+  );
+  if (revoked) {
+    logger.warn({
+      msg: 'Bootstrap: ADMIN_TOKEN belongs to a revoked token; skipping. Set a new ADMIN_TOKEN.',
+      token_id: revoked.id,
+    });
+    return { created: false, tokenId: null };
   }
 
   // SECURITY: hash the ADMIN_TOKEN; never log its value

@@ -25,9 +25,9 @@ import {
   isRemovedTaskKey,
 } from '../../db/repositories/task.js'
 import { setDependencies } from '../../db/repositories/dependency.js'
-import { validateDependsOn, unmetDependencies, formatUnmet } from '../../domain/dependencies.js'
+import { validateDependsOn, unmetDependencies, formatUnmet, dropsDependency } from '../../domain/dependencies.js'
 import { createLeaseRepository } from '../../db/repositories/lease.js'
-import { claim as domainClaim, heartbeat as domainHeartbeat, release as domainRelease } from '../../domain/lease.js'
+import { claim as domainClaim, heartbeat as domainHeartbeat, release as domainRelease, checkLease } from '../../domain/lease.js'
 import { insertComment, type CommentKind, type Verdict } from '../../db/repositories/comment.js'
 import {
   insertGitRef,
@@ -35,10 +35,10 @@ import {
   updateGitRef,
   listGitRefsByTask,
 } from '../../db/repositories/gitref.js'
-import { insertTransition } from '../../db/repositories/transition.js'
+import { insertTransition, lastImplementedAt } from '../../db/repositories/transition.js'
 import { resolveProjectInScope } from '../../auth/scope.js'
 import { listCommentsByTask } from '../../db/repositories/comment.js'
-import { getLatestEvidenceByTask } from '../../db/repositories/evidence.js'
+import { getCurrentEvidenceByTask } from '../../db/repositories/evidence.js'
 import { broadcastCreated, broadcastTransition } from '../../api/stream.js'
 import type { McpContext } from '../context.js'
 import type { TaskState } from '../../domain/statemachine.js'
@@ -199,6 +199,9 @@ export function registerWriteTools(mcp: McpServer, ctx: McpContext): void {
     if (pr_url !== undefined) patch.pr_url = pr_url
     if (depends_on !== undefined) {
       const depIds = validateDependsOn(ctx.db, proj.id, task.key, depends_on, task.id)
+      if (ctx.auth.role !== 'human' && dropsDependency(ctx.db, task.id, depIds)) {
+        throw new Error('Only the human role can remove entries from depends_on')
+      }
       setDependencies(ctx.db, task.id, depIds)
     }
     const updated = updateTaskAttributes(ctx.db, task.id, patch)
@@ -284,6 +287,10 @@ export function registerWriteTools(mcp: McpServer, ctx: McpContext): void {
     }
     const action = transitionAction(from, to)
     assertAuthorized(ctx.auth.role as Role, action)
+    // Only task.selfcheck reads the exit codes, so only it may decide this step.
+    if (action === 'task.transition.self_check') {
+      throw new Error('Use task.selfcheck for SELF_CHECK_PASSED and SELF_CHECK_FAILED')
+    }
 
     // Dependency gate: every FORWARD transition is blocked while a dependency
     // is not DONE. Rework edges (FAILED/REJECTED -> IN_PROGRESS) are NOT
@@ -300,15 +307,16 @@ export function registerWriteTools(mcp: McpServer, ctx: McpContext): void {
       base_sha: r.base_sha,
       head_sha: r.head_sha,
     }))
-    const comments = listCommentsByTask(ctx.db, task.id).map((c) => ({
-      kind: c.kind,
-      verdict: c.verdict,
-    }))
-    const evidenceRow = getLatestEvidenceByTask(ctx.db, task.id)
+    // A verdict or evidence from before the latest IMPLEMENTED belongs to older work.
+    const since = lastImplementedAt(ctx.db, task.id)
+    const comments = listCommentsByTask(ctx.db, task.id)
+      .filter((c) => c.created_at >= since)
+      .map((c) => ({ kind: c.kind, verdict: c.verdict }))
+    const evidenceRow = getCurrentEvidenceByTask(ctx.db, task.id)
     const evidence = evidenceRow
       ? {
           manifest_json: evidenceRow.manifest_json,
-          checksum: validateAndChecksumManifest(evidenceRow.manifest_json),
+          checksum: evidenceRow.manifest_checksum,
         }
       : null
 
@@ -366,6 +374,13 @@ export function registerWriteTools(mcp: McpServer, ctx: McpContext): void {
     assertAuthorized(ctx.auth.role as Role, 'gitref.set')
     const { task } = resolveTask(ctx, project, key)
     const existing = getGitRefByTaskAndRepo(ctx.db, task.id, repo)
+    // A new ref or a new head_sha changes what gets judged. mr_url and mr_state do not.
+    if (existing?.head_sha !== head_sha) {
+      const lease = checkLease(task.id, ctx.auth.token_id, createLeaseRepository(ctx.db))
+      if (task.state !== 'IN_PROGRESS' || !lease.hasLease) {
+        throw new Error('head_sha can only be set while the task is IN_PROGRESS, by the lease holder')
+      }
+    }
     if (existing) {
       const updated = updateGitRef(ctx.db, existing.id, {
         head_sha,

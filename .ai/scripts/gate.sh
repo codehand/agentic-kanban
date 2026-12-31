@@ -421,9 +421,8 @@ case "$cmd" in
         ;;
     esac
     write_state "$task" "$to" "$actor" "$(ev_dir "$task")"
-    # Thin-client: push transition to server via MCP task.transition (P8 / §12)
-    server_transition "$task" "$from" "$to" "$actor"
-    # Thin-client: when entering IMPLEMENTED, map local gitref → server via gitref.set
+    # Thin-client: when entering IMPLEMENTED, map local gitref → server via gitref.set.
+    # Before the transition: the server takes head_sha only while IN_PROGRESS.
     if [ "$to" = "IMPLEMENTED" ]; then
       br="$(task_branch "$task")"
       for r in $(task_repos "$task"); do
@@ -433,6 +432,8 @@ case "$cmd" in
         server_gitref_set "$task" "$r" "$r_base" "$r_head" "$br"
       done
     fi
+    # Thin-client: push transition to server via MCP task.transition (P8 / §12)
+    server_transition "$task" "$from" "$to" "$actor"
     # vào IN_PROGRESS: tạo (hoặc tái dùng khi rework) branch + worktree cho từng repo
     if [ "$to" = "IN_PROGRESS" ]; then
       worktree_init "$task"

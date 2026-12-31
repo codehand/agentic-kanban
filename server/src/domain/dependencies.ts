@@ -123,3 +123,11 @@ export function unmetDependencies(db: Db, taskId: string): UnmetDependency[] {
 export function formatUnmet(unmet: UnmetDependency[]): string {
   return unmet.map((d) => `${d.key} (${d.state})`).join(', ')
 }
+
+/**
+ * True when `next` leaves out a current dependency of the task. A removed task
+ * no longer blocks and is not listed to clients, so leaving it out is fine.
+ */
+export function dropsDependency(db: Db, taskId: string, next: string[]): boolean {
+  return listDependencyIds(db, taskId).some((id) => !next.includes(id) && getTaskById(db, id))
+}
