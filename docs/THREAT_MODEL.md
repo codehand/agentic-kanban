@@ -22,7 +22,7 @@ It is written for one setup: **one operator, on a private network**.
 | Who | Can | Is trusted to |
 | --- | --- | --- |
 | Operator | Runs the process and owns the machine and the database file. | Everything. Keeps the machine safe. Gives each agent its own token and no other. |
-| `human` token | Creates projects and tasks, approves, rejects, resets, removes, shares, comments, mints and revokes tokens. | Everything. It can mint a token of any role. |
+| `human` token | Creates projects and tasks, approves, rejects, resets, removes, shares, comments, mints and revokes tokens. | Everything. An unscoped one can do everything, including mint a token of any role. |
 | `implementer` token | Claims a task, starts and finishes the work, sets the git reference, updates task attributes, adds narrative comments. | Report the commits honestly. The server runs no git. |
 | `self-check` token | Runs `task.selfcheck`, adds narrative comments. | Little: the server decides from the stored exit codes. |
 | `runner` token | Submits evidence. Moves no task. | Run the checks and report the real results. |
@@ -32,8 +32,10 @@ It is written for one setup: **one operator, on a private network**.
 | Somebody on the same network | Can reach the port. | Nothing. Has no token. |
 | Text written by an AI agent | Titles, specs, comments, logs, links. | Nothing. It is data. |
 
-Every role can read projects and tasks. A token scoped to one project gets
-nothing of the tasks, evidence, comments and events of other projects.
+Every role can read projects, tasks and the list of tokens (role, label, project
+and times, never the secret). A token scoped to one project sees only its own
+project in all of these, and cannot create projects or mint or revoke tokens,
+whatever its role.
 
 The permissions are one table in `auth/authorize.ts` (`PERMISSIONS`). The moves
 between states are one table in `domain/statemachine.ts` (`ALLOWED`):
@@ -99,7 +101,9 @@ set by hand. An edit of the state or of the spec instead of a move.
 - The gate refuses a move that is not in `ALLOWED` (`propose`).
 - `task.transition` does not make the self-check move. Only `task.selfcheck`
   does, and it reads the exit codes (`selfcheck` in `domain/evidence.ts`). It
-  fails the task when the build, test or acceptance exit code is not 0.
+  fails the task when the build, test or acceptance exit code is not 0. When
+  `config.yml` requires lint or coverage, it also fails on a lint result that is
+  not 0 or coverage below the threshold, or when either is missing.
 - `IMPLEMENTED` needs a git reference whose head differs from its base, unless a
   human allowed no code change (`guardImplemented`).
 - `head_sha` changes only in `IN_PROGRESS`, by the holder of the lease
@@ -108,12 +112,14 @@ set by hand. An edit of the state or of the spec instead of a move.
   (`lastImplementedAt`).
 - A task update changes only its listed attributes. State, title, spec and
   assignee are not among them (`updateTaskAttributes`).
-- Only `human` removes an entry from `depends_on`. Approve is refused while a
-  dependency is not `DONE`.
+- Only `human` removes an entry from `depends_on`. While a dependency is not
+  `DONE`, claim, every forward move, self-check and approve are refused
+  (`unmetDependencies`).
 
 **Tests.** *the holder of a lease cannot jump to a later state*; *a task update
 changes neither the state nor what the work is judged against*. Also
-`server/test/workflow-guards.test.ts`.
+`server/test/workflow-guards.test.ts` and
+`server/test/selfcheck-required.test.ts`.
 
 ### 4.3 A missing or revoked token
 
@@ -128,7 +134,7 @@ session, a stream or a half-sent request was still open.
 - Revoking ends the token's open `/api/stream` connections
   (`closeClientsForToken`).
 - A revoked admin token is not created again at start (`bootstrapAdminToken`).
-  The last active `human` token cannot be revoked.
+  The last active unscoped `human` token cannot be revoked.
 - Token secrets are stored as salted SHA-256. A minted secret is 32 random bytes
   and is shown once (`auth/mint.ts`). The operator chooses `ADMIN_TOKEN` and has
   to make it long and random.
@@ -140,7 +146,23 @@ afterwards*. Also `server/test/token-revoke.test.ts`,
 `server/src/api/project-scope.test.ts` and
 `server/test/workflow-guards.test.ts`.
 
-### 4.4 A share link is used for more than reading its task
+### 4.4 A token of one project goes beyond it
+
+**How it would go.** A token of one project reaches another project or mints a
+wider token.
+
+**What stops it.**
+- Reading or changing the tasks of a project checks the project against the
+  token's scope (`resolveProjectInScope` in `auth/scope.ts`).
+- Creating a project and minting or revoking a token need an unscoped token
+  (`assertUnscoped`).
+- Lists of projects, tasks and tokens are filtered to the token's project.
+- `/api/stream` sends a scoped token only the events of its project.
+
+**Tests.** `server/src/api/project-scope.test.ts`. Minting, revoking and the
+token list are in `server/test/token-revoke.test.ts`.
+
+### 4.5 A share link is used for more than reading its task
 
 **How it would go.** The holder writes through the link, uses it as a bearer
 token, or reads another task with it.
@@ -161,7 +183,7 @@ tokens that acted.
 **Tests.** *shows its one task and gives no way to act*. Also
 `server/test/task-share.test.ts`.
 
-### 4.5 Hostile text reaches the web pages
+### 4.6 Hostile text reaches the web pages
 
 **How it would go.** A title, comment, spec, log or link holds markup or a script
 address. The page runs it with the reader's token.
@@ -183,14 +205,14 @@ run*. Also `server/test/page-values.test.ts`, `tests/md-render.test.ts`,
 `server/src/api/task-attributes.test.ts` and
 `server/test/ready-to-review.test.ts`.
 
-### 4.6 Hostile text reaches another agent
+### 4.7 Hostile text reaches another agent
 
 **How it would go.** A spec or comment tells the reading agent to approve, to
 pass or to mint a token.
 
 **What stops it.** The server does not read or filter the meaning of text. It
 hands it out as data. What limits the harm is the role of the reading agent: the
-checks of 4.1 to 4.3 apply to it as to anybody. An agent can still do, badly or
+checks of 4.1 to 4.4 apply to it as to anybody. An agent can still do, badly or
 wrongly, everything its own role allows. A judge that follows such text can pass
 bad work. A human still approves.
 
@@ -199,7 +221,7 @@ This rests on each agent holding only the token of its own role.
 **Test.** *an agent that does what a text tells it still gets no more than its
 role*.
 
-### 4.7 Values in a query reach SQL
+### 4.8 Values in a query reach SQL
 
 **How it would go.** A project, state or key in a URL or tool call holds SQL.
 
@@ -208,7 +230,7 @@ statement is put together, only fixed column names are put in.
 
 **Test.** *SQL in query values and in texts stays text*.
 
-### 4.8 Oversized or malformed requests
+### 4.9 Oversized or malformed requests
 
 **What stops it.**
 - A body over 5 MiB gets 413, on the JSON API and `/mcp` (`readLimitedBody`).
@@ -220,7 +242,7 @@ statement is put together, only fixed column names are put in.
 **Tests.** `server/test/request-input.test.ts` and
 `server/test/request-guard.test.ts`.
 
-### 4.9 Two claims at once
+### 4.10 Two claims at once
 
 **How it would go.** Two agents claim the same task and both work on it.
 
@@ -231,7 +253,7 @@ need the lease (`propose`).
 **Tests.** *of two claims at once one wins, and the other agent cannot move the
 task*. Also `server/test/lease.test.ts`.
 
-### 4.10 The history is changed
+### 4.11 The history is changed
 
 **How it would go.** Somebody hides what happened to a task.
 
@@ -257,6 +279,9 @@ Each one rests on a trust named here.
 | In the JSON API, a body that is broken or cut-off JSON is treated as no body. | A token holder sends what it means to send. |
 | The size limit is per request. There is no limit on how many requests a holder of a valid token sends. | Only trusted parties hold tokens. |
 | Times are compared to the second when deciding what belongs to the current round. | Rounds of work are more than a second apart. |
+| Every page loads a script from `cdn.tailwindcss.com` without an integrity check, and the server sends no `Content-Security-Policy`. | That site is trusted. |
+| One share link cannot be cancelled alone. Without an expiry it lives until the task is removed. | Whoever shares picks a short expiry. |
+| A build, test or acceptance step that was not run can look like one that passed: the server needs a number, and the bundled script sends 0 when there is nothing to run. The manifest keeps `na`. | The server trusts the runner, and whoever approves reads the manifest. |
 
 The checksum of an evidence manifest is computed by the server when the evidence
 arrives. It shows that the stored manifest did not change. It does not show what
@@ -268,8 +293,8 @@ the runner did.
   on a private network.
 - **TLS.** The process has none. Whoever can watch the traffic can read tokens
   and share links. Use a private network or put TLS in front.
-- **The human token.** Whoever holds it can do everything.
-  It can mint a token of any role.
+- **The unscoped human token.** Whoever holds it can do everything. It can mint
+  a token of any role.
 - **The owner of the machine.** There is no protection against somebody who
   controls the host, the process or the database file.
 
