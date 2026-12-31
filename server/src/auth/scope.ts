@@ -15,10 +15,10 @@
  * ScopeError maps to HTTP 403 in the JSON API router and surfaces as a clean
  * `isError` tool result on MCP (never a 500/crash).
  *
- * Policy (locked in TASK-042): token CRUD (/api/tokens) is a GLOBAL,
- * role-gated resource — project scope deliberately does NOT apply there.
- * List endpoints (GET /api/projects, GET /api/tasks) FILTER by scope instead
- * of returning 403.
+ * Token routes (/api/tokens): minting and revoking are global operations, so
+ * they need an unscoped token (assertUnscoped).
+ * List endpoints (GET /api/projects, GET /api/tasks, GET /api/tokens) FILTER by
+ * scope instead of returning 403.
  */
 import type { Db } from '../db/connection.js'
 import { getProjectBySlug, getProjectById, type Project } from '../db/repositories/project.js'

@@ -118,6 +118,15 @@ describe('bootstrapAdminToken — idempotency', () => {
     expect(humans).toHaveLength(1); // still just one
   });
 
+  it('creates the admin token when only a project-scoped one has that label', () => {
+    const db = makeDb();
+    db.prepare(`INSERT INTO project (id, slug, name) VALUES ('proj_a', 'a', 'A')`).run();
+    mintToken(db, 'human', BOOTSTRAP_LABEL, 'proj_a');
+
+    expect(bootstrapAdminToken(db, 'admin-token').created).toBe(true);
+    expect(resolveBearer(db, 'admin-token')?.project_scope).toBeNull();
+  });
+
   it('does nothing when ADMIN_TOKEN is undefined', () => {
     const db = makeDb();
     const result = bootstrapAdminToken(db, undefined);

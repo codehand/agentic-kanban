@@ -43,7 +43,7 @@ The server stores only `SHA-256(salt + secret)` and uses constant-time compare
 | Status | Reason                                         |
 |--------|------------------------------------------------|
 | `401`  | Missing or invalid `Authorization` header.     |
-| `403`  | Caller role is not `human`.                    |
+| `403`  | Caller role is not `human`, or the token is scoped to a project. |
 | `400`  | `role` is missing or not one of the allowed values. |
 
 ## Security notes
@@ -54,10 +54,13 @@ The server stores only `SHA-256(salt + secret)` and uses constant-time compare
   exposes `id, role, project_id, label, created_at, revoked_at`.
 - **Human-only.** Non-human callers always receive `403`, even if they hold a
   valid token.
+- **Unscoped only.** A project-scoped token receives `403`, also for its own
+  project.
 - **Shown-once.** If lost, the token must be revoked and re-minted.
 
 ## Related
 
-- `GET /api/tokens` — list active tokens (no secrets).
+- `GET /api/tokens` — list tokens (no secrets). A project-scoped token sees only
+  the tokens of its own project.
 - `docs/CONNECT_MCP.md` — how to use a minted token with an MCP client.
 - `scripts/test-mint-token.mjs` — smoke script for the endpoint.

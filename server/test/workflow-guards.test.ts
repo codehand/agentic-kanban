@@ -225,6 +225,29 @@ describe('gitref.set', () => {
   })
 })
 
+describe('task.selfcheck', () => {
+  it('passes with red lint and no coverage under the default optional checks', async () => {
+    await ok(human, 'task.create', { key: 'OPT', title: 'OPT' })
+    await implement('OPT', 'h1')
+    await ok(runner, 'evidence.submit', {
+      key: 'OPT', build_exit: 0, test_exit: 0, ac_exit: 0, lint_exit: 1, manifest_json: '{"files":{}}',
+    })
+    await ok(selfCheck, 'task.selfcheck', { key: 'OPT' })
+    expect(taskRow('OPT').state).toBe('SELF_CHECK_PASSED')
+  })
+
+  it('leaves a task with an unmet dependency IMPLEMENTED', async () => {
+    await ok(human, 'task.create', { key: 'DEP', title: 'DEP' })
+    seed('WAIT', 'IMPLEMENTED')
+    await ok(human, 'task.update', { key: 'WAIT', depends_on: ['DEP'] })
+    await submit('WAIT', 0)
+    const res = await call(selfCheck, 'task.selfcheck', { key: 'WAIT' })
+    expect(res.text).toMatch(/Task WAIT is blocked by unmet dependencies: DEP/)
+    expect(res.error).toBe(true)
+    expect(taskRow('WAIT').state).toBe('IMPLEMENTED')
+  })
+})
+
 describe('depends_on', () => {
   it('lets only the human role remove entries', async () => {
     await ok(human, 'task.create', { key: 'D1', title: 'D1' })

@@ -305,7 +305,11 @@ function handleGetTokens(db: Db, _query: Record<string, string>, auth: ResolvedT
   }
   // Active + revoked rows: the tokens page shows revoked cards too (TASK-041).
   // SECURITY: metadata only — never secret or secret_hash.
-  const tokens = listTokens(db).map((t) => ({
+  // A project-scoped token sees only the tokens of its own project.
+  const visible = listTokens(db).filter(
+    (t) => auth.project_scope === null || t.project_id === auth.project_scope,
+  )
+  const tokens = visible.map((t) => ({
     id: t.id,
     role: t.role,
     project_id: t.project_id,
@@ -329,6 +333,8 @@ async function handleMintToken(db: Db, _query: Record<string, string>, auth: Res
   if (!authorize(auth.role as Role, 'token.mint')) {
     sendJson(res, 403, { error: 'Forbidden' }); return
   }
+  // Minting is global: a project-scoped token may not do it, also for its own project.
+  assertUnscoped(auth)
   const body = await readJsonBody(req)
   const role = typeof body?.['role'] === 'string' ? body['role'] : ''
   const label = typeof body?.['label'] === 'string' ? body['label'] : ''
@@ -338,8 +344,6 @@ async function handleMintToken(db: Db, _query: Record<string, string>, auth: Res
   }
   // Resolve the project reference (slug or id) to the canonical project id so
   // the stored project_id matches what scope enforcement compares against.
-  // NOTE: token CRUD itself stays global + role-gated; the minter's own scope
-  // is NOT applied here (TASK-042 locked policy).
   let projectId: string | null = null
   if (project) {
     const proj = resolveProjectRef(db, project)
@@ -367,6 +371,8 @@ function handleRevokeToken(db: Db, id: string, auth: ResolvedToken, res: ServerR
   if (!authorize(auth.role as Role, 'token.revoke')) {
     sendJson(res, 403, { error: 'Forbidden' }); return
   }
+  // Revoking is global too; checked before the lookup so a scoped token learns nothing about ids.
+  assertUnscoped(auth)
   const token = getTokenById(db, id)
   if (!token) {
     sendJson(res, 404, { error: `Token not found: ${id}` }); return
@@ -374,9 +380,13 @@ function handleRevokeToken(db: Db, id: string, auth: ResolvedToken, res: ServerR
   if (token.revoked_at) {
     sendJson(res, 409, { error: `Token already revoked: ${id}` }); return
   }
-  // Lockout guard: never revoke the last active human token, or the operator
-  // loses access (and bootstrap skips re-minting because the row still exists).
-  if (token.role === 'human' && findActiveTokensByRole(db, 'human').length <= 1) {
+  // Lockout guard: never revoke the last active unscoped human token. Only an
+  // unscoped one can mint and revoke, so scoped human tokens do not count.
+  if (
+    token.role === 'human' &&
+    token.project_id === null &&
+    findActiveTokensByRole(db, 'human').filter((t) => t.project_id === null).length <= 1
+  ) {
     sendJson(res, 409, { error: 'Cannot revoke the last active human token' }); return
   }
   revokeTokenById(db, id)

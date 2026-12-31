@@ -208,8 +208,15 @@ function scoreEvidence(
   }
 
   // Lint check - configurable behavior (AC9)
-  if (evidence.lint_exit !== undefined && evidence.lint_exit !== null) {
-    if (config.lint_required && evidence.lint_exit !== 0) {
+  if (config.lint_required) {
+    if (evidence.lint_exit === undefined || evidence.lint_exit === null) {
+      return {
+        passed: false,
+        reason: 'Lint required but no lint result provided'
+      };
+    }
+
+    if (evidence.lint_exit !== 0) {
       return {
         passed: false,
         reason: `Lint failed with exit code ${evidence.lint_exit} and lint is configured as required`
