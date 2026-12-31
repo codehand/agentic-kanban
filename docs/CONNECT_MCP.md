@@ -65,6 +65,8 @@ Ghi: `task.create` · `task.claim` · `task.heartbeat` · `task.release` · `tas
 
 Trong Claude Code tool hiện dưới dạng `mcp__taskhub__<tên>`.
 
+Body của một request (MCP và JSON API) tối đa 5 MiB; lớn hơn thì server trả `413`.
+
 ## 5. Ví dụ: tạo project + task (qua human token)
 
 Sau khi `claude mcp add`, yêu cầu Claude Code (hoặc gọi tool trực tiếp):

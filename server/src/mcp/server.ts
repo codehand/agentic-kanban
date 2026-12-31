@@ -22,6 +22,7 @@ import type { McpContext } from './context.js'
 import { logger } from '../logger.js'
 import { logToolCall, resolveUsageLogDir, type UsageEvent } from './usagelog.js'
 import type { RequestHandler } from '../http/guard.js'
+import { readLimitedBody } from '../http/body.js'
 
 /** Minimal shape of a CallTool request we read identifying fields from. */
 interface CallToolRequest {
@@ -134,19 +135,6 @@ export function buildMcpServer(ctx: McpContext): McpServer {
 }
 
 /**
- * Read the full request body as a string. Returns '' for requests with no
- * body (GET, DELETE).
- */
-function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer) => chunks.push(chunk))
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
-    req.on('error', reject)
-  })
-}
-
-/**
  * Send a JSON-RPC error response for /mcp when something fails before the
  * transport is set up (auth, body parse, etc.).
  */
@@ -241,7 +229,12 @@ export function mountMcpRoute(
       const method = (req.method ?? 'GET').toUpperCase()
 
       if (method === 'POST') {
-        const rawBody = await readBody(req)
+        const bytes = await readLimitedBody(req)
+        if (!bytes) {
+          sendRpcError(res, 413, -32600, 'Request body is too large')
+          return
+        }
+        const rawBody = bytes.toString('utf8')
         // The token may have been revoked while the body was still arriving.
         if (!resolveBearer(db, secret)) {
           sendRpcError(res, 401, -32001, 'Invalid or revoked bearer token')
