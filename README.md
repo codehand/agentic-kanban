@@ -76,6 +76,9 @@ that project.
 `task.selfcheck` requires lint or coverage only when `config.yml`, in the
 server's working directory, sets `checks.lint.mode` or `checks.coverage.mode` to
 `required` (default `optional`; `checks.coverage.threshold` defaults to 80).
+The server does not start when one of these settings cannot be read: `lint` or
+`coverage` without a `mode`, another mode, or a threshold that is not a number
+from 0 to 100.
 
 ```bash
 # Mint a runner token via the JSON API (human bearer required):
