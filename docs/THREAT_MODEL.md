@@ -281,7 +281,7 @@ Each one rests on a trust named here.
 | Times are compared to the second when deciding what belongs to the current round. | Rounds of work are more than a second apart. |
 | Every page loads a script from `cdn.tailwindcss.com` without an integrity check, and the server sends no `Content-Security-Policy`. | That site is trusted. |
 | One share link cannot be cancelled alone. Without an expiry it lives until the task is removed. | Whoever shares picks a short expiry. |
-| A build, test or acceptance step that was not run can look like one that passed: the server needs a number, and the bundled script sends 0 when there is nothing to run. The manifest keeps `na`. | The server trusts the runner, and whoever approves reads the manifest. |
+| A build, test or acceptance step that was not run can look like one that passed: the server needs a number, and the bundled script sends 0 when there is nothing to run. The manifest keeps `na`; it is read through `evidence.get` or the API, the web pages do not show it. | The server trusts the runner, and whoever approves reads the manifest. |
 
 The checksum of an evidence manifest is computed by the server when the evidence
 arrives. It shows that the stored manifest did not change. It does not show what
